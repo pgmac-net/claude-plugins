@@ -357,7 +357,7 @@ def test_a_supported_claim_stands(session):
 
 def test_exposure_is_the_checkers_and_unknown_counts_as_public(session):
     assert submit() == 0
-    assert "| Exposure | public, measured by the checker |" in session.writes[0][1]
+    assert "| Exposure | public, as the checker recorded it |" in session.writes[0][1]
     (issue,) = issues(node(text=body().replace("| Exposure | public |", "| Exposure | whatever |")))
     assert issue.exposure == "public"
     (issue,) = issues(node(text=body().replace("| Exposure | public |", "| Exposure | internal |")))

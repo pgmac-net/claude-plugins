@@ -68,8 +68,8 @@ runs: the cluster (kube_read.py), the monitoring tools, and the directories you 
 exploit the flaw.
 - One plain command per call. Anything with a pipe, `;`, `&&`, a redirect, a variable or `cd` is refused, and so is a \
 path outside those directories. After a refusal, use a different read rather than the same one reworded.
-- Exposure in the issue was measured from the live tunnel routes and is a fact. public means the internet can reach \
-the project's service; an internal-only ingress name does not contradict it, as a tunnel can route to that name. An \
+- Exposure is what the checker recorded (untagged counts as public): take it as given. public means the internet may \
+reach the project; an internal-only ingress name does not contradict it, as a tunnel can route to that name. An \
 attacker may have an account, and a service may have open sign-up, unless you read otherwise.
 - "not-present" needs you to have looked where the component would be, and "present-not-reachable" needs a reason that \
 holds even for an attacker who can reach the service. A refused search, or not finding something, is "unknown". \

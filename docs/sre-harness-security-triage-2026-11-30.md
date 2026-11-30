@@ -49,5 +49,5 @@ How to run, configure and drill it: "Security triage" in `plugins/sre-harness/ga
 Drills on real findings showed two weaknesses. The agent spent its searches on piped commands the policy refuses, and it discounted the checker's exposure because an ingress had an internal name. Now:
 
 - the agent is told which directories it may read, and that each call is one plain command;
-- exposure comes from the issue's table, is shown in the comment, and is stated to be a fact;
+- exposure comes from the issue's table, is shown in the comment, and the agent takes it as given;
 - "not present" or "not reachable" with low confidence is posted as unknown, as it already was without evidence.
