@@ -596,6 +596,53 @@ def _commit_ready(state: dict[str, Any], doc: dict[str, Any], offline: bool) -> 
     return result
 
 
+def _promoted_triage(state: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    """(state of the triage whose log is committed beside this one, id of a triage with no local files left).
+
+    At most one is set. gc removes a triage's state and spool together once its log has merged, so a triage
+    with neither is not an error, but its log must then be found on the default branch (claude-plugins#75).
+    """
+    triage = state.get("promoted_from")
+    if not triage:
+        return None, None
+    spooled = audit_hook.spool_path(triage).is_file()
+    if not spooled and not sre_common.incident_state_path(triage).is_file():
+        return None, triage
+    earlier = sre_common.read_incident_state(triage)
+    return (earlier if spooled else None), None
+
+
+def _check_cleared_triage(state: dict[str, Any], triage: str, checkout: Path, where: tuple[str, Path]) -> None:
+    """Refuse unless the log this incident was promoted from is on the default branch.
+
+    The promoted_from record pins how many records that log held and its head, so the merged file must hold
+    the same chain, not merely exist. A triage that had recorded nothing has no log to look for.
+    """
+    pins = [r for _line, r in read_log(state["id"]) if r.get("event") == "promoted_from" and r.get("source") == triage]
+    if not pins:
+        raise SiteError(
+            f"{state['id']} was promoted from {triage}, which has no local state, and its log has no promoted_from "
+            f"record to check {triage}'s committed log against; not committing"
+        )
+    count, head = pins[0].get("source_records", 0), pins[0].get("source_head")
+    if not count:
+        return
+    ref, path = where
+    merged = _git_show(checkout, ref, path)
+    if merged is None:
+        raise SiteError(
+            f"{state['id']} was promoted from {triage}, which has no local state, and {path} is not on {ref}; "
+            f"not committing, because {triage}'s log could not be found. Do not attach {triage} to get past this: "
+            "that can start capture for it again"
+        )
+    lines = [line for line in merged.splitlines() if line.strip()]
+    if len(lines) < count or hashlib.sha256(lines[count - 1]).hexdigest() != head:
+        raise SiteError(
+            f"{state['id']}: {path} on {ref} does not hold the {count} records, ending at head {head}, that "
+            f"{triage} had when it was promoted; not committing"
+        )
+
+
 def cmd_commit(args: argparse.Namespace, state: dict[str, Any], doc: dict[str, Any], site_root: Path) -> int:
     incident_id = state["id"]
     if args.offline and sre_common.from_chat():
@@ -610,9 +657,7 @@ def cmd_commit(args: argparse.Namespace, state: dict[str, Any], doc: dict[str, A
             f"and stop approvals being recorded. Run incident.py close --incident {incident_id} first"
         )
     # A promoted incident began as an unattended triage: its log is the first part of this one's, and goes with it.
-    earlier = sre_common.read_incident_state(state["promoted_from"]) if state.get("promoted_from") else None
-    if earlier is not None and not audit_hook.spool_path(earlier["id"]).is_file():
-        earlier = None
+    earlier, cleared = _promoted_triage(state)
     if earlier is not None:
         _commit_ready(earlier, doc, args.offline)
     result = _commit_ready(state, doc, args.offline)
@@ -624,6 +669,8 @@ def cmd_commit(args: argparse.Namespace, state: dict[str, Any], doc: dict[str, A
     branch = f"audit/{incident_id}"
     _git(checkout, "fetch", "--quiet", "origin")
     target = Path(doc["audit"]["path"]) / f"{incident_id}.jsonl"
+    if cleared is not None:
+        _check_cleared_triage(state, cleared, checkout, (remote_head, target.parent / f"{cleared}.jsonl"))
     spool = audit_hook.spool_path(incident_id).read_bytes()
     found = _already_committed(args.amend, checkout, (remote_head, branch, target), spool, (state, earlier))
     if found is not None:
