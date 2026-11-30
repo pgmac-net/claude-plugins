@@ -38,7 +38,7 @@ Record a refusal the same way with `--kind denial`. An approval record is your s
 - a `denial` with `outcome: refused` and no approver for every call the triage-only policy refused;
 - one `policy_change` (`triage-only` to `chat`, who, and a link to their message) when a responder first speaks.
 
-A promoted incident's log starts with a `promoted_from` record, naming the triage's log and its head hash. `audit.py commit` commits both logs together.
+A promoted incident's log starts with a `promoted_from` record, naming the triage's log and its head hash. `audit.py commit` commits both logs together. If the triage's log was committed earlier and `gc` has cleared its local state, only the promoted incident's log is committed, and only after the triage's log on the default branch is checked against that head hash. `promote` sets the triage issue's phase to `Resolved`, so attaching to it later does not start capture.
 
 **If your agent has no hooks**, nothing is captured automatically. Record each command yourself, immediately after running it, with `--kind command --command "<exact command>" --text "<outcome>"`. These are marked `self-reported`: a weaker record, and the review will say so.
 

@@ -361,6 +361,131 @@ class TestPrivateRecord:
         assert sre_common.read_incident_state(opened["id"])["dismissed"] is True
 
 
+class TestCommitAfterTheTriageWasCleared:
+    """claude-plugins#75: the triage's log is committed, merged and cleared before the promoted incident's."""
+
+    @pytest.fixture
+    def repo(self, gh, runner_site, tmp_path):  # pylint: disable=unused-argument
+        """The site with a remote. Needs gh: without it these tests would reach the real site and code host."""
+        remote = tmp_path / "remote.git"
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(remote)], check=True, capture_output=True)
+        self.git(runner_site, "init", "-b", "main")
+        self.git(runner_site, "config", "user.email", "t@example.com")
+        self.git(runner_site, "config", "user.name", "T")
+        self.git(runner_site, "add", "-A")
+        self.git(runner_site, "commit", "-m", "init")
+        self.git(runner_site, "remote", "add", "origin", str(remote))
+        self.git(runner_site, "push", "-u", "origin", "main")
+        return runner_site
+
+    @staticmethod
+    def git(cwd, *args):
+        return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout
+
+    @staticmethod
+    def promoted(capsys, records=1) -> tuple[str, str]:
+        triage = open_auto(capsys)["id"]
+        for index in range(records):
+            audit_hook.append(triage, {"v": 1, "ts": f"2026-01-02T03:04:0{index}Z", "event": "note", "n": index})
+        assert incident.main(["promote", "--incident", triage, "--by", "Owner"]) == 0
+        public = json.loads(capsys.readouterr().out.strip().splitlines()[-1])["id"]
+        assert incident.main(["close", "--incident", public]) == 0
+        capsys.readouterr()
+        return triage, public
+
+    def commit_and_clear(self, repo, gh, triage):
+        assert audit.main(["commit", "--no-pr", "--offline", "--incident", triage]) == 0
+        self.git(repo, "merge", "--ff-only", f"audit/{triage}")
+        self.git(repo, "push", "origin", "main")
+        gh.state = "CLOSED"
+        assert incident.main(["gc", "--apply", "--incident", triage]) == 0
+        assert not audit_hook.spool_path(triage).exists()
+        assert not sre_common.incident_state_path(triage).exists()
+
+    @staticmethod
+    def commit(public):
+        return audit.main(["commit", "--no-pr", "--offline", "--incident", public])
+
+    def test_promote_commit_triage_gc_then_commit_the_promoted_incident(self, repo, gh, capsys):
+        triage, public = self.promoted(capsys, records=3)
+        self.commit_and_clear(repo, gh, triage)
+        before = self.git(repo, "show", f"origin/main:audit/{triage}.jsonl")
+        assert self.commit(public) == 0
+        assert self.git(repo, "show", f"origin/audit/{public}:audit/{public}.jsonl")
+        assert self.git(repo, "show", f"origin/audit/{public}:audit/{triage}.jsonl") == before
+        assert audit_hook.is_closed(public)
+        capsys.readouterr()
+        assert self.commit(public) == 0
+        assert json.loads(capsys.readouterr().out)["status"] == "pending", "safe to rerun"
+
+    def test_records_the_triage_took_after_promotion_do_not_matter(self, repo, gh, capsys):
+        triage, public = self.promoted(capsys)
+        audit_hook.append(triage, {"v": 1, "ts": "2026-01-02T04:00:00Z", "event": "note", "n": 9})
+        self.commit_and_clear(repo, gh, triage)
+        assert self.commit(public) == 0
+
+    def test_refused_when_the_triage_log_is_not_on_the_default_branch(self, repo, gh, capsys):
+        triage, public = self.promoted(capsys)
+        self.commit_and_clear(repo, gh, triage)
+        self.git(repo, "rm", "--quiet", f"audit/{triage}.jsonl")
+        self.git(repo, "commit", "-m", "lost")
+        self.git(repo, "push", "origin", "main")
+        capsys.readouterr()
+        assert self.commit(public) == 2
+        err = capsys.readouterr().err
+        assert "is not on origin/main" in err and "Do not attach" in err
+        assert not audit_hook.is_closed(public)
+
+    @pytest.mark.parametrize("content", ["", "{}\n", "{}\n{}\n{}\n"])
+    def test_refused_when_the_merged_log_is_not_the_one_promoted_from(self, repo, gh, capsys, content):
+        triage, public = self.promoted(capsys, records=2)
+        self.commit_and_clear(repo, gh, triage)
+        (repo / "audit" / f"{triage}.jsonl").write_text(content, encoding="utf-8")
+        self.git(repo, "commit", "-am", "replaced")
+        self.git(repo, "push", "origin", "main")
+        capsys.readouterr()
+        assert self.commit(public) == 2
+        assert "does not hold the 2 records" in capsys.readouterr().err
+        assert not audit_hook.is_closed(public)
+
+    def test_a_triage_that_recorded_nothing_has_no_log_to_find(self, repo, gh, capsys):
+        triage, public = self.promoted(capsys, records=0)
+        gh.state = "CLOSED"
+        assert incident.main(["gc", "--apply", "--incident", triage]) == 0
+        assert not sre_common.incident_state_path(triage).exists()
+        assert self.commit(public) == 0
+        assert audit_hook.is_closed(public)
+        assert public in self.git(repo, "branch", "--list", f"audit/{public}")
+
+    def test_a_triage_still_held_locally_is_committed_beside_it(self, repo, capsys):
+        triage, public = self.promoted(capsys)
+        assert self.commit(public) == 0
+        assert self.git(repo, "show", f"origin/audit/{public}:audit/{triage}.jsonl")
+        assert audit_hook.is_closed(triage) and audit_hook.is_closed(public)
+
+    def test_promote_resolves_the_triage_body_so_attach_after_gc_arms_nothing(self, repo, gh, capsys):
+        triage = open_auto(capsys)["id"]
+        audit_hook.append(triage, {"v": 1, "ts": "2026-01-02T03:04:05Z", "event": "note"})
+        assert incident.main(["promote", "--incident", triage, "--by", "Owner"]) == 0
+        edits = [c for c in gh.calls if c[:2] == ["issue", "edit"]]
+        assert [c[2] for c in edits] == [triage.rsplit("-", 1)[1]], "the triage's issue, not the new public one"
+        assert incident.read_field(gh.body, "Phase") == "Resolved" and incident.resolved_at_from_body(gh.body)
+        self.commit_and_clear(repo, gh, triage)
+        capsys.readouterr()
+        assert incident.main(["attach", triage]) == 0
+        assert json.loads(capsys.readouterr().out.splitlines()[0])["bind"] is None
+        assert sre_common.read_incident_state(triage)["status"] == "resolved"
+        assert not audit_hook.spool_path(triage).exists()
+
+    @pytest.mark.usefixtures("repo")
+    def test_the_promoted_incident_itself_stays_open(self, capsys):
+        triage = open_auto(capsys)["id"]
+        assert incident.main(["promote", "--incident", triage, "--by", "Owner"]) == 0
+        public = json.loads(capsys.readouterr().out.strip().splitlines()[-1])["id"]
+        state = sre_common.read_incident_state(public)
+        assert state["status"] == "open" and state["phase"] == incident.PHASES[0]
+
+
 class TestTriagePolicy:
     def test_a_triage_session_writes_only_to_the_open_record_it_created(self, gh, capsys, monkeypatch):
         assert incident.main(["open", "--title", "People are on it", "--severity", "P2"]) == 0

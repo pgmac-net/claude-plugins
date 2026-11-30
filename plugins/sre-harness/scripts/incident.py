@@ -565,8 +565,11 @@ def cmd_promote(args: argparse.Namespace, doc: dict[str, Any]) -> int:
         timeline.post(state, entry["type"], f"(from triage) {entry['text']}", timezone, entry["at"])
     timeline.post(state, "decision", f"Promoted from unattended triage {private['id']} by {args.by}.", timezone, None)
     timeline.post(private, "decision", f"Promoted to {state['id']} by {args.by}.", timezone, None)
-    sre_common.run_gh(["issue", "close", str(private["number"]), "--repo", private["repo"], "--reason", "completed"])
     now = utc_now()
+    # Once gc has cleared local state the body is all attach has to go on: left at its last phase, it would
+    # read as open and start capture for a log that is already committed (claude-plugins#75).
+    apply_changes(private, {"phase": "Resolved", "resolved": f"{local_clock(now, timezone)} ({iso_utc(now)})"})
+    sre_common.run_gh(["issue", "close", str(private["number"]), "--repo", private["repo"], "--reason", "completed"])
     private.update({"status": "resolved", "resolved_at": iso_utc(now), "promoted_to": state["id"]})
     sre_common.write_incident_state(private, make_current=False)
     print(json.dumps({"id": state["id"], "url": url, "bind": token}))
