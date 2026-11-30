@@ -155,6 +155,24 @@ chat: {}
 #   min_state_age_seconds: 120
 runner: {}
 
+# Security triage (ADR 0029). Needs chat and runner.tracker_repo. Empty means
+# none. The gateway polls the code host for open finding issues (the body ends
+# in a "<!-- dt:<project>:<vulnerability> -->" marker) in the owner's private
+# repositories. One session per project reads them and leaves one advisory
+# comment on each; an issue labelled priority:urgent also opens a private incident.
+# security_triage:
+#   enabled: false
+#   owner: <organisation>
+#   trusted_authors: [<account the checker files issues as>]
+#   label: security
+#   skip_labels: [status:in-review]
+#   fix_pr_authors: []                 # e.g. the dependency bot's account; its open PRs are linked
+#   poll_seconds: 600
+#   daily_sessions: 10                 # a day in incident.timezone
+#   cooldown_minutes: 60
+#   max_issues_per_session: 15
+security_triage: {}
+
 # Journeys and SLOs (skill define-journey, script slo.py). Empty means none.
 # SLIs are evaluated by a Prometheus-compatible backend. No SLO window may be
 # longer than retention_days; on a 14-day free tier, use 7d windows.

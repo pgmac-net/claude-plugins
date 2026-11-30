@@ -344,6 +344,92 @@
         }
       }
     },
+    "security_triage": {
+      "type": "object",
+      "description": "Security triage (ADR 0029). The chat gateway polls the code host for open finding issues in private repositories and, per project, starts an agent session that may only read and leave one comment on each; an urgent one also opens a private incident. Needs chat and runner.tracker_repo. Empty means none.",
+      "additionalProperties": false,
+      "if": {
+        "minProperties": 1
+      },
+      "then": {
+        "required": [
+          "enabled",
+          "owner",
+          "trusted_authors"
+        ]
+      },
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the gateway polls at all. Off by default; a drill works either way."
+        },
+        "owner": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}$",
+          "description": "Organisation whose private repositories are searched."
+        },
+        "trusted_authors": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "uniqueItems": true,
+          "description": "Accounts whose finding issues count: the one the vulnerability checker files as.",
+          "minItems": 1
+        },
+        "label": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9 :._-]{0,49}$",
+          "description": "Label every finding issue carries. Default security."
+        },
+        "skip_labels": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "uniqueItems": true,
+          "description": "An issue with one of these is not triaged. Default [status:in-review]. A drill issue never is."
+        },
+        "fix_pr_authors": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "uniqueItems": true,
+          "description": "Accounts whose open pull requests naming the component are linked as fixes. Default none."
+        },
+        "poll_seconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 86400,
+          "description": "Seconds between polls. Default 600."
+        },
+        "daily_sessions": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Sessions a day, in incident.timezone. Default 10."
+        },
+        "cooldown_minutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1440,
+          "description": "After a session on a project, its next one waits this long unless an urgent issue is waiting. Default 60."
+        },
+        "max_issues_per_session": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "description": "Issues one session takes; the rest wait for a later poll. Default 15."
+        }
+      }
+    },
     "slo": {
       "type": "object",
       "description": "Where SLIs are measured and where journeys and SLOs live. Empty means no SLOs. Holds names of credential variables, never credentials.",

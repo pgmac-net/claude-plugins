@@ -314,6 +314,16 @@ def triage_token() -> str | None:
     return value if TRIAGE_TOKEN.match(value) else "invalid"
 
 
+# A security triage session's token: it names the batch of issues the session may comment on (ADR 0029).
+SECURITY_ENV = "SRE_HARNESS_SECURITY"
+
+
+def security_token() -> str | None:
+    """The token of the security triage session this process runs in, or None outside one."""
+    value = os.environ.get(SECURITY_ENV)
+    return value if value and TRIAGE_TOKEN.fullmatch(value) else None
+
+
 def check_triage_write(state: dict[str, Any]) -> None:
     """Inside an unattended triage, refuse a write to any record but the open one that triage created.
 

@@ -86,6 +86,26 @@ With a `runner` section in `site.yaml` and `enabled: true`, the gateway also sta
 
 **Drill it** with `/incident drill alert <host>/<check> [what to pretend]`. This starts the same triage-only path with a made-up alert, whether or not the runner is enabled. Check what would start right now with `uv run <plugin>/scripts/alerts.py check --verbose`.
 
+## Security triage
+
+With a `security_triage` section in `site.yaml` and `enabled: true`, the gateway also triages known vulnerabilities. Design: [ADR 0029](../docs/adr/0029-security-triage-is-a-separate-source-that-writes-only-through-a-bounded-comment.md).
+
+1. **Poll.** Every `poll_seconds` it searches the `owner`'s issues with the `gh` login. An issue counts when it is open, carries `label` and none of `skip_labels`, was written by one of `trusted_authors`, sits in a **private** repository and ends in a `<!-- dt:<project>:<vulnerability> -->` marker. Summary issues and people's tickets do not.
+2. **Batch.** One project at a time, urgent first, then known-exploited, EPSS and age, at most `max_issues_per_session`. An issue is triaged once it carries our own comment ending in `<!-- sre-triage:… -->`. Delete the comment to have it triaged again.
+3. **Quiet** (nothing labelled `priority:urgent`). One turn, read-only, with no conversation: a comment on each issue, then one hub line. Nothing the agent says is posted.
+4. **Urgent.** Comments first, then one private incident per project, with a channel, as an unattended triage opens. Joining, promoting and dismissing work the same way. A second urgent batch for a project with an incident open gets comments only. Only the label decides this; a recommended priority changes nothing.
+
+The agent can't comment by itself. `security_triage.py submit` refuses any issue outside its batch, checks the issue again, cleans the text (secrets, mentions, links, images, HTML) and posts one fixed template.
+
+**Limits.**
+- It is the lowest priority: one session at a time, only with no outage open and a slot left over. While one runs, `/sre` may be told to ask later.
+- `daily_sessions` a day in the site's time zone and `cooldown_minutes` per project (an urgent issue skips the cooldown, not the cap). Three sessions without a comment on an issue, and it is left to a person, with one hub notice.
+- Outage alerts are never relayed into a security incident, and an open one never stops an outage triage.
+- Claude Code only: under Pi the gateway refuses to start with the section set.
+- Each quiet session keeps a log under the state directory for 30 days, as a question does.
+
+**Drill it** with `/incident drill security <owner/repo#N>` on an issue labelled `security` and `drill`, whether or not it is enabled. Polling ignores drill issues. Check what would start now with `uv run <plugin>/scripts/security_triage.py check`.
+
 ## What the agent may do
 
 The agent runs with only the plugin's chat policy (`scripts/chat_policy.py`). User, project and local Claude Code settings are not loaded.
@@ -189,6 +209,8 @@ Switch back by removing `SRE_GATEWAY_AGENT` and restarting. Sessions in progress
 | An inbound attack surface | Socket Mode: outbound websocket only | — |
 | Shared usage limits | Limit hits are posted; sessions are capped | Incidents compete with interactive use of the same subscription |
 | An unattended triage changes something | Triage-only rules deny record changes and pre-approved actions; every other call is refused without asking and logged | Claude Code's own read-only commands still run, as in every session |
+| Advisory text instructs a security triage | It may only read and submit comments on its own batch; the script re-checks the issue, redacts, and breaks mentions, links, images and markers; no web access; labels never change | A misled triage can post a wrong opinion on the issue that misled it |
+| A triage comment discloses exposure | Private repositories only, checked again at submit | — |
 | Alert text instructs the agent | The agent is told alert output is evidence; the triage-only policy bounds what any instruction could do | A misled triage can propose a bad fix; a person approves every change |
 | An alert storm floods chat or spends the usage window | One triage per poll; alerts join an open incident; per-service cooldown | Each poll that finds new problems with no incident open can still start one triage |
 | Under Pi, the agent runs a call the policy did not judge | Every call goes through the policy extension, which blocks unless the gateway answers allow; no answer, a cancelled dialog or an unreadable answer blocks. Codemode is off, so no call is hidden inside a script | The extension runs inside Pi. A Pi bug that skips `tool_call` events would skip the policy too |

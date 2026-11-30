@@ -53,6 +53,7 @@ REGISTRY: tuple[tuple[tuple[str, ...], str, str], ...] = (
     (("autonomy",), "autonomy.py", "Run an incident"),
     (("assist",), "assist.py", "Run an incident"),
     (("alerts",), "alerts.py", "Run an incident"),
+    (("security",), "security_triage.py", "Run an incident"),
     (("slo",), "slo.py", "Reliability"),
     (("budget",), "budget.py", "Reliability"),
     (("stpa",), "stpa.py", "Reliability"),

@@ -89,7 +89,7 @@ def test_a_script_that_builds_its_parser_in_main_is_captured():
 
 def test_groups_complete_by_prefix_and_include_completion():
     assert values(srectl.complete([""]))[-1] == "completion"
-    assert values(srectl.complete(["s"])) == ["slo", "stpa", "site"]
+    assert values(srectl.complete(["s"])) == ["security", "slo", "stpa", "site"]
 
 
 def test_a_script_group_completes_its_subcommands():

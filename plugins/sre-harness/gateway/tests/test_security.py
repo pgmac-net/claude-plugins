@@ -1,0 +1,442 @@
+"""Security triage in the gateway: quiet and urgent batches, pacing, and staying out of outage work."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from fakes import settle
+from sre_gateway import harness, prompts, questions
+from sre_gateway.agent import Text, ToolCall, ToolOutput, TurnEnd
+from sre_gateway.chat import Command, Incoming
+from sre_gateway.runner import Runner, RunnerSettings, RunnerState
+from sre_gateway.security import NO_CONVERSATION, SECURITY, SecurityDesk, SecurityState
+from sre_gateway.store import Store
+from test_gateway import HUB, OWNER, TOKEN, start_incident, write_incident  # pylint: disable=wrong-import-order
+from test_gateway import make as make_gateway  # pylint: disable=wrong-import-order
+from test_runner import FakeFeed as AlertFeed  # pylint: disable=wrong-import-order
+from test_runner import alert, only, opened_auto  # pylint: disable=wrong-import-order
+
+ZONE = "Australia/Brisbane"
+NOW = int(datetime(2026, 12, 1, 23, 30, tzinfo=ZoneInfo(ZONE)).timestamp())
+st = harness.security_triage
+
+
+def issue(number=1, project="host-a", priority="high", triaged=False):
+    return st.Issue(
+        repo="example/tracker",
+        number=number,
+        title="<!channel> hostile title",
+        fingerprint=f"dt:{project}:V-{number}",
+        severity="high",
+        priority=priority,
+        component="lib",
+        epss=0.1,
+        kev=False,
+        created="2026-11-29T00:00:00Z",
+        triaged=triaged,
+    )
+
+
+class FakeSource:
+    def __init__(self, issues):
+        self.found = list(issues)
+        self.drills = {}
+        self.fail = False
+
+    async def issues(self):
+        if self.fail:
+            raise harness.sre_common.SiteError("no route")
+        return list(self.found)
+
+    async def drill_issue(self, ref):
+        if ref not in self.drills:
+            raise harness.sre_common.SiteError(f"{ref} is not a drill issue")
+        return self.drills[ref]
+
+
+class Clock:
+    def __init__(self):
+        self.now = NOW
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def state(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    return tmp_path
+
+
+def make(state, script, log, issues, **overrides):
+    clock = Clock()
+    desk = SecurityDesk(
+        {**st.DEFAULTS, "owner": "example", "trusted_authors": ["bot-owner"], **overrides.pop("config", {})},
+        FakeSource(issues),
+        SecurityState.load(state / "gateway" / "security.json"),
+        timezone=ZONE,
+        log_dir=state / "gateway" / "security",
+        clock=clock,
+    )
+    overrides.setdefault("max_sessions", 2)
+    gateway, chat, tracker, records = make_gateway(state, script, log, security=desk, **overrides)
+    return gateway, chat, desk, clock, tracker, records
+
+
+async def poll(gateway):
+    await gateway.security_poll_once()
+    await settle(40)
+
+
+def submits(gateway_desk, *refs):
+    """A script step that records what submit would have."""
+
+    class Submit:  # pylint: disable=too-few-public-methods
+        async def wait(self):
+            (token,) = gateway_desk["desk"].running
+            data = st._read(token)  # pylint: disable=protected-access
+            for ref in refs:
+                data["submitted"][ref] = f"https://github.com/{ref.replace('#', '/issues/')}#c1"
+            st._write(token, data)  # pylint: disable=protected-access
+
+    return ("wait", Submit())
+
+
+# --- quiet ---------------------------------------------------------------------------
+
+
+async def test_a_quiet_batch_posts_one_hub_line_and_nothing_the_agent_said(state):
+    box, log = {}, {}
+    script = [[Text("agent words"), submits(box, "example/tracker#1")]]
+    gateway, chat, desk, _clock, _tracker, _records = make(state, script, log, [issue(1), issue(2)])
+    box["desk"] = desk
+    await poll(gateway)
+    assert log["policies"] == ["quiet"]
+    assert len(log["security"][0]) == 32
+    (text,) = chat.texts()
+    assert "host-a: 1 of 2 issue(s) commented" in text
+    assert "https://github.com/example/tracker/issues/1#c1" in text
+    assert "agent words" not in text and "hostile" not in text
+    assert gateway.sessions == {} and chat.channels == [] and chat.lines == []
+    assert not desk.running and log["stops"] == 1
+    assert st.read_batch(log["security"][0]) is None, "its right to comment ended"
+    await gateway.shutdown()
+
+
+async def test_the_agent_is_given_references_never_titles(state):
+    log = {}
+    gateway, *_ = make(state, [[]], log, [issue()])
+    await poll(gateway)
+    assert "example/tracker#1" in log["messages"][0] and "hostile" not in log["messages"][0]
+    await gateway.shutdown()
+
+
+async def test_a_quiet_session_refuses_and_logs_every_other_call(state):
+    log = {}
+    call = {"command": f"gh issue comment 1 --body {TOKEN}"}
+    script = [[ToolCall("t", "Bash", call), ("ask", "Bash", call, "t"), ToolOutput("t", "x", True)]]
+    gateway, chat, desk, *_ = make(state, script, log, [issue()], env_values={TOKEN: "bot_token"})
+    await poll(gateway)
+    assert log["answers"][0].allow is False and chat.approvals == []
+    (path,) = desk.log_dir.glob("q-*.jsonl")
+    events = [json.loads(line)["event"] for line in path.read_text().splitlines()]
+    assert events == ["asked", "attempt", "refused", "complete", "ended"]
+    assert questions.verify(path) and TOKEN not in path.read_text()
+    await gateway.shutdown()
+
+
+async def test_a_turn_that_fails_is_reported_and_frees_the_slot(state):
+    log = {"fail_starts": 1}
+    gateway, chat, desk, *_ = make(state, [], log, [issue()])
+    await poll(gateway)
+    assert "It did not finish: RuntimeError" in chat.texts()[-1]
+    assert not desk.running
+    assert gateway._live == 0 and not gateway._slots.locked()  # pylint: disable=protected-access
+    await gateway.shutdown()
+
+
+async def test_a_turn_error_is_reported(state):
+    gateway, chat, *_ = make(state, [[TurnEnd("s", "usage limit")]], {}, [issue()])
+    gateway.settings.state_dir.mkdir(parents=True, exist_ok=True)
+    await poll(gateway)
+    assert "0 of 1 issue(s) commented" in chat.texts()[-1]
+    await gateway.shutdown()
+
+
+async def test_a_reply_under_the_hub_line_is_not_a_conversation(state):
+    gateway, chat, desk, *_ = make(state, [[]], {}, [issue()])
+    await poll(gateway)
+    key = only(desk.threads)
+    await gateway.on_message(Incoming(HUB, OWNER, "why?", "9.0", thread=key.partition(":")[2]))
+    assert chat.told == [(OWNER, NO_CONVERSATION)] and gateway.sessions == {}
+    await gateway.shutdown()
+
+
+# --- urgent --------------------------------------------------------------------------
+
+
+async def test_an_urgent_batch_is_one_unattended_triage_of_its_own_origin(state):
+    incident = write_incident(state, number=12)
+    log = {}
+    script = [opened_auto(incident)]
+    gateway, chat, desk, *_ = make(state, script, log, [issue(1, priority="urgent"), issue(2, priority="urgent")])
+    await poll(gateway)
+    await settle(40)
+    session = only(gateway.sessions.values())
+    assert session.conv.origin == SECURITY and session.conv.project == "host-a"
+    assert session.conv.policy == "triage-only" and session.conv.incident == incident["id"]
+    assert log["policies"] == ["triage-only"] and log["security"] == [session.conv.triage_token]
+    assert "incident.py open --auto" in log["messages"][0]
+    assert session.driver is None, "parked after its turn"
+    assert not desk.running and st.read_batch(session.conv.triage_token) is None
+    assert any("No triage comment was left on: example/tracker#1, example/tracker#2" in t for t in chat.texts())
+    await gateway.shutdown()
+
+
+async def test_a_responder_ends_triage_only_and_the_right_to_comment(state):
+    incident = write_incident(state, number=12)
+    log = {}
+    gateway, *_ = make(state, [opened_auto(incident), []], log, [issue(priority="urgent")])
+    await poll(gateway)
+    session = only(gateway.sessions.values())
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "looking", "8.0"))
+    await settle(40)
+    assert log["policies"] == ["triage-only", "chat"] and log["security"][1] is None
+    await gateway.shutdown()
+
+
+async def test_a_second_batch_for_the_project_joins_as_comments_only(state):
+    incident = write_incident(state, number=12)
+    log = {}
+    gateway, chat, desk, *_ = make(state, [opened_auto(incident), []], log, [issue(priority="urgent")])
+    await poll(gateway)
+    desk.feed.found = [issue(5, priority="urgent")]
+    await poll(gateway)
+    assert log["policies"] == ["triage-only", "quiet"]
+    assert len(gateway.sessions) == 1
+    channel = next(iter(gateway.sessions.values())).conv.channel
+    assert any(place.channel == channel and "triage of host-a" in text for place, text in chat.posts)
+    await gateway.shutdown()
+
+
+async def test_ending_without_an_incident_is_announced_and_not_left_open(state):
+    gateway, chat, *_ = make(state, [[Text("stopped")]], {}, [issue(priority="urgent")])
+    await poll(gateway)
+    session = only(gateway.sessions.values())
+    assert session.conv.ended
+    assert any("without opening its incident" in text for text in chat.texts())
+    await gateway.shutdown()
+
+
+# --- staying out of outage work --------------------------------------------------------
+
+
+def outage_runner(state, problems):
+    settings = RunnerSettings(True, [1], 60, 1, 30, 0)
+    return Runner(settings, AlertFeed(problems), RunnerState(state / "gateway" / "runner.json"), clock=lambda: NOW)
+
+
+async def test_outage_alerts_are_never_relayed_into_a_security_incident(state):
+    incident = write_incident(state, number=12)
+    log = {}
+    runner = outage_runner(state, [])
+    gateway, *_ = make(
+        state, [opened_auto(incident), []], log, [issue(priority="urgent")], runner=runner, max_sessions=3
+    )
+    await poll(gateway)
+    runner.feed.result = [alert(since=NOW - 600)]
+    await gateway.poll_once()
+    await settle(40)
+    assert len(gateway.sessions) == 2 and log["messages"][1].startswith("[alert]")
+    origins = sorted(s.conv.origin for s in gateway.sessions.values())
+    assert origins == ["outage", SECURITY]
+    await gateway.shutdown()
+
+
+async def test_nothing_starts_while_an_outage_is_open(state):
+    log = {}
+    gateway, _chat, desk, *_ = make(state, [[]], log, [issue()], max_sessions=5)
+    await start_incident(gateway)
+    await poll(gateway)
+    assert log["policies"] == ["chat"] and desk.state.count == 0
+    await gateway.shutdown()
+
+
+async def test_a_slot_must_be_left_free(state):
+    log = {}
+    gateway, *_ = make(state, [[]], log, [issue()], max_sessions=1)
+    await poll(gateway)
+    assert "policies" not in log
+    await gateway.shutdown()
+
+
+async def test_one_at_a_time(state):
+    log, gate = {}, asyncio.Event()
+    gateway, *_ = make(state, [[("wait", gate)], []], log, [issue(1), issue(2, "host-b")], max_sessions=5)
+    await poll(gateway)
+    await poll(gateway)
+    assert log["policies"] == ["quiet"]
+    gate.set()
+    await settle(40)
+    await gateway.shutdown()
+
+
+async def test_an_outage_takes_the_other_slot_while_a_quiet_triage_runs(state):
+    log, gate = {}, asyncio.Event()
+    gateway, *_ = make(state, [[("wait", gate)], [Text("on it")]], log, [issue()])
+    await poll(gateway)
+    await start_incident(gateway)
+    assert log["policies"] == ["quiet", "chat"]
+    gate.set()
+    await settle(40)
+    await gateway.shutdown()
+
+
+async def test_an_idle_security_incident_gives_its_slot_to_an_outage(state):
+    incident = write_incident(state, number=12)
+    log = {}
+    gateway, chat, *_ = make(state, [opened_auto(incident), [], [], []], log, [issue(priority="urgent")])
+    await poll(gateway)
+    session = only(gateway.sessions.values())
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "looking", "8.0"))
+    await settle(40)
+    assert session.driver is not None
+    await start_incident(gateway, "one")
+    await start_incident(gateway, "two")
+    await settle(40)
+    assert session.driver is None and any("stopped to free a session" in text for text in chat.texts())
+    await gateway.shutdown()
+
+
+# --- pacing and memory --------------------------------------------------------------------
+
+
+async def test_the_daily_cap_resets_at_local_midnight_and_is_announced_once(state):
+    log = {}
+    config = {"daily_sessions": 1, "cooldown_minutes": 0}
+    gateway, chat, desk, clock, *_ = make(state, [], log, [issue(1, priority="high")], config=config)
+    await poll(gateway)
+    desk.feed.found = [issue(2, "host-b", priority="urgent")]
+    await poll(gateway)
+    await poll(gateway)
+    assert len(log["policies"]) == 1
+    assert sum("wait for tomorrow" in text for text in chat.texts()) == 1
+    clock.now += 3600  # 00:30 the next day in Brisbane, still 1 December in UTC
+    await poll(gateway)
+    assert len(log["policies"]) == 2 and desk.state.day == "2026-12-02"
+    await gateway.shutdown()
+
+
+async def test_attempts_are_counted_before_the_session_and_survive_a_restart(state):
+    config = {"cooldown_minutes": 0}
+    gateway, chat, desk, *_ = make(state, [], {}, [issue()], config=config)
+    for _ in range(4):
+        await poll(gateway)
+    assert desk.state.attempts == {"example/tracker#1": 3}
+    assert sum("gave up after 3 sessions" in text for text in chat.texts()) == 1
+    again = SecurityState.load(desk.state.path)
+    assert again.attempts == desk.state.attempts and again.gave_up == ["example/tracker#1"] and again.count == 3
+    await gateway.shutdown()
+
+
+async def test_a_triaged_issue_is_forgotten_so_a_deleted_comment_starts_afresh(state):
+    config = {"cooldown_minutes": 0}
+    gateway, _chat, desk, *_ = make(state, [], {}, [issue()], config=config)
+    await poll(gateway)
+    desk.feed.found = [issue(triaged=True)]
+    await poll(gateway)
+    assert desk.state.attempts == {}
+    await gateway.shutdown()
+
+
+async def test_a_source_that_cannot_be_read_is_announced_once_and_recovers(state):
+    gateway, chat, desk, *_ = make(state, [], {}, [])
+    desk.feed.fail = True
+    await poll(gateway)
+    await poll(gateway)
+    desk.feed.fail = False
+    await poll(gateway)
+    assert [t for t in chat.texts() if "security source" in t] == [
+        "The security source could not be read (SiteError).",
+        "The security source is readable again.",
+    ]
+    await gateway.shutdown()
+
+
+async def test_a_restart_mid_triage_tells_the_agent_again_and_ends_other_batches(state):
+    log, gate = {}, asyncio.Event()
+    gateway, *_ = make(state, [[("wait", gate)]], log, [issue(priority="urgent")])
+    await poll(gateway)
+    session = only(gateway.sessions.values())
+    token = session.conv.triage_token
+    stray = st.Batch("host-z", "quiet", [issue(9, "host-z")], token="ef" * 16)
+    st.write_batch(stray)
+    await gateway.shutdown()
+    again: dict = {}
+    second, *_ = make(state, [[]], again, [])
+    second.load()
+    await settle(40)
+    assert again["messages"] == [prompts.security_message(st.Batch("host-a", "urgent", [issue(priority="urgent")]))]
+    assert again["security"] == [token]
+    assert st.read_batch("ef" * 16) is None
+    await second.shutdown()
+
+
+def test_a_conversation_saved_before_this_version_is_outage_work(tmp_path):
+    path = tmp_path / "conversations.json"
+    path.write_text(json.dumps({"v": 1, "conversations": [{"key": "C:1", "channel": "C"}]}))
+    (conv,) = Store(path).load()
+    assert conv.origin == "outage" and conv.project == ""
+
+
+# --- drills -----------------------------------------------------------------------------------
+
+
+async def test_a_drill_runs_one_issue_and_records_no_state(state):
+    log = {}
+    gateway, chat, desk, *_ = make(state, [[]], log, [])
+    desk.feed.drills["example/site#3"] = issue(3)
+    await gateway.on_command(Command("incident", OWNER, HUB, "drill security example/site#3"))
+    await settle(40)
+    assert log["policies"] == ["quiet"] and "Drill: security triage" in chat.texts()[-1]
+    assert desk.state.count == 0 and not desk.state.attempts and not desk.state.cooldowns
+    await gateway.shutdown()
+
+
+async def test_an_urgent_drill_opens_as_a_drill(state):
+    log = {}
+    gateway, _chat, desk, *_ = make(state, [[]], log, [])
+    desk.feed.drills["example/site#3"] = issue(3, priority="urgent")
+    await gateway.on_command(Command("incident", OWNER, HUB, "drill security example/site#3"))
+    await settle(40)
+    assert "--auto --drill" in log["messages"][0]
+    assert next(iter(gateway.sessions.values())).conv.drill
+    await gateway.shutdown()
+
+
+async def test_a_drill_on_anything_else_is_refused(state):
+    gateway, chat, *_ = make(state, [], {}, [])
+    await gateway.on_command(Command("incident", OWNER, HUB, "drill security example/site#9"))
+    assert chat.told == [(OWNER, "example/site#9 is not a drill issue")] and gateway.sessions == {}
+
+
+async def test_a_site_without_the_section_says_so(state):
+    gateway, chat, *_ = make_gateway(state, [], {})
+    await gateway.on_command(Command("incident", OWNER, HUB, "drill security example/site#9"))
+    assert "no security triage" in chat.told[0][1]
+
+
+# --- instructions -------------------------------------------------------------------------------
+
+
+def test_the_instructions_fit_the_mode():
+    quiet = prompts.system_append("/s", security=True)
+    urgent = prompts.system_append("/s", triage=True, security=True)
+    assert "/s/security_triage.py context" in quiet and "Open no incident record" in quiet
+    assert "Submit every issue FIRST" in urgent and "UNATTENDED TRIAGE" in urgent
+    assert "security_triage" not in prompts.system_append("/s", triage=True)

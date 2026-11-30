@@ -18,12 +18,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 from sre_gateway import attachments, harness, images, prompts, questions
 from sre_gateway.agent import (
     AgentDriver,
-    AskPermission,
+    DriverFactory,
     Notice,
     PermissionAnswer,
     Text,
@@ -35,13 +35,23 @@ from sre_gateway.approvals import ApprovalBroker, Decision, Recorder
 from sre_gateway.attachments import Limits
 from sre_gateway.chat import ChatAdapter, Click, Command, Incoming, NameTaken, Place, Posted
 from sre_gateway.indicator import THINKING, IndicatedChat, Indicator, activity_for
+from sre_gateway.naming import channel_name, chunks
+from sre_gateway.notices import (
+    QUESTION_BUSY,
+    QUESTION_ENDED,
+    QUESTION_PREEMPTED,
+    QUESTION_REFUSAL,
+    QUESTION_TURNS,
+    RECLAIMED,
+    TRIAGE_REFUSAL,
+)
 from sre_gateway.runner import Alert, Runner
+from sre_gateway.security import NO_CONVERSATION, SECURITY, SecurityDesk, SecurityMixin
 from sre_gateway.store import Conversation, Store
 from sre_gateway.tracker import Tracker
 
 log = logging.getLogger(__name__)
 
-CHUNK = 3500
 ARCHIVE_CHECK_SECONDS = 3600
 ARCHIVE_FIRST_SECONDS = 60
 START_ATTEMPTS = 3
@@ -51,30 +61,12 @@ STATUS_WORDS = frozenset({"status", "!status"})
 TRIAGE, CHAT = "triage-only", "chat"
 RUNNER_NAME = "the alert source"
 DRILL_ALERT = re.compile(r"^alert\s+(\S+)\s*(.*)$", re.IGNORECASE | re.DOTALL)
+DRILL_SECURITY = re.compile(r"^security\s+(\S+)$", re.IGNORECASE)
 QUESTION = "question"
-QUESTION_TURNS = 10
 ENDED_QUESTIONS_KEPT = 200
-QUESTION_REFUSAL = (
-    "Refused without asking: this is a read-only question, which may only read. "
-    "Do not retry; say in your answer what this would have checked or changed."
-)
-QUESTION_BUSY = "The agent sessions are busy with incident work; ask again later."
-QUESTION_PREEMPTED = "This question ended to free the agent for incident work. Ask again with `/sre`."
-QUESTION_ENDED = "This question has ended; ask again with `/sre`."
-RECLAIMED = "The agent stopped to free a session for other work. Your next message here resumes it."
-TRIAGE_REFUSAL = (
-    "Refused without asking: this is an unattended triage, which may only read, keep its record and propose a fix. "
-    "Do not retry; say in the summary what this would have checked or changed."
-)
 
 PolicyChange = harness.audit.PolicyChange
 PolicyRecorder = Callable[[PolicyChange], None]
-
-
-class DriverFactory(Protocol):  # pylint: disable=too-few-public-methods
-    """(permission callback, triage token or None, whether it is a question) -> a driver under that policy."""
-
-    def __call__(self, ask: AskPermission, triage: str | None, question: bool = False) -> AgentDriver: ...
 
 
 @dataclass(frozen=True)
@@ -122,31 +114,7 @@ class Session:  # pylint: disable=too-many-instance-attributes
         return Place(self.conv.channel, self.conv.thread)
 
 
-def chunks(text: str, size: int = CHUNK) -> list[str]:
-    """Split a long message at line breaks where possible; a line longer than size is cut."""
-    pieces = [line[i : i + size] for line in text.splitlines(keepends=True) for i in range(0, len(line), size)]
-    parts, current = [], ""
-    for piece in pieces:
-        if len(current) + len(piece) > size:
-            parts.append(current)
-            current = ""
-        current += piece
-    if current:
-        parts.append(current)
-    return parts or [""]
-
-
-def channel_name(incident: dict[str, Any], suffix: int = 0) -> str:
-    """'inc-<number>-<slug>', or 'drill-…' for a drill; lower case, at most 80 characters."""
-    prefix = "drill" if incident.get("drill") else "inc"
-    # Drop '[DRILL]' and a leading 'Drill:' so the prefix is not repeated in the name.
-    title = re.sub(r"^(?:\[drill\]\s*)?(?:drill\b[\s:-]*)?", "", str(incident.get("title", "")), flags=re.IGNORECASE)
-    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40].strip("-") or "incident"
-    name = f"{prefix}-{incident['number']}-{slug}"
-    return (f"{name[:76]}-{suffix}" if suffix else name)[:80]
-
-
-class Gateway:  # pylint: disable=too-many-instance-attributes
+class Gateway(SecurityMixin):  # pylint: disable=too-many-instance-attributes
     def __init__(  # noqa: PLR0913  pylint: disable=too-many-arguments
         self,
         settings: Settings,
@@ -157,6 +125,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         record: Recorder,
         scrub: Callable[[str], str],
         runner: Runner | None = None,
+        security: SecurityDesk | None = None,
         record_policy: PolicyRecorder | None = None,
         env_values: dict[str, str] | None = None,
         audit_closed: Callable[[str], bool] | None = None,
@@ -166,11 +135,12 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         self.chat = IndicatedChat(chat)
         self.tracker = tracker
         self.runner = runner
+        self.security = security
         self._driver_factory = driver_factory
         self._record_decision = record
         self._record_policy = record_policy
         self._scrub = scrub
-        self._poller: asyncio.Task | None = None
+        self._pollers: list[asyncio.Task] = []
         self._source_failing = False
         self.broker = ApprovalBroker(
             self.chat,
@@ -196,19 +166,22 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         for conv in self.store.load():
             if not conv.archived:
                 self._add(conv)
+        self._resume_security()
 
     async def run(self) -> None:
         self.load()
         self._archiver = asyncio.create_task(self._archive_loop())
         if self.runner is not None and self.runner.settings.enabled:
-            self._poller = asyncio.create_task(self._poll_loop())
+            self._pollers.append(asyncio.create_task(self._poll_loop()))
+        if self.security is not None and self.security.config["enabled"]:
+            self._pollers.append(asyncio.create_task(self._security_loop()))
         try:
             await self.chat.start(self)
         finally:
             await self.shutdown()
 
     async def shutdown(self) -> None:
-        for task in (self._archiver, self._poller):
+        for task in (self._archiver, *self._pollers, self.security.task if self.security else None):
             if task:
                 task.cancel()
         for session in list(self.sessions.values()):
@@ -244,18 +217,28 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         if not text:
             await self.chat.tell(Place(command.channel), command.user, "Usage: /incident [drill] <what is broken>")
             return
-        alert = DRILL_ALERT.match(text) if drill else None
-        if alert:
-            if self.runner is None:
-                await self.chat.tell(Place(command.channel), command.user, "This site has no runner configured.")
-                return
-            # A drill of the alert path: the made-up alert starts a triage-only session, as a real one would.
-            await self._start_triage([self.runner.drill(alert.group(1), alert.group(2).strip())], drill=True)
+        if drill and await self._started_drill(command, text):
             return
         name = await self._name(command.user)
         kind = "a drill" if drill else "an incident"
         posted = await self.chat.post(Place(self.settings.hub), self._scrub(f"{name} started {kind}: {text}"))
         await self._start(command.user, name, text, Place(self.settings.hub, posted.ts), drill)
+
+    async def _started_drill(self, command: Command, text: str) -> bool:
+        """Whether a drill names a source's own path ('alert …' or 'security …'), which it then starts."""
+        finding = DRILL_SECURITY.match(text)
+        if finding:
+            await self._security_drill(command.channel, command.user, finding.group(1))
+            return True
+        alert = DRILL_ALERT.match(text)
+        if alert is None:
+            return False
+        if self.runner is None:
+            await self.chat.tell(Place(command.channel), command.user, "This site has no runner configured.")
+        else:
+            # A drill of the alert path: the made-up alert starts a triage-only session, as a real one would.
+            await self._start_triage([self.runner.drill(alert.group(1), alert.group(2).strip())], drill=True)
+        return True
 
     async def on_message(self, message: Incoming) -> None:
         if message.user not in self.settings.responders:
@@ -267,6 +250,8 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             await self._converse(session, message, reads)
         elif message.thread is not None and f"{message.channel}:{message.thread}" in self._ended_questions:
             await self.chat.tell(Place(message.channel, message.thread), message.user, QUESTION_ENDED)
+        elif self.security is not None and f"{message.channel}:{message.thread}" in self.security.threads:
+            await self.chat.tell(Place(message.channel, message.thread), message.user, NO_CONVERSATION)
         elif message.channel == self.settings.hub and message.thread is None and message.mentions_bot:
             text, drill = self._drill(message.text)
             if text or message.files:
@@ -398,12 +383,14 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         """Idle agents that hold a slot without doing work, in the order they are reclaimed.
 
         Ended incidents first (their work is done), then, unless a question is asking, idle
-        questions (a person may still be asking); the longest idle first within each.
+        security triages (they can wait) and idle questions (a person may still be asking);
+        the longest idle first within each.
         """
         idle = [s for s in self.sessions.values() if s.driver is not None and not s.busy]
         ended = [s for s in idle if s.conv.ended and not s.question]
         asked = [] if for_question else [s for s in idle if s.question]
-        return sorted(ended, key=lambda s: s.idle_since) + sorted(asked, key=lambda s: s.idle_since)
+        security = [] if for_question else [s for s in idle if s.conv.origin == SECURITY and not s.conv.ended]
+        return [s for group in (ended, security, asked) for s in sorted(group, key=lambda s: s.idle_since)]
 
     async def _reclaim(self, for_question: bool) -> bool:
         """Stop one reclaimable agent so other work can take its slot. False if there was none."""
@@ -460,7 +447,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
     # --- unattended triage ---------------------------------------------------------
 
     def _open_sessions(self, drill: bool) -> list[Session]:
-        """Conversations whose incident is still being worked, real or drill.
+        """Conversations whose incident is still being worked, real or drill; never a security one (ADR 0029).
 
         One the agent has closed or dismissed is not, even while its channel waits for the archive sweep.
         """
@@ -468,6 +455,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             s
             for s in self.sessions.values()
             if not s.question and not s.conv.archived and not s.conv.ended and s.conv.drill == drill
+            if s.conv.origin != SECURITY
         ]
 
     async def on_alerts(self, alerts: list[Alert]) -> None:
@@ -493,20 +481,32 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         posted = await self.chat.post(
             Place(self.settings.hub), self._scrub(f"{kind} started for:\n" + "\n".join(lines))
         )
-        place = Place(self.settings.hub, posted.ts)
-        conv = Conversation(
-            key=f"{place.channel}:{place.thread}",
-            channel=place.channel,
-            thread=place.thread,
+        await self._unattended(
+            posted,
+            prompts.alert_message(lines, drill),
             drill=drill,
             started_by=RUNNER_NAME,
+            token=secrets.token_hex(16),
+        )
+
+    async def _unattended(  # noqa: PLR0913  pylint: disable=too-many-arguments
+        self, posted: Posted, message: str, *, drill: bool, started_by: str, token: str, **fields: str
+    ) -> None:
+        """A triage-only session in the thread of its hub post."""
+        conv = Conversation(
+            key=f"{posted.channel}:{posted.ts}",
+            channel=posted.channel,
+            thread=posted.ts,
+            drill=drill,
+            started_by=started_by,
             auto=True,
             policy=TRIAGE,
-            triage_token=secrets.token_hex(16),
+            triage_token=token,
+            **fields,
         )
         session = self._add(conv)
         self._save()
-        await session.queue.put(prompts.alert_message(lines, drill))
+        await session.queue.put(message)
 
     async def _end_triage(self, session: Session, message: Incoming, name: str) -> None:
         """A responder has spoken: the session leaves triage-only, once and for good, on the record."""
@@ -642,6 +642,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
                 await self.chat.close(indicator)
             if session.question:
                 await self._after_question_turn(session)
+            await self._after_security_turn(session)
             if self._waiting and session.driver is not None and (session.question or session.conv.ended):
                 # Work is waiting for a slot this session holds without needing it.
                 await self._release(session)
@@ -661,6 +662,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             return True
         # Kept, not dropped: an alert's first message is the only time the agent hears of it.
         session.held.append(message)
+        await self._after_security_turn(session)
         return False
 
     async def _start_with_retries(self, session: Session) -> bool:
@@ -703,10 +705,12 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             await self._slots.acquire()
         finally:
             self._waiting -= 1
+        triage = session.conv.triage_token if session.conv.policy == TRIAGE else None
         driver = self._driver_factory(
             lambda tool, data, call_id: self._ask(session, tool, data, call_id),
-            session.conv.triage_token if session.conv.policy == TRIAGE else None,
+            triage,
             question=session.question,
+            security=triage if session.conv.origin == SECURITY else None,
         )
         try:
             await driver.start(session.conv.session_id)
@@ -948,6 +952,8 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         """Remove question logs past their retention."""
         try:
             questions.prune(self.settings.state_dir / "questions")
+            if self.security is not None:
+                questions.prune(self.security.log_dir)
         except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
             log.exception("could not prune the question logs")
 
