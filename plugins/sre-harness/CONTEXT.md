@@ -375,7 +375,7 @@ A security triage of a batch holding an issue the checker labelled urgent: comme
 _Avoid_: Escalation
 
 **Reachability**:
-Whether vulnerable code is present here and whether an attacker can get to it: reachable, present but not reachable, not present, or unknown. A claim of not reachable needs evidence.
+Whether vulnerable code is present here and whether an attacker can get to it: reachable, present but not reachable, not present, or unknown. A claim of not reachable needs evidence and more than low confidence, or it is recorded as unknown.
 _Avoid_: Exposure (whether the project faces the internet), exploitability (a score from outside)
 
 ### Reliability design

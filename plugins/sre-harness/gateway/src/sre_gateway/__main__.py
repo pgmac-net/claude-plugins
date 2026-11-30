@@ -56,7 +56,11 @@ def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
             "type": "preset",
             "preset": "claude_code",
             "append": prompts.system_append(
-                str(harness.SCRIPTS), triage=bool(triage), question=question, security=bool(security)
+                str(harness.SCRIPTS),
+                triage=bool(triage),
+                question=question,
+                security=bool(security),
+                readable=", ".join(str(path) for path in (config.site_root, *config.readable_dirs())),
             ),
         },
         # A triage-only session carries its token: the harness scripts let it write only to the record it opened.
