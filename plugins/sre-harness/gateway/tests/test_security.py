@@ -35,6 +35,7 @@ def issue(number=1, project="host-a", priority="high", triaged=False):
         severity="high",
         priority=priority,
         component="lib",
+        exposure="public",
         epss=0.1,
         kev=False,
         created="2026-11-29T00:00:00Z",
@@ -440,3 +441,4 @@ def test_the_instructions_fit_the_mode():
     assert "/s/security_triage.py context" in quiet and "Open no incident record" in quiet
     assert "Submit every issue FIRST" in urgent and "UNATTENDED TRIAGE" in urgent
     assert "security_triage" not in prompts.system_append("/s", triage=True)
+    assert "/site, /plugin" in prompts.system_append("/s", security=True, readable="/site, /plugin")

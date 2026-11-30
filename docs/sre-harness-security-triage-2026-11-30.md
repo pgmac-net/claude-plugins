@@ -43,3 +43,11 @@ How to run, configure and drill it: "Security triage" in `plugins/sre-harness/ga
 - Session code that other modules now share moved out of `gateway.py` (`naming.py`, `notices.py`), which was at pylint's module limit. The driver factory's type moved to `agent.py`.
 - `fix_pr_authors` is configuration, because the dependency bot's account differs by site.
 - A `/sre` question can be refused while a security session runs, as only two sessions exist.
+
+## 0.29.1: evidence rules, from the drills
+
+Drills on real findings showed two weaknesses. The agent spent its searches on piped commands the policy refuses, and it discounted the checker's exposure because an ingress had an internal name. Now:
+
+- the agent is told which directories it may read, and that each call is one plain command;
+- exposure comes from the issue's table, is shown in the comment, and the agent takes it as given;
+- "not present" or "not reachable" with low confidence is posted as unknown, as it already was without evidence.

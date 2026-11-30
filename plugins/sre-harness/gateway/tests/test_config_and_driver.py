@@ -148,6 +148,7 @@ def test_security_options_carry_the_token_and_their_own_rules(site, urgent):
     assert any(rule.endswith("security_triage.py submit *)") for rule in permissions["allow"])
     assert any(rule.endswith("incident.py open --auto *)") for rule in permissions["allow"]) == urgent
     assert "SECURITY TRIAGE" in options.system_prompt["append"]
+    assert str(config.site_root) in options.system_prompt["append"], "it is told what it may read"
 
 
 def test_pi_is_refused_with_security_triage_configured(site):

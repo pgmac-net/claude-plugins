@@ -58,6 +58,7 @@ SEVERITIES = ("critical", "high", "medium", "low")
 REACHABILITY = ("reachable", "present-not-reachable", "not-present", "unknown")
 URGENCY = ("act-now", "this-week", "next-update", "accept")
 CONFIDENCE = ("high", "medium", "low")
+EXPOSURES = ("public", "internal")
 
 # The finding's marker is the issue body's last line; the triage comment's is its own last line.
 FINDING_MARKER = re.compile(r"<!-- (dt:[A-Za-z0-9._:/@+-]+:[A-Za-z0-9._/@+-]+) -->")
@@ -106,6 +107,7 @@ class Issue:  # pylint: disable=too-many-instance-attributes
     kev: bool
     created: str
     triaged: bool = False
+    exposure: str = "public"
 
     @property
     def ref(self) -> str:
@@ -224,6 +226,7 @@ def parse_one(node: dict[str, Any], viewer: str, config: dict[str, Any], drill: 
         return None
     table = facts(body)
     severity = table.get("severity", "").lower()
+    exposure = table.get("exposure", "").lower()
     component = re.match(r"`([^`]*)`", table.get("component", ""))
     comments = (node.get("comments") or {}).get("nodes") or []
     return Issue(
@@ -234,6 +237,7 @@ def parse_one(node: dict[str, Any], viewer: str, config: dict[str, Any], drill: 
         severity=severity if severity in SEVERITIES else "unknown",
         priority=next((name for name in PRIORITIES if f"priority:{name}" in labels), "none"),
         component=component.group(1) if component else "",
+        exposure=exposure if exposure in EXPOSURES else "public",  # unknown counts as public, as the checker does
         epss=_number(table.get("epss", "")),
         kev="yes" in table.get("known exploited (kev)", "").lower(),
         created=str(node.get("createdAt") or ""),
@@ -539,8 +543,10 @@ def render(args: argparse.Namespace, issue: Issue, links: list[dict[str, str]], 
 
     evidence = (args.evidence or "").strip()
     reach, note = args.reachability, ""
-    if reach in ("not-present", "present-not-reachable") and not evidence:
-        reach, note = "unknown", " (no evidence was given)"
+    if reach in ("not-present", "present-not-reachable") and (not evidence or args.confidence == "low"):
+        # Reassurance is the costly mistake, so it has to be earned.
+        why = "with low confidence" if evidence else "without evidence"
+        reach, note = "unknown", f" (not reachable was claimed {why})"
     verdict = "agrees with the label" if args.priority == issue.priority else f"differs from {issue.priority}"
     reason = f": {safe(args.priority_reason, SHORT_LIMIT)}" if args.priority_reason else ""
     lines = [
@@ -552,6 +558,7 @@ def render(args: argparse.Namespace, issue: Issue, links: list[dict[str, str]], 
         "| | |",
         "|---|---|",
         f"| Severity | {issue.severity.capitalize()} |",
+        f"| Exposure | {issue.exposure}, as the checker recorded it |",
         f"| Reachability | {reach.replace('-', ' ')}{note}, confidence {args.confidence} |",
         f"| Recommended priority | {args.priority}, {verdict}{reason} |",
         f"| Urgency | {args.urgency.replace('-', ' ')} |",
@@ -639,7 +646,10 @@ def cmd_context(args: argparse.Namespace, doc: dict[str, Any]) -> int:
         raw = _gh_json([f"repos/{issue.repo}/issues/{issue.number}"])
         links = find_links(issue, config)
         record_links(batch.token, issue.ref, links)
-        print(f"\n=== {issue.ref} severity {issue.severity}, label priority {issue.priority}, {issue.url}")
+        print(
+            f"\n=== {issue.ref} severity {issue.severity}, label priority {issue.priority}, "
+            f"exposure {issue.exposure}, {issue.url}"
+        )
         for link in links:
             print(f"{link['label']}: {link['url']}")
         print(f"BEGIN {fence}\n{str(raw.get('body') or '')[:each]}\nEND {fence}")

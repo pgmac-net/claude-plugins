@@ -344,6 +344,26 @@ def test_not_reachable_without_evidence_becomes_unknown(session, claim):
     assert "unknown" in session.writes[0][1] and claim.replace("-", " ") not in session.writes[0][1]
 
 
+@pytest.mark.parametrize("claim", ["not-present", "present-not-reachable"])
+def test_not_reachable_with_low_confidence_becomes_unknown(session, claim):
+    assert submit(reachability=claim, confidence="low") == 0
+    assert "| Reachability | unknown (not reachable was claimed with low confidence)" in session.writes[0][1]
+
+
+def test_a_supported_claim_stands(session):
+    assert submit(reachability="not-present", confidence="medium") == 0
+    assert "| Reachability | not present, confidence medium |" in session.writes[0][1]
+
+
+def test_exposure_is_the_checkers_and_unknown_counts_as_public(session):
+    assert submit() == 0
+    assert "| Exposure | public, as the checker recorded it |" in session.writes[0][1]
+    (issue,) = issues(node(text=body().replace("| Exposure | public |", "| Exposure | whatever |")))
+    assert issue.exposure == "public"
+    (issue,) = issues(node(text=body().replace("| Exposure | public |", "| Exposure | internal |")))
+    assert issue.exposure == "internal"
+
+
 def test_each_fix_needs_its_blast_radius_and_rollback(session):
     assert submit("--fix", "Remove lib") == 2 and session.writes == []
 
@@ -421,6 +441,15 @@ def test_the_comment_is_bounded(session):
 def test_one_field_stays_on_one_line(session):
     assert submit(summary="one\n## Heading\n| a | b |") == 0
     assert "\n## Heading" not in session.writes[0][1] and ZERO_WIDTH in session.writes[0][1]
+
+
+def test_a_batch_written_before_exposure_was_kept_still_loads(session):
+    path = st._batch_path(TOKEN)  # pylint: disable=protected-access
+    data = json.loads(path.read_text())
+    data["issues"][0].pop("exposure")
+    path.write_text(json.dumps(data))
+    assert st.read_batch(TOKEN).issues[0].exposure == "public"
+    assert submit() == 0 and session.writes
 
 
 def test_links_come_from_the_context_run_not_the_agent(session):
