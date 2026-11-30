@@ -78,10 +78,10 @@ query($q: String!, $after: String) {
   search(query: $q, type: ISSUE, first: 50, after: $after) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on Issue {
-      number title body createdAt author { login }
+      number title body createdAt author { __typename login }
       repository { nameWithOwner isPrivate }
       labels(first: 50) { nodes { name } }
-      comments(last: 100) { totalCount nodes { author { login } body } }
+      comments(last: 100) { totalCount nodes { author { __typename login } body } }
     } }
   }
 }
@@ -198,12 +198,11 @@ def _number(text: str) -> float:
 
 
 def _login(item: dict[str, Any] | None) -> str:
-    """An account's login. GraphQL drops the '[bot]' suffix REST gives an app, so neither form carries it."""
-    return str((item or {}).get("login") or "").removesuffix("[bot]")
-
-
-def _accounts(names: list[str]) -> set[str]:
-    return {name.removesuffix("[bot]") for name in names}
+    """An account's login as REST gives it. GraphQL drops an app's '[bot]' suffix, so a user could take the bare
+    name: the two must never compare equal."""
+    item = item or {}
+    login = str(item.get("login") or "")
+    return f"{login}[bot]" if item.get("__typename") == "Bot" and not login.endswith("[bot]") else login
 
 
 def parse_one(node: dict[str, Any], viewer: str, config: dict[str, Any], drill: bool = False) -> Issue | None:
@@ -216,7 +215,7 @@ def parse_one(node: dict[str, Any], viewer: str, config: dict[str, Any], drill: 
     wanted = (
         bool(repository.get("isPrivate")),  # a triage comment in a public repository would disclose exposure
         repo.partition("/")[0].lower() == config["owner"].lower(),
-        _login(node.get("author")) in _accounts(config["trusted_authors"]),
+        _login(node.get("author")) in config["trusted_authors"],
         config["label"] in labels,
         not labels & set(config["skip_labels"]),
         (DRILL_LABEL in labels) == drill,
@@ -395,7 +394,7 @@ def _search_term(text: str) -> str:
 def find_links(issue: Issue, config: dict[str, Any]) -> list[dict[str, str]]:
     """Open fix pull requests naming the component, and a matching Dependabot alert. Never agent-supplied."""
     links = []
-    wanted = _accounts(config["fix_pr_authors"])
+    wanted = set(config["fix_pr_authors"])
     if issue.component and wanted:
         for item in _find(f"org:{config['owner']} is:pr is:open in:title {_search_term(issue.component)}"):
             if _login(item.get("user")) in wanted:
@@ -416,7 +415,7 @@ def summary_issue(issue: Issue, config: dict[str, Any]) -> dict[str, Any] | None
     marker = f"<!-- dt-summary:{issue.project} -->"
     for item in _find(f"repo:{issue.repo} is:issue is:open in:title {_search_term('CVE backlog ' + issue.project)}"):
         first = next(iter((item.get("body") or "").splitlines()), "").strip()
-        if first == marker and _login(item.get("user")) in _accounts(config["trusted_authors"]):
+        if first == marker and _login(item.get("user")) in config["trusted_authors"]:
             return item
     return None
 
@@ -523,10 +522,11 @@ def clean(text: str, limit: int, env: dict[str, str]) -> str:
     text = redact.redact_text(" ".join(text.split()), env, limit=None, digest=False)
     if len(text) > limit:
         text = text[:limit].rstrip() + " …"
-    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("|", "\\|")
-    text = text.replace("://", ":\u200b//")
+    # Every link, image, reference definition and code span needs a bracket or a backtick: escape them all.
+    text = re.sub(r"[\\`\[\]|]", r"\\\g<0>", text)
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    text = text.replace("//", "/\u200b/")
     text = re.sub(r"(?i)www\.", "www\u200b.", text)
-    text = text.replace("](", "]\u200b(").replace("][", "]\u200b[").replace("![", "!\u200b[")
     text = text.replace("@", "@\u200b").replace("#", "#\u200b")
     return re.sub(r"(?i)GH-(?=\d)", "GH\u200b-", text)
 
@@ -546,7 +546,8 @@ def render(args: argparse.Namespace, issue: Issue, links: list[dict[str, str]], 
     lines = [
         "## Security triage",
         "",
-        safe(args.summary),
+        # Every field follows text of ours, so none can open a heading, list or code fence.
+        f"**Summary:** {safe(args.summary)}",
         "",
         "| | |",
         "|---|---|",
@@ -562,7 +563,7 @@ def render(args: argparse.Namespace, issue: Issue, links: list[dict[str, str]], 
     ]
     for number, (fix, blast, rollback) in enumerate(zip(args.fix, args.blast_radius, args.rollback, strict=True), 1):
         lines.append(
-            f"{number}. {safe(fix, SHORT_LIMIT)} (blast radius: {safe(blast, SHORT_LIMIT)}; "
+            f"{number}. **Fix:** {safe(fix, SHORT_LIMIT)} (blast radius: {safe(blast, SHORT_LIMIT)}; "
             f"rollback: {safe(rollback, SHORT_LIMIT)})"
         )
     if links:
@@ -613,7 +614,7 @@ def cmd_submit(args: argparse.Namespace, doc: dict[str, Any]) -> int:
     if issue.fingerprint != known.fingerprint:
         raise SiteError(f"{known.ref} is no longer the finding this session was given; nothing was posted")
     check_fields(args, issue)
-    names = [name for source in doc.get("monitoring", []) for name in source.get("credentials_env", [])]
+    names = sre_common.credential_names(doc)
     links = _read(batch.token)["links"].get(issue.ref, [])
     url = post(issue, render(args, issue, links, redact.env_secrets(extra_names=names)))
     data = _read(batch.token)

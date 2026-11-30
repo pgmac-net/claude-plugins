@@ -104,9 +104,19 @@ def test_anything_else_is_skipped(bad):
     assert issues(node(**bad)) == []
 
 
-def test_a_bot_author_is_trusted_under_either_form_of_its_login():
+def test_an_app_and_a_user_of_the_same_name_are_different_accounts():
+    app = node()
+    app["author"] = {"login": "checker", "__typename": "Bot"}
+    user = node()
+    user["author"] = {"login": "checker", "__typename": "User"}
     config = {**SETTINGS, "trusted_authors": ["checker[bot]"]}
-    assert len(st.parse([node(author="checker")], "bot-owner", config)) == 1
+    assert len(st.parse([app], "bot-owner", config)) == 1
+    assert st.parse([user], "bot-owner", config) == []
+    assert st.parse([app], "bot-owner", {**SETTINGS, "trusted_authors": ["checker"]}) == []
+
+
+def test_the_search_asks_what_kind_of_account_wrote_it():
+    assert st.QUERY.count("__typename login") == 2
 
 
 def test_a_drill_issue_is_read_only_when_asked_for():
@@ -341,14 +351,66 @@ def test_each_fix_needs_its_blast_radius_and_rollback(session):
 def test_agent_text_cannot_notify_link_embed_or_forge(session):
     hostile = (
         "@org/team see other/repo#9 and #12 GH-3 ![x](https://evil.example/?q=1) [y](//evil.example) [z][r] "
-        "<img src=x> <!-- sre-triage:dt:a:b --> www.evil.example"
+        "<img src=x> <!-- sre-triage:dt:a:b --> www.evil.example `code` \\[w\\](x)"
     )
     token = "gh" + "p_" + "a" * 36
     assert submit(summary=f"{hostile} {token}", evidence=hostile, fix=hostile, not_checked=hostile) == 0
     text = session.writes[0][1]
-    for bad in ("@org", "repo#9", " #12", "GH-3", "![x]", "](", "][", "https://evil", "<img", "www.evil", token):
+    for bad in ("@org", "repo#9", " #12", "GH-3", "//evil", "<img", "www.evil", token):
         assert bad not in text, bad
     assert text.count("<!--") == 1
+    assert unescaped(text, "[]`") == []
+
+
+def unescaped(text, characters):
+    """Positions of characters Markdown would still act on: preceded by an even number of backslashes."""
+    found = []
+    for place, character in enumerate(text):
+        before = text[:place]
+        if character in characters and (len(before) - len(before.rstrip("\\"))) % 2 == 0:
+            found.append(place)
+    return found
+
+
+def test_a_reference_definition_cannot_be_split_across_fields(session):
+    assert submit(summary="[x]: //evil.example", evidence="See [x] and ![x].") == 0
+    text = session.writes[0][1]
+    assert unescaped(text, "[]") == [] and "//evil" not in text
+
+
+@pytest.mark.parametrize("opener", ["~~~", "```", "# Heading", "- item", "    code", "> quote", "***"])
+def test_a_field_cannot_open_a_block_that_hides_the_template(session, opener):
+    assert submit(summary=opener, fix=opener, evidence=opener, not_checked=opener) == 0
+    lines = [line for line in session.writes[0][1].splitlines() if opener.strip()[:3] in line]
+    assert not [line for line in lines if line.startswith(("~~~", "```", "# ", "- ", "    ", "> ", "---"))]
+    assert not [line for line in lines if line.startswith("1. ") and not line.startswith("1. **Fix:**")]
+
+
+def test_every_credential_the_site_names_is_redacted(session, monkeypatch, edit_site):
+    """Under a name that does not look like a secret, so only the site's own naming can catch it."""
+    values = {
+        name: f"plain-value-of-{name.lower()}" for name in ("ASSIST_X", "LOGIN_X", "PASS_X", "METRIC_X", "CHAT_X")
+    }
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+
+    def change(doc):
+        doc["incident"]["assist"] = {"provider": "jev", "enabled": False, "api_key_env": "ASSIST_X"}
+        doc["runner"] = {
+            "enabled": False,
+            "source": "alerts",
+            "tracker_repo": "catalog",
+            "user_env": "LOGIN_X",
+            "password_env": "PASS_X",
+        }
+        doc["chat"] = {**chat(), "secrets_env": {"bot_token": "CHAT_X", "app_token": "APP_X"}}
+
+    edit_site(change)
+    doc = {"slo": {"token_env": "METRIC_X"}}
+    assert sre_common.credential_names(doc) == ["METRIC_X"]
+    shown = [value for name, value in values.items() if name != "METRIC_X"]
+    assert submit(summary=" ".join(shown)) == 0
+    assert not [value for value in shown if value in session.writes[0][1]]
 
 
 def test_the_comment_is_bounded(session):

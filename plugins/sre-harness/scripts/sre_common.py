@@ -194,6 +194,16 @@ def load_site(explicit: str | None = None) -> tuple[Path, dict[str, Any]]:
     return site_root, doc
 
 
+def credential_names(doc: dict[str, Any]) -> list[str]:
+    """Every environment variable the site says holds a credential, whatever its name."""
+    names = {name for source in doc.get("monitoring", []) for name in source.get("credentials_env", [])}
+    assist = (doc.get("incident") or {}).get("assist") or {}
+    runner, slo = doc.get("runner") or {}, doc.get("slo") or {}
+    names |= {assist.get("api_key_env"), runner.get("user_env"), runner.get("password_env"), slo.get("token_env")}
+    names |= set(((doc.get("chat") or {}).get("secrets_env") or {}).values())
+    return sorted(name for name in names if name)
+
+
 def split_incident_id(incident_id: str, doc: dict[str, Any]) -> tuple[str, int]:
     """Turn '<repo-alias>-<number>' into the code-host repository and issue number."""
     match = INCIDENT_ID.match(incident_id)

@@ -207,11 +207,7 @@ def set_section(body: str, heading: str, text: str) -> str:
 
 def start_capture(state: dict[str, Any], doc: dict[str, Any]) -> None:
     """Tell the audit hook an incident is live, which environment variables hold credentials, and issue a bind token."""
-    names = {name for source in doc.get("monitoring", []) for name in source.get("credentials_env", [])}
-    assist = doc["incident"].get("assist") or {}
-    if assist.get("api_key_env"):
-        names.add(assist["api_key_env"])
-    state["redact_env"] = sorted(names)
+    state["redact_env"] = sre_common.credential_names(doc)
     marker = sre_common.state_dir() / "active"
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("an incident is open; the audit hook is capturing\n", encoding="utf-8")
