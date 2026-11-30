@@ -27,6 +27,7 @@ import audit  # noqa: E402
 import audit_hook  # noqa: E402
 import chat_policy  # noqa: E402
 import redact  # noqa: E402
+import security_triage  # noqa: E402
 import share  # noqa: E402
 import sre_common  # noqa: E402
 import tool_policy  # noqa: E402
@@ -40,6 +41,7 @@ __all__ = [
     "audit_hook",
     "chat_policy",
     "redact",
+    "security_triage",
     "share",
     "sre_common",
     "tool_policy",

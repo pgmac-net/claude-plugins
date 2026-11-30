@@ -71,7 +71,12 @@ class AgentDriver(Protocol):
     async def stop(self) -> None: ...
 
 
-DriverFactory = Callable[[AskPermission], AgentDriver]
+class DriverFactory(Protocol):  # pylint: disable=too-few-public-methods
+    """(permission callback, triage token, whether it is a question, security token) -> a driver under that policy."""
+
+    def __call__(
+        self, ask: AskPermission, triage: str | None, question: bool = False, security: str | None = None
+    ) -> AgentDriver: ...
 
 
 def _tool_output_text(content: Any) -> str:

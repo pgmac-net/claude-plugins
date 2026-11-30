@@ -28,6 +28,10 @@ class Conversation:  # pylint: disable=too-many-instance-attributes  # a persist
     triage_token: str = ""
     # The agent has closed or dismissed the incident; its channel stays until the archive sweep.
     ended: bool = False
+    # 'security' for an urgent security triage (ADR 0029); anything else is outage work.
+    origin: str = "outage"
+    # A security triage's Dependency-Track project, so one project has one security incident.
+    project: str = ""
 
 
 class Store:

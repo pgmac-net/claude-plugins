@@ -330,6 +330,19 @@ def check_runner(doc: dict[str, Any]) -> tuple[list[str], dict[str, Any] | None]
     }
 
 
+def check_security_triage(doc: dict[str, Any]) -> tuple[list[str], dict[str, Any] | None]:
+    """Security triage needs the gateway, and the runner's private place for an urgent finding's incident."""
+    section = doc.get("security_triage") or {}
+    if not section:
+        return [], None
+    errors = []
+    if not doc.get("chat"):
+        errors.append("security_triage: needs a chat section; the chat gateway runs the triage")
+    if not (doc.get("runner") or {}).get("tracker_repo"):
+        errors.append("security_triage: needs runner.tracker_repo, where an urgent finding's private incident opens")
+    return errors, {"enabled": section["enabled"], "owner": section["owner"]}
+
+
 def check_slo(
     site_root: Path, doc: dict[str, Any], tiers_doc: dict[str, Any] | None
 ) -> tuple[list[str], list[str], dict[str, Any] | None]:
@@ -397,7 +410,7 @@ def validate(site_root: Path) -> Report:
     chat_errors, chat_warnings, chat_summary = check_chat(doc)
     report.errors.extend(f"{SITE_FILE}: {msg}" for msg in chat_errors)
     report.warnings.extend(f"{SITE_FILE}: {msg}" for msg in chat_warnings)
-    report.errors.extend(f"{SITE_FILE}: {msg}" for msg in check_runner(doc)[0])
+    report.errors.extend(f"{SITE_FILE}: {msg}" for msg in check_runner(doc)[0] + check_security_triage(doc)[0])
 
     catalog_summary: dict[str, Any] = {}
     if not path_errors and not tier_errors:
@@ -419,6 +432,7 @@ def validate(site_root: Path) -> Report:
         "chat_configured": bool(doc.get("chat")),
         "chat": chat_summary,
         "runner": check_runner(doc)[1],
+        "security_triage": check_security_triage(doc)[1],
         "slo_configured": bool(doc.get("slo")),
         "slo": slo_summary,
         "stpa_analyses": [] if path_errors else check_stpa(site_root, doc, report),

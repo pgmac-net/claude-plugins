@@ -26,7 +26,7 @@ from claude_agent_sdk import (
 
 from sre_gateway import config as config_module
 from sre_gateway import harness
-from sre_gateway.__main__ import agent_options
+from sre_gateway.__main__ import agent_options, pi_problems
 from sre_gateway.agent import Notice, PermissionAnswer, SdkDriver, Text, ToolCall, ToolOutput, TurnEnd
 
 USER = "U" + "0OWNER001"
@@ -135,6 +135,25 @@ def test_question_options_use_the_question_rules_and_instructions(site):
     assert "This is a QUESTION, not an incident" in options.system_prompt["append"]
     assert "start-incident skill. Open the record" not in options.system_prompt["append"]
     assert config.question_idle_seconds == 300
+
+
+@pytest.mark.parametrize("urgent", [False, True])
+def test_security_options_carry_the_token_and_their_own_rules(site, urgent):
+    config = config_module.load(env_for(site), take_tokens=False)
+    token = "cd" * 16
+    options = agent_options(config, None, None, triage=token if urgent else None, security=token)
+    assert options.env[harness.sre_common.SECURITY_ENV] == token
+    assert (harness.sre_common.TRIAGE_ENV in options.env) == urgent
+    permissions = json.loads(options.settings)["permissions"]
+    assert any(rule.endswith("security_triage.py submit *)") for rule in permissions["allow"])
+    assert any(rule.endswith("incident.py open --auto *)") for rule in permissions["allow"]) == urgent
+    assert "SECURITY TRIAGE" in options.system_prompt["append"]
+
+
+def test_pi_is_refused_with_security_triage_configured(site):
+    config = config_module.load(env_for(site), take_tokens=False)
+    config.doc["security_triage"] = {"enabled": False, "owner": "example", "trusted_authors": ["bot-owner"]}
+    assert any("security triage needs the claude-code agent" in problem for problem in pi_problems(config))
 
 
 # --- the harness link -------------------------------------------------------------

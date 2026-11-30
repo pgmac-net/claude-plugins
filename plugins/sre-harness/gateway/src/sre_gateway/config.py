@@ -108,12 +108,7 @@ class Config:
 
     def credential_names(self) -> list[str]:
         """Environment variables the site says hold credentials."""
-        names = {name for source in self.doc.get("monitoring", []) for name in source.get("credentials_env", [])}
-        assist = self.doc.get("incident", {}).get("assist") or {}
-        if assist.get("api_key_env"):
-            names.add(assist["api_key_env"])
-        names.update(self.runner.get(key) for key in ("user_env", "password_env") if self.runner.get(key))
-        return sorted(names)
+        return harness.sre_common.credential_names(self.doc)
 
     def readable_dirs(self) -> list[Path]:
         """Directories the agent may read besides the site: the plugin and the site's local repository checkouts."""

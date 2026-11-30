@@ -383,6 +383,29 @@ def question_rules(chat: dict[str, Any], scripts_dir: Path = SCRIPTS) -> dict[st
     return {"allow": allow, "deny": normal["deny"] + sorted(withheld)}
 
 
+# Harness calls only a security triage session may make; the script also checks its token.
+SECURITY_CALLS = ("security_triage.py context", "security_triage.py submit")
+# Withheld from one: advisory text must not leave through the advisory helper, or a quiet session's images.
+SECURITY_WITHHELD = ("assist.py",)
+QUIET_WITHHELD = ("share.py",)
+
+
+def security_rules(chat: dict[str, Any], urgent: bool, scripts_dir: Path = SCRIPTS) -> dict[str, list[str]]:
+    """The rules for a security triage: the question rules, or for an urgent batch the triage-only ones, plus
+    reading its batch and submitting a comment on an issue of it (ADR 0029).
+
+    As with both of those, anything else is refused without asking. 'gh issue comment' stays refused: a
+    prefix rule cannot limit which issue it writes to.
+    """
+    base = triage_rules(chat, scripts_dir) if urgent else question_rules(chat, scripts_dir)
+    names = SECURITY_WITHHELD if urgent else SECURITY_WITHHELD + QUIET_WITHHELD
+    withheld = set(harness_rules_for(names, scripts_dir))
+    bare = f"Bash(uv run {scripts_dir / 'security_triage.py'} context)"
+    calls = [bare, *harness_rules_for(SECURITY_CALLS, scripts_dir)]
+    allow = [rule for rule in base["allow"] if rule not in withheld] + calls
+    return {"allow": allow, "deny": base["deny"] + sorted(withheld)}
+
+
 def harness_rules_for(calls: tuple[str, ...], scripts_dir: Path = SCRIPTS) -> list[str]:
     """The allow-rule form of some harness calls, as harness_rules writes them."""
     found = []
@@ -394,10 +417,17 @@ def harness_rules_for(calls: tuple[str, ...], scripts_dir: Path = SCRIPTS) -> li
 
 
 def settings_json(
-    chat: dict[str, Any], scripts_dir: Path = SCRIPTS, triage: bool = False, question: bool = False
+    chat: dict[str, Any],
+    scripts_dir: Path = SCRIPTS,
+    *,
+    triage: bool = False,
+    question: bool = False,
+    security: bool = False,
 ) -> str:
-    """Inline settings for the agent: the permission rules and nothing else."""
-    if question:
+    """Inline settings for the agent: the permission rules and nothing else. 'security' with 'triage' is urgent."""
+    if security:
+        chosen = security_rules(chat, triage, scripts_dir)
+    elif question:
         chosen = question_rules(chat, scripts_dir)
     else:
         chosen = triage_rules(chat, scripts_dir) if triage else rules(chat, scripts_dir)

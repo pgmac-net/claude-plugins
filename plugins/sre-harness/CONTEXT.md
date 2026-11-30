@@ -313,7 +313,7 @@ _Avoid_: Post-mortem, RCA document
 ### Unattended triage
 
 **Alert source**:
-The monitoring system the chat gateway polls for problems, named by `runner.source`.
+The monitoring system the chat gateway polls for problems, named by `runner.source`. Security findings have a source of their own: see Security source.
 _Avoid_: Feed, webhook, alert stream
 
 **Qualifying problem**:
@@ -347,6 +347,36 @@ _Avoid_: Escalation, publishing
 **Dismissal**:
 A responder's decision that an unattended triage was not an incident; its private record is closed as `not-an-incident`.
 _Avoid_: False positive (a property of the check, not the decision)
+
+### Security triage
+
+**Security finding issue**:
+An open issue, by a trusted author in a private repository, for one vulnerability on one project. Its body ends in the `dt:` fingerprint marker.
+_Avoid_: Security issue (any issue with the label), alert, CVE (a CVE can be many findings)
+
+**Security source**:
+The code host, polled by the chat gateway for security finding issues, set by `security_triage`. It is separate from the alert source and never mixes with it.
+_Avoid_: Alert source, feed
+
+**Batch**:
+The security finding issues of one project that one security triage session may comment on. Nothing outside it can be commented on.
+_Avoid_: Queue, group
+
+**Security triage**:
+An advisory write-up of the findings in a batch, one comment per issue, made with no person watching. It recommends; a person decides. Lighter than an incident.
+_Avoid_: Unattended triage (that is started by the alert source and opens an incident), remediation
+
+**Quiet triage**:
+A security triage of a batch with no urgent issue: comments and one hub line, with no incident and no conversation.
+_Avoid_: Silent run, background triage
+
+**Urgent triage**:
+A security triage of a batch holding an issue the checker labelled urgent: comments first, then one private incident for the project, as an unattended triage opens.
+_Avoid_: Escalation
+
+**Reachability**:
+Whether vulnerable code is present here and whether an attacker can get to it: reachable, present but not reachable, not present, or unknown. A claim of not reachable needs evidence.
+_Avoid_: Exposure (whether the project faces the internet), exploitability (a score from outside)
 
 ### Reliability design
 

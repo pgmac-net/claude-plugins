@@ -17,19 +17,27 @@ from sre_gateway.approvals import Decision
 from sre_gateway.config import MODEL_ENV, PI_ENV, Config, ConfigError, load
 from sre_gateway.gateway import Gateway, Settings
 from sre_gateway.runner import NagiosFeed, Runner, RunnerSettings, RunnerState
+from sre_gateway.security import CodeHostFeed, SecurityDesk, SecurityState
 from sre_gateway.tracker import GhTracker
 
 log = logging.getLogger("sre_gateway")
 
 
-def agent_options(  # pylint: disable=too-many-arguments
-    config: Config, resume: str | None, can_use_tool: Any, triage: str | None = None, question: bool = False
+def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
+    config: Config,
+    resume: str | None,
+    can_use_tool: Any,
+    *,
+    triage: str | None = None,
+    question: bool = False,
+    security: str | None = None,
 ) -> Any:
     """How every agent session runs: the site as working directory, the plugin loaded, only the chat policy.
 
     A triage-only session gets the narrower triage rules and instructions; the
     gateway starts it again with the chat ones once a responder speaks. A
-    question gets the question rules and instructions, for life.
+    question gets the question rules and instructions, for life. A security
+    triage gets its own, urgent when it is also a triage (ADR 0029).
     """
     from claude_agent_sdk import ClaudeAgentOptions  # noqa: PLC0415  pylint: disable=import-outside-toplevel
 
@@ -39,13 +47,17 @@ def agent_options(  # pylint: disable=too-many-arguments
         "plugins": [{"type": "local", "path": str(harness.PLUGIN_ROOT)}],
         # No user, project or local settings: nothing on this machine can widen the policy.
         "setting_sources": [],
-        "settings": harness.chat_policy.settings_json(config.chat, triage=bool(triage), question=question),
+        "settings": harness.chat_policy.settings_json(
+            config.chat, triage=bool(triage), question=question, security=bool(security)
+        ),
         "permission_mode": "default",
         "can_use_tool": can_use_tool,
         "system_prompt": {
             "type": "preset",
             "preset": "claude_code",
-            "append": prompts.system_append(str(harness.SCRIPTS), triage=bool(triage), question=question),
+            "append": prompts.system_append(
+                str(harness.SCRIPTS), triage=bool(triage), question=question, security=bool(security)
+            ),
         },
         # A triage-only session carries its token: the harness scripts let it write only to the record it opened.
         "env": {
@@ -53,6 +65,8 @@ def agent_options(  # pylint: disable=too-many-arguments
             # One current-incident pointer serves every session: chat sessions must name their incident.
             harness.sre_common.NO_CURRENT_ENV: "1",
             **({harness.sre_common.TRIAGE_ENV: triage} if triage else {}),
+            # A security triage's token names the batch of issues its submit may comment on.
+            **({harness.sre_common.SECURITY_ENV: security} if security else {}),
         },
         "resume": resume,
         "stderr": lambda line: log.debug("agent: %s", line),
@@ -71,6 +85,8 @@ def pi_problems(config: Config) -> list[str]:
         problems.append(f"{MODEL_ENV} must name the Pi model as provider/id")
     if not pi.find_pi(config.pi):
         problems.append(f"no Pi binary '{config.pi}' ({PI_ENV})")
+    if config.doc.get("security_triage"):
+        problems.append("security triage needs the claude-code agent; remove security_triage from the site")
     if config.runner and not config.runner_auth:
         problems.append("the runner has no read-only Nagios login for the agent's Nagios tools")
     return problems
@@ -99,7 +115,12 @@ def pi_driver_factory(config: Config) -> Callable[..., pi.PiDriver]:
         "question": harness.tool_policy.Policy.from_rules(harness.chat_policy.question_rules(config.chat)),
     }
 
-    def make(ask: AskPermission, triage: str | None, question: bool = False) -> pi.PiDriver:
+    def make(
+        ask: AskPermission, triage: str | None, question: bool = False, security: str | None = None
+    ) -> pi.PiDriver:
+        if security:
+            # pi_problems refuses this configuration at start; never run one under another policy.
+            raise ConfigError("security triage needs the claude-code agent")
         mode = "question" if question else "triage" if triage else "chat"
         return pi.PiDriver(
             setup,
@@ -137,6 +158,20 @@ def build_runner(config: Config) -> Runner | None:
     return Runner(settings, feed, RunnerState.load(config.state_dir / "runner.json"))
 
 
+def build_security(config: Config) -> SecurityDesk | None:
+    """The finding-issue source, when the site configures one (enabled or not: a drill needs it either way)."""
+    if not config.doc.get("security_triage"):
+        return None
+    settings = harness.security_triage.settings(config.doc)
+    return SecurityDesk(
+        settings,
+        CodeHostFeed(settings),
+        SecurityState.load(config.state_dir / "security.json"),
+        timezone=config.doc["incident"]["timezone"],
+        log_dir=config.state_dir / "security",
+    )
+
+
 def build(config: Config) -> Gateway:
     from sre_gateway.slack import SlackAdapter  # noqa: PLC0415  pylint: disable=import-outside-toplevel
 
@@ -145,8 +180,15 @@ def build(config: Config) -> Gateway:
         extra["runner_password"] = config.runner_auth[1]
     secrets = harness.outbound_secrets(extra=extra, names=config.credential_names())
 
-    def sdk_factory(ask: AskPermission, triage: str | None, question: bool = False) -> SdkDriver:
-        return SdkDriver(lambda resume, can_use: agent_options(config, resume, can_use, triage, question), ask)
+    def sdk_factory(
+        ask: AskPermission, triage: str | None, question: bool = False, security: str | None = None
+    ) -> SdkDriver:
+        return SdkDriver(
+            lambda resume, can_use: agent_options(
+                config, resume, can_use, triage=triage, question=question, security=security
+            ),
+            ask,
+        )
 
     driver_factory = pi_driver_factory(config) if config.agent == "pi" else sdk_factory
 
@@ -170,6 +212,7 @@ def build(config: Config) -> Gateway:
         record=record,
         scrub=lambda text: harness.scrub(text, secrets),
         runner=build_runner(config),
+        security=build_security(config),
         record_policy=harness.audit.record_policy_change,
         env_values=secrets,
         audit_closed=harness.audit_hook.is_closed,
@@ -204,9 +247,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         runner = config.runner
         state = "none" if not runner else f"{'enabled' if runner['enabled'] else 'disabled'}, source {runner['source']}"
+        section = config.doc.get("security_triage") or {}
+        security = "none" if not section else "enabled" if section["enabled"] else "disabled"
         print(
             f"ok: site {config.doc['site']['name']}, {len(config.responders)} responder(s), "
-            f"{len(config.approvers)} approver(s), runner {state}, agent {config.agent} "
+            f"{len(config.approvers)} approver(s), runner {state}, security triage {security}, "
+            f"agent {config.agent} "
             f"(model {config.model or 'default'}), plugin {harness.PLUGIN_ROOT}"
         )
         return 0

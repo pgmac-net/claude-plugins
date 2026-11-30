@@ -72,6 +72,7 @@ def make(state, script, log, **overrides):
         record=records.append,
         scrub=overrides.pop("scrub", lambda text: text.replace(TOKEN, "[REDACTED]")),
         runner=overrides.pop("runner", None),
+        security=overrides.pop("security", None),
         record_policy=overrides.pop("record_policy", None),
         env_values=overrides.pop("env_values", None),
     )

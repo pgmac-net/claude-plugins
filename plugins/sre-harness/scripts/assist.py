@@ -391,8 +391,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         site_root, doc = load_site(args.site)
         assist = settings(doc)
-        names = [name for source in doc.get("monitoring", []) for name in source.get("credentials_env", [])]
-        masker = Masker.for_site(site_root, assist, [*names, assist["api_key_env"]])
+        masker = Masker.for_site(site_root, assist, sre_common.credential_names(doc))
         result = {"available": True, "advisory": True, **args.run(site_root, doc, assist, masker, args)}
     except (Unavailable, SiteError) as exc:
         result = {"available": False, "advisory": True, "kind": args.kind, "reason": str(exc)}
