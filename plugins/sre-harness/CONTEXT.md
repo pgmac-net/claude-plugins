@@ -359,7 +359,7 @@ The code host, polled by the chat gateway for security finding issues, set by `s
 _Avoid_: Alert source, feed
 
 **Batch**:
-The security finding issues of one project that one security triage session may comment on. Nothing outside it can be commented on.
+The security finding issues of one project that one security triage session may comment on. Nothing outside it can be commented on. It is open during the triage's turn, then closed: its comments can be updated, and none added.
 _Avoid_: Queue, group
 
 **Security triage**:
@@ -373,6 +373,10 @@ _Avoid_: Silent run, background triage
 **Urgent triage**:
 A security triage of a batch holding an issue the checker labelled urgent: comments first, then one private incident for the project, as an unattended triage opens.
 _Avoid_: Escalation
+
+**Triage update**:
+A change to a comment a security triage posted, made in its incident after a responder joined, with an approver's approval. It changes named fields and keeps the rest.
+_Avoid_: Re-triage (a person deletes the comment for that), resubmission
 
 **Reachability**:
 Whether vulnerable code is present here and whether an attacker can get to it: reachable, present but not reachable, not present, or unknown. A claim of not reachable needs evidence and more than low confidence, or it is recorded as unknown.

@@ -14,9 +14,12 @@ Commands:
   check     list what would be triaged now (read-only; for a person)
   context   the session's batch: each issue, its summary issue, fix pull requests and alerts (read-only)
   submit    post, or edit, the triage comment on one issue of the session's batch
+  update    change fields of a comment submit posted, after a responder joined (homelabia#402)
 
-context and submit work only inside a security triage session: the gateway
-sets SRE_HARNESS_SECURITY to the batch's token.
+context, submit and update work only inside a security triage session: the
+gateway sets SRE_HARNESS_SECURITY to the batch's token. submit ends with the
+triage's turn; update starts once a responder has joined, and each call needs
+an approval because no policy allows it.
 
 Exit codes: 0 ok, 2 refused, or the site or the code host could not be used.
 """
@@ -65,6 +68,23 @@ FINDING_MARKER = re.compile(r"<!-- (dt:[A-Za-z0-9._:/@+-]+:[A-Za-z0-9._/@+-]+) -
 TRIAGE_MARKER = re.compile(r"<!-- sre-triage:(dt:[A-Za-z0-9._:/@+-]+) -->")
 REF = re.compile(r"([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+)#([1-9][0-9]*)")
 ROW = re.compile(r"^\|\s*([^|]*?)\s*\|\s*(.*?)\s*\|\s*$")
+
+# What submit keeps of a triage, for update to change part of.
+FIELDS = (
+    "summary",
+    "reachability",
+    "confidence",
+    "evidence",
+    "priority",
+    "priority_reason",
+    "urgency",
+    "fix",
+    "blast_radius",
+    "rollback",
+    "not_checked",
+)
+# Fields update changes together or not at all: a verdict must not rest on evidence given for another one.
+TOGETHER = (("reachability", "confidence", "evidence"), ("fix", "blast_radius", "rollback"))
 
 FIELD_LIMIT = 1500
 SHORT_LIMIT = 500
@@ -458,6 +478,10 @@ def write_batch(batch: Batch) -> None:
         "issues": [asdict(issue) for issue in batch.issues],
         "links": {},
         "submitted": {},
+        # Issue reference -> the fields submitted, and the comment as the code host returned it.
+        "kept": {},
+        "closed": False,
+        "incident": None,
     }
     _write(batch.token, data)
 
@@ -494,8 +518,21 @@ def record_links(token: str, ref: str, links: list[dict[str, str]]) -> None:
     _write(token, data)
 
 
+def bind_batch(token: str, incident: str) -> None:
+    """Record the incident a batch's conversation follows. Only the gateway calls this: the agent never names it."""
+    with contextlib.suppress(SiteError):
+        _write(token, {**_read(token), "incident": incident})
+
+
+def close_batch(token: str, incident: str | None) -> None:
+    """End a session's right to submit. Once a responder joins, update may change what it submitted."""
+    with contextlib.suppress(SiteError):
+        data = _read(token)
+        _write(token, {**data, "closed": True, "incident": incident or data.get("incident")})
+
+
 def remove_batch(token: str) -> None:
-    """End a session's right to comment."""
+    """End a session's right to comment, updates included."""
     with contextlib.suppress(SiteError):
         _batch_path(token).unlink(missing_ok=True)
 
@@ -535,8 +572,17 @@ def clean(text: str, limit: int, env: dict[str, str]) -> str:
     return re.sub(r"(?i)GH-(?=\d)", "GH\u200b-", text)
 
 
-def render(args: argparse.Namespace, issue: Issue, links: list[dict[str, str]], env: dict[str, str]) -> str:
-    """The triage comment: one fixed template, cleaned fields, and links only this script found."""
+def render(
+    args: argparse.Namespace,
+    issue: Issue,
+    links: list[dict[str, str]],
+    env: dict[str, str],
+    updated_in: str | None = None,
+) -> str:
+    """The triage comment: one fixed template, cleaned fields, and links only this script found.
+
+    'updated_in' is the incident an approved update was made in, as owner/repo#N.
+    """
 
     def safe(value: str, limit: int = FIELD_LIMIT) -> str:
         return clean(value, limit, env)
@@ -577,9 +623,12 @@ def render(args: argparse.Namespace, issue: Issue, links: list[dict[str, str]], 
         lines += ["", "**Links**", "", *(f"- {link['label']}: {link['url']}" for link in links)]
     if args.not_checked:
         lines += ["", f"**Could not check:** {safe(args.not_checked)}"]
+    written = "with no person reviewing it first"
+    if updated_in:
+        written = f"and updated in {updated_in} after a responder joined, with an approver's approval"
     lines += [
         "",
-        "Advisory. Written by the SRE harness with no person reviewing it first; a person decides. "
+        f"Advisory. Written by the SRE harness {written}; a person decides. "
         "Delete this comment to have the issue triaged again.",
         "",
         f"<!-- sre-triage:{issue.fingerprint} -->",
@@ -596,38 +645,124 @@ def check_fields(args: argparse.Namespace, issue: Issue) -> None:
         raise SiteError(f"the issue is {issue.priority}; a different --priority needs --priority-reason")
 
 
-def post(issue: Issue, text: str) -> str:
-    """Edit our own earlier triage comment on the issue, or add one. Returns its URL."""
+def our_comments(issue: Issue) -> list[dict[str, Any]]:
+    """Our own triage comments on an issue, oldest first."""
     viewer = _login(_gh_json(["user"]))
-    ours = [
+    return [
         comment
         for comment in _all_comments(issue.repo, issue.number)
         if _login(comment.get("user")) == viewer
         and is_triage_comment(str(comment.get("body") or ""), issue.fingerprint)
     ]
+
+
+def post(issue: Issue, text: str, comment: dict[str, Any] | None) -> dict[str, Any]:
+    """Edit one of our comments, or add one. Returns the comment as the code host has it now."""
     path, method = f"repos/{issue.repo}/issues/{issue.number}/comments", "POST"
-    if ours:
-        path, method = f"repos/{issue.repo}/issues/comments/{int(ours[-1]['id'])}", "PATCH"
-    return str(_gh_json(["-X", method, path, "--input", "-"], json.dumps({"body": text}))["html_url"])
+    if comment:
+        path, method = f"repos/{issue.repo}/issues/comments/{int(comment['id'])}", "PATCH"
+    return _gh_json(["-X", method, path, "--input", "-"], json.dumps({"body": text}))
 
 
-def cmd_submit(args: argparse.Namespace, doc: dict[str, Any]) -> int:
-    """Post the triage comment on one issue of the session's batch."""
-    batch = session_batch()
-    known = next((issue for issue in batch.issues if issue.ref == args.issue), None)
+def in_batch(batch: Batch, ref: str, doc: dict[str, Any]) -> Issue:
+    """An issue of the session's batch as it is now. Raises if it is not in it, or is no longer that finding."""
+    known = next((issue for issue in batch.issues if issue.ref == ref), None)
     if known is None:
         raise SiteError("that issue is not in this session's batch; nothing was posted")
     issue = live_issue(known.ref, settings(doc), batch.drill)
     if issue.fingerprint != known.fingerprint:
         raise SiteError(f"{known.ref} is no longer the finding this session was given; nothing was posted")
-    check_fields(args, issue)
-    names = sre_common.credential_names(doc)
-    links = _read(batch.token)["links"].get(issue.ref, [])
-    url = post(issue, render(args, issue, links, redact.env_secrets(extra_names=names)))
+    return issue
+
+
+def keep(token: str, issue: Issue, fields: dict[str, Any], comment: dict[str, Any]) -> dict[str, Any]:
+    """Record what was posted, for the gateway's report and for update. Returns the batch's record."""
+    data = _read(token)
+    data["submitted"][issue.ref] = str(comment["html_url"])
+    kept = {"fields": fields, "id": comment["id"], "body": str(comment["body"])}
+    data.setdefault("kept", {})[issue.ref] = kept
+    _write(token, data)
+    return data
+
+
+def cmd_submit(args: argparse.Namespace, doc: dict[str, Any]) -> int:
+    """Post the triage comment on one issue of the session's batch."""
+    batch = session_batch()
     data = _read(batch.token)
-    data["submitted"][issue.ref] = url
-    _write(batch.token, data)
-    print(json.dumps({"issue": issue.ref, "url": url, "left": len(batch.issues) - len(data["submitted"])}))
+    if data.get("closed"):
+        raise SiteError("this triage's turn is over; a responder's session changes a comment with 'update'")
+    issue = in_batch(batch, args.issue, doc)
+    check_fields(args, issue)
+    text = render(args, issue, data["links"].get(issue.ref, []), _secrets(doc))
+    ours = our_comments(issue)
+    comment = post(issue, text, ours[-1] if ours else None)
+    data = keep(batch.token, issue, {name: getattr(args, name) for name in FIELDS}, comment)
+    left = len(batch.issues) - len(data["submitted"])
+    print(json.dumps({"issue": issue.ref, "url": comment["html_url"], "left": left}))
+    return 0
+
+
+def _secrets(doc: dict[str, Any]) -> dict[str, str]:
+    return redact.env_secrets(extra_names=sre_common.credential_names(doc))
+
+
+def update_incident(data: dict[str, Any], doc: dict[str, Any]) -> str:
+    """The incident an update is made in, as owner/repo#N. Raises unless a responder is in a private one."""
+    if sre_common.triage_token():
+        raise SiteError("no responder has joined this triage; nothing was updated")
+    if not data.get("closed"):
+        raise SiteError("this triage's turn is still open; nothing was updated")
+    if not data.get("incident"):
+        raise SiteError("this conversation has no incident; nothing was updated")
+    repo, number = sre_common.split_incident_id(data["incident"], doc)
+    if not sre_common.is_private_repo(repo, doc):
+        raise SiteError(f"{data['incident']} is not in a private repository; nothing was updated")
+    return f"{repo}#{number}"
+
+
+def changed_fields(args: argparse.Namespace, old: dict[str, Any]) -> dict[str, Any]:
+    """A triage's fields with an update's changes made. Raises if they change nothing, or part of a set."""
+    given = {name: getattr(args, name) for name in FIELDS if getattr(args, name) is not None}
+    for names in TOGETHER:
+        if 0 < len(given.keys() & set(names)) < len(names):
+            options = ", ".join(f"--{name.replace('_', '-')}" for name in names)
+            raise SiteError(f"give {options} together")
+    new = {**old, **given}
+    if new["priority"] != old["priority"] and "priority_reason" not in given:
+        new["priority_reason"] = None  # the old reason was for the old priority
+    if new == old:
+        raise SiteError("that changes nothing")
+    return new
+
+
+def unchanged_comment(issue: Issue, kept: dict[str, Any]) -> dict[str, Any]:
+    """The comment this session posted, still the newest and as it left it. Raises otherwise."""
+    ours = our_comments(issue)
+    if not any(comment["id"] == kept["id"] for comment in ours):
+        raise SiteError(f"the comment on {issue.ref} was deleted, or is no longer a triage; nothing was updated")
+    if ours[-1]["id"] != kept["id"]:
+        raise SiteError(f"{issue.ref} has a later triage; nothing was updated")
+    if str(ours[-1]["body"]) != kept["body"]:
+        raise SiteError(f"the comment on {issue.ref} was edited since; nothing was updated")
+    return ours[-1]
+
+
+def cmd_update(args: argparse.Namespace, doc: dict[str, Any]) -> int:
+    """Change fields of a triage comment this session posted, after a responder joined."""
+    batch = session_batch()
+    data = _read(batch.token)
+    incident = update_incident(data, doc)
+    issue = in_batch(batch, args.issue, doc)
+    kept = data.get("kept", {}).get(issue.ref)
+    if kept is None:
+        raise SiteError(f"this session posted no comment on {issue.ref}; nothing was updated")
+    fields = changed_fields(args, kept["fields"])
+    merged = argparse.Namespace(**fields)
+    check_fields(merged, issue)
+    text = render(merged, issue, data["links"].get(issue.ref, []), _secrets(doc), incident)
+    comment = post(issue, text, unchanged_comment(issue, kept))
+    keep(batch.token, issue, fields, comment)
+    print(json.dumps({"issue": issue.ref, "url": comment["html_url"]}))
     return 0
 
 
@@ -700,20 +835,32 @@ def build_parser() -> argparse.ArgumentParser:
     context.add_argument("--issue", help="one issue of the batch, owner/repo#N; default all")
     context.set_defaults(run=cmd_context)
     submit = sub.add_parser("submit", help="post the triage comment on one issue of the batch", allow_abbrev=False)
-    submit.add_argument("--issue", required=True, help="owner/repo#N, from this session's batch")
-    submit.add_argument("--summary", required=True, help="what the flaw is and how it applies here")
-    submit.add_argument("--reachability", required=True, choices=REACHABILITY)
-    submit.add_argument("--confidence", required=True, choices=CONFIDENCE, help="in the reachability")
-    submit.add_argument("--evidence", help="what was read that supports it; needed to say not reachable")
-    submit.add_argument("--priority", required=True, choices=PRIORITIES, help="recommended; never changes the label")
-    submit.add_argument("--priority-reason", help="required when it differs from the issue's label")
-    submit.add_argument("--urgency", required=True, choices=URGENCY)
-    submit.add_argument("--fix", required=True, action="append", help="an option, best first; repeat for more")
-    submit.add_argument("--blast-radius", required=True, action="append", help="one per --fix, in order")
-    submit.add_argument("--rollback", required=True, action="append", help="one per --fix, in order")
-    submit.add_argument("--not-checked", help="what could not be checked")
+    _add_fields(submit, required=True)
     submit.set_defaults(run=cmd_submit)
+    update = sub.add_parser(
+        "update", help="change a comment submit posted, after a responder joined", allow_abbrev=False
+    )
+    _add_fields(update, required=False)
+    update.set_defaults(run=cmd_update)
     return parser
+
+
+def _add_fields(parser: argparse.ArgumentParser, required: bool) -> None:
+    """The options of submit, and of update, where each one left out keeps what was submitted."""
+    parser.add_argument("--issue", required=True, help="owner/repo#N, from this session's batch")
+    parser.add_argument("--summary", required=required, help="what the flaw is and how it applies here")
+    parser.add_argument("--reachability", required=required, choices=REACHABILITY)
+    parser.add_argument("--confidence", required=required, choices=CONFIDENCE, help="in the reachability")
+    parser.add_argument("--evidence", help="what was read that supports it; needed to say not reachable")
+    parser.add_argument(
+        "--priority", required=required, choices=PRIORITIES, help="recommended; never changes the label"
+    )
+    parser.add_argument("--priority-reason", help="required when it differs from the issue's label")
+    parser.add_argument("--urgency", required=required, choices=URGENCY)
+    parser.add_argument("--fix", required=required, action="append", help="an option, best first; repeat for more")
+    parser.add_argument("--blast-radius", required=required, action="append", help="one per --fix, in order")
+    parser.add_argument("--rollback", required=required, action="append", help="one per --fix, in order")
+    parser.add_argument("--not-checked", help="what could not be checked")
 
 
 def main(argv: list[str] | None = None) -> int:

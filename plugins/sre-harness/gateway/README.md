@@ -98,6 +98,8 @@ With a `security_triage` section in `site.yaml` and `enabled: true`, the gateway
 
 The agent can't comment by itself. `security_triage.py submit` refuses any issue outside its batch, checks the issue again, cleans the text (secrets, mentions, links, images, HTML) and posts one fixed template.
 
+**Updating a comment.** Once a responder has joined an urgent triage, the agent can run `security_triage.py update` for an issue it commented on, with only the fields that change. Each call is one approval request showing exactly that. The same checks and cleaning apply, and the comment then says which incident it was updated in. It only edits: an issue without a comment, a deleted comment, a later triage's comment and one edited by hand are all refused. This ends when the channel is archived. A conversation that never opened an incident can't update (there is no audit log to record an approval in), and its batch is removed after 90 days without work.
+
 **Limits.**
 - It is the lowest priority: one session at a time, only with no outage open and a slot left over. While one runs, `/sre` may be told to ask later.
 - `daily_sessions` a day in the site's time zone and `cooldown_minutes` per project (an urgent issue skips the cooldown, not the cap). Three sessions without a comment on an issue, and it is left to a person, with one hub notice.
@@ -211,7 +213,8 @@ Switch back by removing `SRE_GATEWAY_AGENT` and restarting. Sessions in progress
 | Shared usage limits | Limit hits are posted; sessions are capped | Incidents compete with interactive use of the same subscription |
 | An unattended triage changes something | Triage-only rules deny record changes and pre-approved actions; every other call is refused without asking and logged | Claude Code's own read-only commands still run, as in every session |
 | Advisory text instructs a security triage | It may only read and submit comments on its own batch; the script re-checks the issue, redacts, and breaks mentions, links, images and markers; no web access; labels never change | A misled triage can post a wrong opinion on the issue that misled it |
-| A triage comment discloses exposure | Private repositories only, checked again at submit | — |
+| A triage comment discloses exposure | Private repositories only, checked again at submit and update | — |
+| A joined security session rewrites its triage to reassure | One approval per issue, showing the changed fields; verdict, confidence and evidence change together; unsupported "not reachable" still becomes unknown; the code host keeps the old text | An approver can allow a wrong verdict |
 | A promoted security incident discloses exposure | Promoted in place; the scripts refuse a write to any repository not listed private, for the whole conversation | A command outside the scripts still raises an approval request, which an approver can allow |
 | Alert text instructs the agent | The agent is told alert output is evidence; the triage-only policy bounds what any instruction could do | A misled triage can propose a bad fix; a person approves every change |
 | An alert storm floods chat or spends the usage window | One triage per poll; alerts join an open incident; per-service cooldown | Each poll that finds new problems with no incident open can still start one triage |

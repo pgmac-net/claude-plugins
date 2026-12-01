@@ -216,6 +216,11 @@ def split_incident_id(incident_id: str, doc: dict[str, Any]) -> tuple[str, int]:
     return repo["repo"], number
 
 
+def is_private_repo(name: str, doc: dict[str, Any]) -> bool:
+    """Whether the site lists a code-host repository as private. Unknown is not."""
+    return any(repo["repo"] == name and repo["visibility"] == "private" for repo in doc["repos"].values())
+
+
 # Set by the chat gateway for a security triage's conversation, for life: the private repositories it may write to.
 # Its content is unfixed vulnerabilities, and the site's tracker may be public (ADR 0029).
 PRIVATE_ENV = "SRE_HARNESS_PRIVATE"

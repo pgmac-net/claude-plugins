@@ -211,8 +211,11 @@ def driver_factory(script: list[list[Event | tuple]], log: dict[str, Any]):
         security: str | None = None,
         private: bool = False,
     ) -> FakeDriver:
-        policy = "question" if question else "triage-only" if triage else "quiet" if security else "chat"
+        policy = (
+            "question" if question else "triage-only" if triage else "quiet" if security and not private else "chat"
+        )
         log.setdefault("policies", []).append(policy)
+        log.setdefault("triage", []).append(triage)
         log.setdefault("security", []).append(security)
         log.setdefault("private", []).append(private)
         return FakeDriver(ask, script, log)

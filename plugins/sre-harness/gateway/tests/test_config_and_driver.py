@@ -151,6 +151,19 @@ def test_security_options_carry_the_token_and_their_own_rules(site, urgent):
     assert str(config.site_root) in options.system_prompt["append"], "it is told what it may read"
 
 
+def test_a_joined_security_session_keeps_its_batch_under_the_chat_rules(site):
+    config = config_module.load(env_for(site), take_tokens=False)
+    token = "cd" * 16
+    options = agent_options(config, None, None, security=token, private=True)
+    assert options.env[harness.sre_common.SECURITY_ENV] == token
+    assert harness.sre_common.TRIAGE_ENV not in options.env
+    permissions = json.loads(options.settings)["permissions"]
+    assert permissions == harness.chat_policy.joined_rules(config.chat)
+    assert not any(" submit" in rule or " update" in rule for rule in permissions["allow"])
+    assert "security_triage.py update" in options.system_prompt["append"]
+    assert "SECURITY TRIAGE, started by the gateway with no person" not in options.system_prompt["append"]
+
+
 def test_a_security_conversation_is_told_which_repositories_are_private(site):
     config = config_module.load(env_for(site), take_tokens=False)
     joined = agent_options(config, None, None, private=True)

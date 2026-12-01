@@ -59,7 +59,7 @@ The scan reads only a site's `catalog.path` and `slo.journeys_path` (from `site.
 | `autonomy` | `autonomy.py` | list, match, run |
 | `assist` | `assist.py` | severity, runbooks, entry-type |
 | `alerts` | `alerts.py` | check |
-| `security` | `security_triage.py` | check, context, submit (the last two only inside a security triage session) |
+| `security` | `security_triage.py` | check, context, submit, update (all but check only inside a security triage session) |
 | `slo` | `slo.py` | check, generate, dashboard, status |
 | `budget` | `budget.py` | nagios, snapshot |
 | `stpa` | `stpa.py` | check, render, findings |

@@ -406,6 +406,20 @@ def security_rules(chat: dict[str, Any], urgent: bool, scripts_dir: Path = SCRIP
     return {"allow": allow, "deny": base["deny"] + sorted(withheld)}
 
 
+def joined_rules(chat: dict[str, Any], scripts_dir: Path = SCRIPTS) -> dict[str, list[str]]:
+    """The rules for a security triage a responder has joined: the chat ones, plus reading its batch.
+
+    Updating a comment is not allowed here, so each one raises an approval request (homelabia#402). The advisory
+    helper stays withheld: the session still reads advisory text, and the helper sends text to a third party.
+    """
+    normal = rules(chat, scripts_dir)
+    withheld = set(harness_rules_for(SECURITY_WITHHELD, scripts_dir))
+    bare = f"Bash(uv run {scripts_dir / 'security_triage.py'} context)"
+    calls = [bare, *harness_rules_for(SECURITY_CALLS[:1], scripts_dir)]
+    allow = [rule for rule in normal["allow"] if rule not in withheld] + calls
+    return {"allow": allow, "deny": normal["deny"] + sorted(withheld)}
+
+
 def harness_rules_for(calls: tuple[str, ...], scripts_dir: Path = SCRIPTS) -> list[str]:
     """The allow-rule form of some harness calls, as harness_rules writes them."""
     found = []
@@ -416,16 +430,20 @@ def harness_rules_for(calls: tuple[str, ...], scripts_dir: Path = SCRIPTS) -> li
     return found
 
 
-def settings_json(
+def settings_json(  # noqa: PLR0913  pylint: disable=too-many-arguments
     chat: dict[str, Any],
     scripts_dir: Path = SCRIPTS,
     *,
     triage: bool = False,
     question: bool = False,
     security: bool = False,
+    joined: bool = False,
 ) -> str:
-    """Inline settings for the agent: the permission rules and nothing else. 'security' with 'triage' is urgent."""
-    if security:
+    """Inline settings for the agent: the permission rules and nothing else. 'security' with 'triage' is urgent;
+    'joined' is a security triage once a responder is in it."""
+    if joined:
+        chosen = joined_rules(chat, scripts_dir)
+    elif security:
         chosen = security_rules(chat, triage, scripts_dir)
     elif question:
         chosen = question_rules(chat, scripts_dir)

@@ -509,14 +509,9 @@ def is_security_session() -> bool:
     return sre_common.security_token() is not None or sre_common.PRIVATE_ENV in os.environ
 
 
-def is_private_repo(name: str, doc: dict[str, Any]) -> bool:
-    """Whether the site lists a code-host repository as private. Unknown is not."""
-    return any(repo["repo"] == name and repo["visibility"] == "private" for repo in doc["repos"].values())
-
-
 def check_security_record(incident_id: str, repo: str, doc: dict[str, Any]) -> None:
     """Refuse to follow a record in a public repository from a security triage's conversation."""
-    if is_security_session() and not is_private_repo(repo, doc):
+    if is_security_session() and not sre_common.is_private_repo(repo, doc):
         raise SiteError(f"this conversation is about vulnerabilities; {incident_id} is not in a private repository")
 
 
@@ -527,7 +522,7 @@ def promote_in_place(private: dict[str, Any], args: argparse.Namespace, doc: dic
     """
     import timeline  # noqa: PLC0415  pylint: disable=import-outside-toplevel
 
-    if not is_private_repo(private["repo"], doc):
+    if not sre_common.is_private_repo(private["repo"], doc):
         raise SiteError(f"{private['id']} is a security triage but is not in a private repository; not promoting it")
     title = ["--title", args.title] if args.title else []
     ensure_label(private["repo"], SECURITY_LABEL, "security")

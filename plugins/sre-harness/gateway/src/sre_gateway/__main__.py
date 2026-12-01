@@ -38,10 +38,13 @@ def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
     A triage-only session gets the narrower triage rules and instructions; the
     gateway starts it again with the chat ones once a responder speaks. A
     question gets the question rules and instructions, for life. A security
-    triage gets its own, urgent when it is also a triage (ADR 0029).
+    triage gets its own, urgent when it is also a triage (ADR 0029). Once a
+    responder has joined it, it gets the chat rules and may ask to update the
+    comments of its batch.
     """
     from claude_agent_sdk import ClaudeAgentOptions  # noqa: PLC0415  pylint: disable=import-outside-toplevel
 
+    joined = private and not triage
     options: dict[str, Any] = {
         "cwd": str(config.site_root),
         "add_dirs": [str(path) for path in config.readable_dirs()],
@@ -49,7 +52,7 @@ def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
         # No user, project or local settings: nothing on this machine can widen the policy.
         "setting_sources": [],
         "settings": harness.chat_policy.settings_json(
-            config.chat, triage=bool(triage), question=question, security=bool(security)
+            config.chat, triage=bool(triage), question=question, security=bool(security), joined=joined
         ),
         "permission_mode": "default",
         "can_use_tool": can_use_tool,
@@ -61,6 +64,7 @@ def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
                 triage=bool(triage),
                 question=question,
                 security=bool(security),
+                joined=joined,
                 readable=", ".join(str(path) for path in (config.site_root, *config.readable_dirs())),
             ),
         },
@@ -70,7 +74,7 @@ def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
             # One current-incident pointer serves every session: chat sessions must name their incident.
             harness.sre_common.NO_CURRENT_ENV: "1",
             **({harness.sre_common.TRIAGE_ENV: triage} if triage else {}),
-            # A security triage's token names the batch of issues its submit may comment on.
+            # A security triage's token names the batch of issues its submit, then its update, may comment on.
             **({harness.sre_common.SECURITY_ENV: security} if security else {}),
             # A security triage's conversation, even after a responder joins, writes to private repositories only.
             **({harness.sre_common.PRIVATE_ENV: config.private_repos()} if private or security else {}),

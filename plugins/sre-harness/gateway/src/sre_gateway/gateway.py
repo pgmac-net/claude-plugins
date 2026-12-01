@@ -713,7 +713,7 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
             lambda tool, data, call_id: self._ask(session, tool, data, call_id),
             triage,
             question=session.question,
-            security=triage if session.conv.origin == SECURITY else None,
+            security=session.conv.triage_token if session.conv.origin == SECURITY else None,
             private=session.conv.origin == SECURITY,
         )
         try:
@@ -957,8 +957,7 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
         """Remove question logs past their retention."""
         try:
             questions.prune(self.settings.state_dir / "questions")
-            if self.security is not None:
-                questions.prune(self.security.log_dir)
+            self._prune_security()
         except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
             log.exception("could not prune the question logs")
 

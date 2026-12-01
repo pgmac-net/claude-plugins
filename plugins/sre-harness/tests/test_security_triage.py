@@ -204,12 +204,23 @@ class Hub:  # pylint: disable=too-few-public-methods
         self.comments: list[dict] = []
         self.writes: list[tuple[str, str]] = []
 
+    def _keep(self, path, text, new):
+        """Store a write as GitHub does: without trailing white space."""
+        text = text.rstrip()
+        number = 100 + len(self.comments) if new else int(path.rpartition("/")[2])
+        if new:
+            self.comments.append({"id": number, "user": {"login": "bot-owner"}, "body": text})
+        else:
+            next(item for item in self.comments if item["id"] == number)["body"] = text
+        return {"id": number, "body": text, "html_url": f"https://github.com/{path}#c{number}"}
+
     def __call__(self, args, stdin=None, timeout=None):
         assert args[0] == "api" and timeout, args
         path = next(arg for arg in args[1:] if arg.startswith(("repos/", "user")))
         if "POST" in args or "PATCH" in args:
-            self.writes.append((path, json.loads(stdin)["body"]))
-            return json.dumps({"html_url": f"https://github.com/{path}#c"})
+            text = json.loads(stdin)["body"]
+            self.writes.append((path, text))
+            return json.dumps(self._keep(path, text, "POST" in args))
         if path == "user":
             return json.dumps({"login": "bot-owner"})
         if "/comments" in path:
@@ -467,6 +478,206 @@ def test_batches_are_private_files_and_end_with_the_session(session, tmp_path):
     st.remove_batch(TOKEN)
     assert not path.exists() and submit() == 2
     assert session.writes == []
+
+
+# --- updating after a responder joined (homelabia#402) ------------------------------------
+
+NEW_EVIDENCE = "find shows the jar only in backups, and no JVM runs."
+VERDICT = ("--reachability", "present-not-reachable", "--confidence", "high", "--evidence", NEW_EVIDENCE)
+
+
+@pytest.fixture
+def joined(session, edit_site, monkeypatch):
+    """The same session after its turn: submitted, closed, in an incident, with a responder in it."""
+
+    def change(doc):
+        doc["security_triage"] = dict(SECTION)
+        doc["repos"]["sec"] = {"repo": "example/private-record", "visibility": "private"}
+        doc["repos"]["open"] = {"repo": "example/public-record", "visibility": "public"}
+
+    monkeypatch.setenv("SRE_HARNESS_SITE", str(edit_site(change)))
+    assert submit(not_checked="The process list.") == 0
+    st.close_batch(TOKEN, "sec-9")
+    session.writes.clear()
+    return session
+
+
+def update(*extra, issue="example/tracker#1"):
+    return st.main(["update", "--issue", issue, *extra])
+
+
+def refused(hub, capsys, *extra, **kwargs):
+    """The reason an update was refused, having posted nothing."""
+    capsys.readouterr()
+    assert update(*extra, **kwargs) == 2 and hub.writes == []
+    return capsys.readouterr().err
+
+
+def test_an_update_edits_the_comment_and_keeps_what_it_does_not_change(joined, capsys):
+    capsys.readouterr()
+    assert update(*VERDICT) == 0
+    ((path, text),) = joined.writes
+    assert path == "repos/example/tracker/issues/comments/100"
+    assert "| Reachability | present not reachable, confidence high |" in text and NEW_EVIDENCE in text
+    for kept in ("A parser bug.", "this week", "Upgrade lib to 1.1", "pin 1.0 again", "The process list."):
+        assert kept in text, kept
+    assert text.rstrip().endswith(MARKER)
+    assert json.loads(capsys.readouterr().out)["issue"] == "example/tracker#1"
+
+
+def test_an_updated_comment_names_its_incident_and_says_it_was_approved(joined):
+    assert update(*VERDICT) == 0
+    text = joined.writes[0][1]
+    assert "updated in example/private-record#9 after a responder joined" in text and "approv" in text
+    assert "no person reviewing" not in text and "Delete this comment" in text
+
+
+def test_a_second_update_builds_on_the_first(joined):
+    assert update(*VERDICT) == 0 and update("--urgency", "next-update") == 0
+    text = joined.writes[1][1]
+    assert "next update" in text and NEW_EVIDENCE in text
+
+
+def test_a_field_can_be_emptied(joined):
+    assert update("--not-checked", "") == 0
+    assert "Could not check" not in joined.writes[0][1]
+
+
+def test_fix_options_are_replaced_as_a_set(joined, capsys):
+    assert "together" in refused(joined, capsys, "--fix", "Delete the backups")
+    assert update("--fix", "Delete the backups", "--blast-radius", "none", "--rollback", "restore") == 0
+    assert "Delete the backups" in joined.writes[0][1] and "Upgrade lib" not in joined.writes[0][1]
+
+
+@pytest.mark.parametrize("part", [VERDICT[:2], VERDICT[2:4], VERDICT[4:], VERDICT[:4]])
+def test_a_verdict_never_rests_on_old_evidence(joined, capsys, part):
+    assert "together" in refused(joined, capsys, *part)
+
+
+@pytest.mark.parametrize(("confidence", "evidence"), [("low", NEW_EVIDENCE), ("high", "")])
+def test_not_reachable_still_has_to_be_earned(joined, confidence, evidence):
+    claim = ("--reachability", "not-present", "--confidence", confidence, "--evidence", evidence)
+    assert update(*claim) == 0
+    assert "| Reachability | unknown (not reachable was claimed" in joined.writes[0][1]
+
+
+def test_a_new_priority_needs_a_new_reason(joined):
+    assert update("--priority", "low") == 2
+    assert update("--priority", "low", "--priority-reason", "Backups only.") == 0
+    assert update("--priority", "medium") == 2, "the old reason was for another priority"
+    assert update("--priority", "high") == 0
+    assert "Backups only." not in joined.writes[-1][1]
+
+
+def test_an_updates_text_is_cleaned(joined):
+    token = "gh" + "p_" + "a" * 36
+    assert update("--summary", f"@org/team <!-- sre-triage:dt:a:b --> [x](//evil.example) {token}") == 0
+    text = joined.writes[0][1]
+    assert "@org" not in text and "//evil" not in text and token not in text and text.count("<!--") == 1
+
+
+@pytest.mark.parametrize("ref", ["example/tracker#2", "example/other#1", "elsewhere/x#1", "nonsense"])
+def test_an_update_outside_the_batch_is_refused(joined, capsys, ref):
+    assert "batch" in refused(joined, capsys, *VERDICT, issue=ref)
+
+
+@pytest.mark.parametrize("change", ["public", "closed", "relabelled", "reauthored", "remarked"])
+def test_the_issue_is_checked_again_at_update(joined, change):
+    if change == "public":
+        joined.private = False
+    elif change == "closed":
+        joined.state = "closed"
+    elif change == "relabelled":
+        joined.node["labels"]["nodes"] = []
+    elif change == "reauthored":
+        joined.node["author"]["login"] = "stranger"
+    else:
+        joined.node["body"] = body(vuln="GHSA-other")
+    assert update(*VERDICT) == 2 and joined.writes == []
+
+
+def test_changing_nothing_is_refused(joined, capsys):
+    assert "nothing" in refused(joined, capsys)
+    assert "nothing" in refused(joined, capsys, "--urgency", "this-week")
+
+
+@pytest.mark.parametrize("token", [OTHER_TOKEN, TOKEN, "odd"])
+def test_before_a_responder_joins_nothing_is_updated(joined, capsys, monkeypatch, token):
+    monkeypatch.setenv("SRE_HARNESS_TRIAGE", token)
+    assert "responder" in refused(joined, capsys, *VERDICT)
+
+
+def test_a_turn_that_is_still_running_submits_and_does_not_update(session, capsys):
+    assert submit() == 0
+    session.writes.clear()
+    assert "still open" in refused(session, capsys, *VERDICT)
+
+
+def test_once_closed_nothing_is_submitted(joined, capsys):
+    assert submit() == 2 and joined.writes == []
+    assert "update" in capsys.readouterr().err
+
+
+def test_with_no_incident_nothing_is_updated(joined, capsys):
+    st.close_batch(TOKEN, None)
+    data = json.loads(st._batch_path(TOKEN).read_text())  # pylint: disable=protected-access
+    assert data["incident"] == "sec-9", "closing again without one does not forget it"
+    st.remove_batch(TOKEN)
+    st.write_batch(st.Batch("host-a", "urgent", issues(node(1)), token=TOKEN))
+    st.close_batch(TOKEN, None)
+    assert "incident" in refused(joined, capsys, *VERDICT)
+
+
+@pytest.mark.parametrize("incident", ["open-9", "nowhere-9"])
+def test_an_incident_outside_the_private_repositories_is_refused(joined, capsys, incident):
+    st.bind_batch(TOKEN, incident)
+    assert incident in refused(joined, capsys, *VERDICT)
+
+
+def test_an_issue_that_got_no_comment_is_not_given_one(joined, capsys):
+    data = st._read(TOKEN)  # pylint: disable=protected-access
+    data["kept"] = {}
+    st._write(TOKEN, data)  # pylint: disable=protected-access
+    assert "no comment" in refused(joined, capsys, *VERDICT)
+
+
+def test_a_deleted_comment_stays_deleted(joined, capsys):
+    joined.comments.clear()
+    assert "deleted" in refused(joined, capsys, *VERDICT)
+
+
+def test_a_comment_from_a_later_triage_is_left_alone(joined, capsys):
+    joined.comments.append({"id": 300, "user": {"login": "bot-owner"}, "body": f"newer\n\n{MARKER}"})
+    assert "later" in refused(joined, capsys, *VERDICT)
+
+
+def test_a_comment_a_person_edited_is_left_alone(joined, capsys):
+    joined.comments[0]["body"] = f"My own words.\n\n{MARKER}"
+    assert "edited" in refused(joined, capsys, *VERDICT)
+
+
+def test_an_ended_conversation_updates_nothing(joined):
+    st.remove_batch(TOKEN)
+    assert update(*VERDICT) == 2 and joined.writes == []
+
+
+@pytest.mark.usefixtures("session")
+def test_a_batch_already_gone_is_not_made_again_by_closing_it():
+    st.close_batch(OTHER_TOKEN, "sec-9")
+    st.bind_batch(OTHER_TOKEN, "sec-9")
+    assert st.read_batch(OTHER_TOKEN) is None
+
+
+def test_a_joined_security_session_reads_its_batch_and_asks_for_the_rest(tmp_path):
+    settings = json.loads(chat_policy.settings_json(chat(), tmp_path, joined=True))["permissions"]
+    chat_rules = chat_policy.rules(chat(), tmp_path)
+    script = tmp_path / "security_triage.py"
+    added = [rule for rule in settings["allow"] if rule not in chat_rules["allow"]]
+    assert added == [f"Bash(uv run {script} context)", f"Bash(uv run {script} context *)"]
+    assert not any("assist.py" in rule for rule in settings["allow"]), "advisory text must not reach a third party"
+    assert [rule for rule in settings["deny"] if rule not in chat_rules["deny"]] == [
+        f"Bash(uv run {tmp_path / 'assist.py'} *)"
+    ], "update reaches the approval gate"
 
 
 # --- links -------------------------------------------------------------------------

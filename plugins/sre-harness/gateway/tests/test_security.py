@@ -12,7 +12,7 @@ import pytest
 from fakes import settle
 from sre_gateway import harness, prompts, questions
 from sre_gateway.agent import Text, ToolCall, ToolOutput, TurnEnd
-from sre_gateway.chat import Command, Incoming
+from sre_gateway.chat import Click, Command, Incoming
 from sre_gateway.runner import Runner, RunnerSettings, RunnerState
 from sre_gateway.security import NO_CONVERSATION, SECURITY, SecurityDesk, SecurityState
 from sre_gateway.stalled import STALLED_MINUTES
@@ -196,12 +196,17 @@ async def test_an_urgent_batch_is_one_unattended_triage_of_its_own_origin(state)
     assert log["policies"] == ["triage-only"] and log["security"] == [session.conv.triage_token]
     assert "incident.py open --auto" in log["messages"][0]
     assert session.driver is None, "parked after its turn"
-    assert not desk.running and st.read_batch(session.conv.triage_token) is None
+    assert not desk.running and kept(session)["closed"] and kept(session)["incident"] == incident["id"]
     assert any("No triage comment was left on: example/tracker#1, example/tracker#2" in t for t in chat.texts())
     await gateway.shutdown()
 
 
-async def test_a_responder_ends_triage_only_and_the_right_to_comment(state):
+def kept(session):
+    """What is recorded of a conversation's batch."""
+    return st._read(session.conv.triage_token)  # pylint: disable=protected-access
+
+
+async def test_a_responder_ends_triage_only_and_may_have_comments_updated(state):
     incident = write_incident(state, number=12)
     log = {}
     gateway, *_ = make(state, [opened_auto(incident), []], log, [issue(priority="urgent")])
@@ -209,8 +214,98 @@ async def test_a_responder_ends_triage_only_and_the_right_to_comment(state):
     session = only(gateway.sessions.values())
     await gateway.on_message(Incoming(session.conv.channel, OWNER, "looking", "8.0"))
     await settle(40)
-    assert log["policies"] == ["triage-only", "chat"] and log["security"][1] is None
+    assert log["policies"] == ["triage-only", "chat"]
+    assert log["security"] == [session.conv.triage_token] * 2 and log["triage"][1] is None
     assert log["private"] == [True, True], "still private once a responder is in it"
+    await gateway.shutdown()
+
+
+async def test_an_update_after_joining_asks_an_approver(state):
+    incident = write_incident(state, number=12)
+    log = {}
+    call = {"command": "uv run /s/security_triage.py update --issue example/tracker#1 --urgency accept"}
+    script = [opened_auto(incident), [ToolCall("t", "Bash", call), ("ask", "Bash", call, "t")]]
+    gateway, chat, *_ = make(state, script, log, [issue(priority="urgent")])
+    await poll(gateway)
+    session = only(gateway.sessions.values())
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "update it", "8.0"))
+    await settle(40)
+    ((_place, view, _posted),) = chat.approvals
+    assert view.summary == call["command"]
+    await gateway.on_click(Click(view.request_id, OWNER, "deny"))
+    await settle(40)
+    assert log["answers"][0].allow is False
+    await gateway.shutdown()
+
+
+async def test_an_incident_opened_after_the_turn_is_recorded_with_the_batch(state):
+    log = {}
+    script = [[Text("stopped")], opened_auto(write_incident(state, number=12))]
+    gateway, *_ = make(state, script, log, [issue(priority="urgent")])
+    await poll(gateway)
+    session = only(gateway.sessions.values())
+    assert kept(session)["closed"] and kept(session)["incident"] is None
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "open it", "8.0", thread=session.conv.thread))
+    await settle(40)
+    assert session.conv.incident and kept(session)["incident"] == session.conv.incident
+    await gateway.shutdown()
+
+
+async def test_the_right_to_update_survives_a_restart_and_ends_with_the_channel(state):
+    incident = write_incident(state, number=12)
+    gateway, *_ = make(state, [opened_auto(incident)], {}, [issue(priority="urgent")])
+    await poll(gateway)
+    await gateway.shutdown()
+    second, _chat, desk, _clock, tracker, _records = make(state, [], {}, [])
+    second.load()
+    await settle(40)
+    session = only(second.sessions.values())
+    assert kept(session)["closed"] and not desk.running
+    second.prune_questions()
+    assert kept(session)["closed"], "still open"
+    tracker.closed.add(incident["id"])
+    await second.archive_closed()
+    second.prune_questions()
+    assert st.read_batch(session.conv.triage_token) is None
+    await second.shutdown()
+
+
+async def test_a_turn_cut_off_after_its_incident_opened_is_closed_at_restart(state):
+    incident = write_incident(state, number=12)
+    gate = asyncio.Event()
+    gateway, *_ = make(state, [[*opened_auto(incident), ("wait", gate)]], {}, [issue(priority="urgent")])
+    await poll(gateway)
+    session = only(gateway.sessions.values())
+    assert session.conv.incident and not kept(session)["closed"]
+    await gateway.shutdown()
+    second, *_ = make(state, [], {}, [])
+    second.load()
+    assert kept(only(second.sessions.values()))["closed"]
+    await second.shutdown()
+
+
+async def test_a_batch_with_no_incident_is_removed_after_ninety_days(state):
+    gateway, _chat, _desk, clock, *_ = make(state, [[Text("stopped")]], {}, [issue(priority="urgent")])
+    await poll(gateway)
+    session = only(gateway.sessions.values())
+    session.conv.last_active = clock.now
+    clock.now += 89 * 86400
+    gateway.prune_questions()
+    assert kept(session)["closed"]
+    clock.now += 2 * 86400
+    gateway.prune_questions()
+    assert st.read_batch(session.conv.triage_token) is None
+    await gateway.shutdown()
+
+
+async def test_pruning_leaves_a_running_batch_alone(state):
+    log, gate = {}, asyncio.Event()
+    gateway, *_ = make(state, [[("wait", gate)]], log, [issue()])
+    await poll(gateway)
+    gateway.prune_questions()
+    assert st.read_batch(log["security"][0]) is not None
+    gate.set()
+    await settle(40)
     await gateway.shutdown()
 
 
@@ -630,4 +725,7 @@ def test_the_instructions_fit_the_mode():
     assert "/s/security_triage.py context" in quiet and "Open no incident record" in quiet
     assert "Submit every issue FIRST" in urgent and "UNATTENDED TRIAGE" in urgent
     assert "security_triage" not in prompts.system_append("/s", triage=True)
+    joined = prompts.system_append("/s", joined=True)
+    assert "/s/security_triage.py update" in joined and "UNATTENDED TRIAGE" not in joined
+    assert "security_triage" not in prompts.system_append("/s")
     assert "/site, /plugin" in prompts.system_append("/s", security=True, readable="/site, /plugin")

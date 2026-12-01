@@ -136,6 +136,9 @@ class SecurityDesk:
     def today(self) -> str:
         return datetime.fromtimestamp(self._clock(), self._zone).date().isoformat()
 
+    def now(self) -> float:
+        return self._clock()
+
     async def poll(self, open_projects: set[str]) -> Selection:
         issues = await self.feed.issues()
         self._forget({issue.ref for issue in issues if not issue.triaged})
@@ -235,7 +238,11 @@ class SecurityMixin:
 
     async def _refuses_record(self, session: Session, state: dict[str, Any]) -> bool:
         """Whether a security conversation was pointed at a record in a repository not listed private."""
-        if session.conv.origin != SECURITY or self.tracker.is_private(state["id"]):
+        if session.conv.origin != SECURITY:
+            return False
+        if self.tracker.is_private(state["id"]):
+            # An update names the incident it was made in; the agent is never asked which.
+            harness.security_triage.bind_batch(session.conv.triage_token, state["id"])
             return False
         session.last_problem = f"{state['id']} is not in a private repository"
         await self._say(session.place, f"This conversation does not follow {session.last_problem}.")
@@ -321,32 +328,56 @@ class SecurityMixin:
         )
 
     def _resume_security(self) -> None:
-        """After a restart: an urgent triage that had not opened its incident is told again; other batches end."""
+        """After a restart: an urgent triage that had not opened its incident is told again; other batches close."""
         if self.security is None:
             return
-        keep = set()
         for session in self.sessions.values():
             conv = session.conv
             if conv.origin == SECURITY and conv.incident:
                 harness.mark_security(conv.incident)
-            if conv.origin != SECURITY or conv.policy != "triage-only" or conv.incident or conv.ended:
+            if conv.origin != SECURITY:
+                continue
+            if conv.policy != "triage-only" or conv.incident or conv.ended:
+                # Its turn is over, or was cut off after it opened its incident.
+                harness.security_triage.close_batch(conv.triage_token, conv.incident)
                 continue
             batch = harness.security_triage.read_batch(conv.triage_token)
             if batch is not None:
-                keep.add(conv.triage_token)
                 self.security.running.add(conv.triage_token)
                 session.queue.put_nowait(prompts.security_message(batch))
-        harness.security_triage.prune_batches(keep)
+        self._prune_security()
+
+    def _prune_security(self) -> None:
+        """Remove batches nobody can use any more, and quiet sessions' logs past their retention.
+
+        A conversation keeps its batch until its channel is archived, which is when its updates end. One with no
+        incident has no channel, so its batch goes once nobody has worked there for STATE_DAYS.
+        """
+        desk = self.security
+        if desk is None:
+            return
+        horizon = desk.now() - STATE_DAYS * 86400
+        kept = {
+            s.conv.triage_token
+            for s in self.sessions.values()
+            if s.conv.origin == SECURITY and not s.conv.archived
+            if s.conv.incident or s.conv.last_active >= horizon
+        }
+        harness.security_triage.prune_batches(kept | desk.running)
+        questions.prune(desk.log_dir)
 
     async def _after_security_turn(self, session: Session) -> None:
-        """The first turn of an urgent triage is over, or never started: its right to comment ends."""
+        """The first turn of an urgent triage is over, or never started: its right to submit ends.
+
+        The batch stays, closed, for a responder's session to ask to update what was submitted (homelabia#402).
+        """
         desk, conv = self.security, session.conv
         if desk is None or conv.triage_token not in desk.running:
             return
         batch = harness.security_triage.read_batch(conv.triage_token)
         done = harness.security_triage.submitted(conv.triage_token)
         desk.running.discard(conv.triage_token)
-        harness.security_triage.remove_batch(conv.triage_token)
+        harness.security_triage.close_batch(conv.triage_token, conv.incident)
         # Parked rather than left idle: a message here resumes it, and the slot is free until then.
         session.release_after_turn = True
         left = [issue.ref for issue in batch.issues if issue.ref not in done] if batch else []
