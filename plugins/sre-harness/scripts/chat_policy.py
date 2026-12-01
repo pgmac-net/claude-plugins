@@ -409,11 +409,15 @@ def security_rules(chat: dict[str, Any], urgent: bool, scripts_dir: Path = SCRIP
 def joined_rules(chat: dict[str, Any], scripts_dir: Path = SCRIPTS) -> dict[str, list[str]]:
     """The rules for a security triage a responder has joined: the chat ones, plus reading its batch.
 
-    Updating a comment is not allowed here, so each one raises an approval request (homelabia#402).
+    Updating a comment is not allowed here, so each one raises an approval request (homelabia#402). The advisory
+    helper stays withheld: the session still reads advisory text, and the helper sends text to a third party.
     """
     normal = rules(chat, scripts_dir)
+    withheld = set(harness_rules_for(SECURITY_WITHHELD, scripts_dir))
     bare = f"Bash(uv run {scripts_dir / 'security_triage.py'} context)"
-    return {**normal, "allow": [*normal["allow"], bare, *harness_rules_for(SECURITY_CALLS[:1], scripts_dir)]}
+    calls = [bare, *harness_rules_for(SECURITY_CALLS[:1], scripts_dir)]
+    allow = [rule for rule in normal["allow"] if rule not in withheld] + calls
+    return {"allow": allow, "deny": normal["deny"] + sorted(withheld)}
 
 
 def harness_rules_for(calls: tuple[str, ...], scripts_dir: Path = SCRIPTS) -> list[str]:

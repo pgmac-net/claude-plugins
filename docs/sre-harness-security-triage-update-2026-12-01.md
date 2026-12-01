@@ -38,6 +38,7 @@ A quiet batch is still removed when its turn ends. A batch whose conversation ne
 ## Deviations from the plan
 
 - `--reachability`, `--confidence` and `--evidence` must be given together, so old evidence cannot back a new claim. The plan said only fixes are replaced as a set.
+- `assist.py` is denied to a joined security session too (it was allowed before): it sends text to a third party, and `context` prints advisory text. Found by the automated review.
 - A changed priority drops the old priority's reason.
 - The 90-day cleanup and the end at archive are one hourly sweep, which runs straight after the archive check.
 - A turn cut off after its incident opened is closed at the next start of the gateway.

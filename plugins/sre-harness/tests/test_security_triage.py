@@ -674,7 +674,10 @@ def test_a_joined_security_session_reads_its_batch_and_asks_for_the_rest(tmp_pat
     script = tmp_path / "security_triage.py"
     added = [rule for rule in settings["allow"] if rule not in chat_rules["allow"]]
     assert added == [f"Bash(uv run {script} context)", f"Bash(uv run {script} context *)"]
-    assert settings["deny"] == chat_rules["deny"], "update reaches the approval gate"
+    assert not any("assist.py" in rule for rule in settings["allow"]), "advisory text must not reach a third party"
+    assert [rule for rule in settings["deny"] if rule not in chat_rules["deny"]] == [
+        f"Bash(uv run {tmp_path / 'assist.py'} *)"
+    ], "update reaches the approval gate"
 
 
 # --- links -------------------------------------------------------------------------
