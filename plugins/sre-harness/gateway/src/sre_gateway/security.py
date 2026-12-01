@@ -223,7 +223,7 @@ class SecurityMixin:
             await self._announce("The security source is readable again.")
         for notice in desk.notices(found):
             await self._announce(notice)
-        if found.batch is not None and await self._security_room():
+        if found.batch is not None and await self._security_block() is None:
             desk.mark(found.batch)
             await self._start_security(found.batch)
 
@@ -236,14 +236,22 @@ class SecurityMixin:
             if not s.conv.archived and not s.conv.ended
         }
 
-    async def _security_room(self) -> bool:
-        """Whether a security session may start: none running, no outage being worked, and a slot still left after."""
+    async def _security_block(self) -> str | None:
+        """Why a security session may not start now, or None: one running, an outage, or no slot left after it."""
         assert self.security is not None  # noqa: S101
-        if self.security.running or self._open_sessions(drill=False) or not self._question_room():
-            return False
-        if self._slots.locked():
+        await self._expire_stalled()
+        if self.security.running:
+            return "another security triage is running"
+        outages = self._open_sessions(drill=False)
+        if outages:
+            session = outages[-1]
+            name = session.conv.incident or "a conversation with no record yet"
+            return f"an outage is being worked: {name}{await self._conversation_link(session)}"
+        if self._question_room() and self._slots.locked():
             await self._reclaim(for_question=True)
-        return self._question_room() and not self._slots.locked()
+        if not self._question_room() or self._slots.locked():
+            return f"no agent session would be left free ({self._live} of {self.settings.max_sessions} in use)"
+        return None
 
     async def _security_drill(self, channel: str, user: str, ref: str) -> None:
         """'/incident drill security owner/repo#N': the whole path on one drill issue, enabled or not."""
@@ -257,8 +265,9 @@ class SecurityMixin:
         except harness.sre_common.SiteError as exc:
             await self.chat.tell(where, user, self._scrub(str(exc)))
             return
-        if not await self._security_room():
-            await self.chat.tell(where, user, "The agent sessions are busy with other work; drill again later.")
+        reason = await self._security_block()
+        if reason is not None:
+            await self.chat.tell(where, user, self._scrub(f"The drill did not start: {reason}. Drill again later."))
             return
         # Not marked: a drill uses no cap, cooldown or attempt.
         await self._start_security(

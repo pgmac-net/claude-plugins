@@ -47,6 +47,7 @@ from sre_gateway.notices import (
 )
 from sre_gateway.runner import Alert, Runner
 from sre_gateway.security import NO_CONVERSATION, SECURITY, SecurityDesk, SecurityMixin
+from sre_gateway.stalled import StalledMixin
 from sre_gateway.store import Conversation, Store
 from sre_gateway.tracker import Tracker
 
@@ -114,7 +115,7 @@ class Session:  # pylint: disable=too-many-instance-attributes
         return Place(self.conv.channel, self.conv.thread)
 
 
-class Gateway(SecurityMixin):  # pylint: disable=too-many-instance-attributes
+class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance-attributes
     def __init__(  # noqa: PLR0913  pylint: disable=too-many-arguments
         self,
         settings: Settings,
@@ -194,6 +195,7 @@ class Gateway(SecurityMixin):  # pylint: disable=too-many-instance-attributes
 
     def _add(self, conv: Conversation) -> Session:
         session = Session(conv)
+        conv.last_active = conv.last_active or time.time()
         self.sessions[conv.key] = session
         session.worker = asyncio.create_task(self._work(session))
         return session
@@ -543,6 +545,7 @@ class Gateway(SecurityMixin):  # pylint: disable=too-many-instance-attributes
 
     async def poll_once(self) -> None:
         assert self.runner is not None  # noqa: S101 - called only with a runner
+        await self._expire_stalled()
         try:
             selection = await self.runner.poll(starting=not self._open_sessions(drill=False))
         except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
@@ -744,6 +747,7 @@ class Gateway(SecurityMixin):  # pylint: disable=too-many-instance-attributes
         finally:
             session.busy = False
             session.idle_since = time.monotonic()
+            session.conv.last_active = time.time()
             self._save()
 
     async def _on_event(self, session: Session, event: object) -> None:
