@@ -34,6 +34,8 @@ Never promote or dismiss on your own judgment. A drill is never promoted.
 
 A security triage (ADR 0029) is promoted where it is: the record keeps its id in the private repository and takes the `security-incident` label. Nothing about it goes to the site's tracker, and the scripts refuse a write to a public repository for the whole conversation.
 
+When evidence changes one of its verdicts, use `security_triage.py update --issue <owner/repo#N>` with only the options that change. Each call needs an approval, and it edits only a comment this session posted. `submit` no longer works.
+
 ## More alerts while an incident is open
 
 New qualifying problems arrive as `[alert] While this incident is open …`. Decide whether they belong to this incident. If they do, record a `discovery` entry. If they look separate, say so in the channel and let a person decide.

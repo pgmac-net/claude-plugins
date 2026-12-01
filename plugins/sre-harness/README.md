@@ -238,7 +238,7 @@ Everything after the group (and, for `catalog` and `site`, the verb) goes to the
 | `scripts/catalog_check.py` | Entity validation and drift report |
 | `scripts/incident.py` | Opens, updates and resolves the tracking issue; promotes or dismisses an unattended triage |
 | `scripts/alerts.py` | Which alert-source problems start an unattended triage; `check` shows what would start now |
-| `scripts/security_triage.py` | Which security finding issues are triaged, and the one bounded comment a session may leave on each; `check` shows what would start now |
+| `scripts/security_triage.py` | Which security finding issues are triaged, and the one bounded comment a session may leave on each, and update once a responder joins; `check` shows what would start now |
 | `scripts/timeline.py` | Writes, reads and exports timeline entries; says when a status update is due |
 | `hooks/hooks.json`, `scripts/audit_hook.py` | The audit hook: captures tool calls during an incident |
 | `scripts/audit.py` | Explicit audit records, verification, commit to the audit location |

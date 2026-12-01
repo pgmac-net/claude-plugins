@@ -1061,6 +1061,126 @@
               "help": "what could not be checked"
             }
           ]
+        },
+        "update": {
+          "help": "change a comment submit posted, after a responder joined",
+          "options": [
+            {
+              "flags": [
+                "--issue"
+              ],
+              "value": true,
+              "choices": null,
+              "help": "owner/repo#N, from this session's batch"
+            },
+            {
+              "flags": [
+                "--summary"
+              ],
+              "value": true,
+              "choices": null,
+              "help": "what the flaw is and how it applies here"
+            },
+            {
+              "flags": [
+                "--reachability"
+              ],
+              "value": true,
+              "choices": [
+                "reachable",
+                "present-not-reachable",
+                "not-present",
+                "unknown"
+              ],
+              "help": ""
+            },
+            {
+              "flags": [
+                "--confidence"
+              ],
+              "value": true,
+              "choices": [
+                "high",
+                "medium",
+                "low"
+              ],
+              "help": "in the reachability"
+            },
+            {
+              "flags": [
+                "--evidence"
+              ],
+              "value": true,
+              "choices": null,
+              "help": "what was read that supports it; needed to say not reachable"
+            },
+            {
+              "flags": [
+                "--priority"
+              ],
+              "value": true,
+              "choices": [
+                "urgent",
+                "high",
+                "medium",
+                "low"
+              ],
+              "help": "recommended; never changes the label"
+            },
+            {
+              "flags": [
+                "--priority-reason"
+              ],
+              "value": true,
+              "choices": null,
+              "help": "required when it differs from the issue's label"
+            },
+            {
+              "flags": [
+                "--urgency"
+              ],
+              "value": true,
+              "choices": [
+                "act-now",
+                "this-week",
+                "next-update",
+                "accept"
+              ],
+              "help": ""
+            },
+            {
+              "flags": [
+                "--fix"
+              ],
+              "value": true,
+              "choices": null,
+              "help": "an option, best first; repeat for more"
+            },
+            {
+              "flags": [
+                "--blast-radius"
+              ],
+              "value": true,
+              "choices": null,
+              "help": "one per --fix, in order"
+            },
+            {
+              "flags": [
+                "--rollback"
+              ],
+              "value": true,
+              "choices": null,
+              "help": "one per --fix, in order"
+            },
+            {
+              "flags": [
+                "--not-checked"
+              ],
+              "value": true,
+              "choices": null,
+              "help": "what could not be checked"
+            }
+          ]
         }
       }
     },
