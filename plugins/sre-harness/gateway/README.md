@@ -83,6 +83,7 @@ With a `runner` section in `site.yaml` and `enabled: true`, the gateway also sta
 - Only one unattended triage is worked at a time, because new alerts join the open one. Drills, and incidents already closed or dismissed, do not count. A closed incident's channel is archived within a minute of a restart, then hourly.
 - After a triage, a service waits `cooldown_minutes` before it can start another.
 - If the source can't be read, the hub is told once, and again when it recovers.
+- A triage that stops before opening a record (a usage limit, say) stops counting as open after 60 minutes without work, and the hub is told. Until then new alerts join it and no security triage starts. Its problem has not been looked at; a message in its thread resumes it.
 
 **Drill it** with `/incident drill alert <host>/<check> [what to pretend]`. This starts the same triage-only path with a made-up alert, whether or not the runner is enabled. Check what would start right now with `uv run <plugin>/scripts/alerts.py check --verbose`.
 
@@ -104,7 +105,7 @@ The agent can't comment by itself. `security_triage.py submit` refuses any issue
 - Claude Code only: under Pi the gateway refuses to start with the section set.
 - Each quiet session keeps a log under the state directory for 30 days, as a question does.
 
-**Drill it** with `/incident drill security <owner/repo#N>` on an issue labelled `security` and `drill`, whether or not it is enabled. Polling ignores drill issues. Check what would start now with `uv run <plugin>/scripts/security_triage.py check`.
+**Drill it** with `/incident drill security <owner/repo#N>` on an issue labelled `security` and `drill`, whether or not it is enabled. If it can't start, the answer says what is in the way. Polling ignores drill issues. Check what would start now with `uv run <plugin>/scripts/security_triage.py check`.
 
 ## What the agent may do
 

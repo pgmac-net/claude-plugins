@@ -15,6 +15,7 @@ from sre_gateway.agent import Text, ToolCall, ToolOutput, TurnEnd
 from sre_gateway.chat import Command, Incoming
 from sre_gateway.runner import Runner, RunnerSettings, RunnerState
 from sre_gateway.security import NO_CONVERSATION, SECURITY, SecurityDesk, SecurityState
+from sre_gateway.stalled import STALLED_MINUTES
 from sre_gateway.store import Store
 from test_gateway import HUB, OWNER, TOKEN, start_incident, write_incident  # pylint: disable=wrong-import-order
 from test_gateway import make as make_gateway  # pylint: disable=wrong-import-order
@@ -393,6 +394,109 @@ def test_a_conversation_saved_before_this_version_is_outage_work(tmp_path):
     path.write_text(json.dumps({"v": 1, "conversations": [{"key": "C:1", "channel": "C"}]}))
     (conv,) = Store(path).load()
     assert conv.origin == "outage" and conv.project == ""
+
+
+# --- a triage that died before its record ---------------------------------------------------
+
+
+async def dead_triage(state, log, **overrides):
+    """An unattended outage triage whose agent stopped on an error before opening anything."""
+    runner = outage_runner(state, [alert(since=NOW - 600)])
+    script = [[TurnEnd("s", "API error 429")], [Text("again")], [], []]
+    gateway, chat, desk, *_ = make(state, script, log, [issue()], runner=runner, max_sessions=3, **overrides)
+    await gateway.poll_once()
+    await settle(40)
+    return gateway, chat, desk, only(gateway.sessions.values())
+
+
+async def test_a_triage_with_no_record_stops_counting_after_an_hour(state):
+    log = {}
+    gateway, chat, desk, session = await dead_triage(state, log)
+    await poll(gateway)
+    assert log["policies"] == ["triage-only"], "held back while it may still recover"
+    session.conv.last_active -= STALLED_MINUTES * 60
+    await poll(gateway)
+    assert session.conv.ended and log["policies"] == ["triage-only", "quiet"]
+    await poll(gateway)
+    assert sum("opened no record" in text for text in chat.texts()) == 1
+    assert desk.state.count == 1
+    await gateway.shutdown()
+
+
+async def test_a_new_alert_then_starts_a_triage_of_its_own(state):
+    log = {}
+    gateway, _chat, _desk, session = await dead_triage(state, log)
+    session.conv.last_active -= STALLED_MINUTES * 60
+    gateway.runner.feed.result = [alert("Disk", since=NOW - 300)]
+    gateway.runner.state.cooldowns.clear()
+    await gateway.poll_once()
+    await settle(40)
+    assert log["policies"] == ["triage-only", "triage-only"] and len(gateway.sessions) == 2
+    await gateway.shutdown()
+
+
+async def test_the_clock_survives_a_restart(state):
+    gateway, _chat, _desk, session = await dead_triage(state, {})
+    session.conv.last_active -= STALLED_MINUTES * 60
+    await gateway.shutdown()
+    second, chat, *_ = make(state, [], {}, [])
+    second.load()
+    await second._expire_stalled()  # pylint: disable=protected-access
+    assert any("opened no record" in text for text in chat.texts())
+    await second.shutdown()
+
+
+async def test_a_message_resumes_it(state):
+    log = {}
+    gateway, _chat, _desk, session = await dead_triage(state, log)
+    session.conv.last_active -= STALLED_MINUTES * 60
+    await poll(gateway)
+    await gateway.on_message(Incoming(HUB, OWNER, "carry on", "9.0", thread=session.conv.thread))
+    await settle(40)
+    assert "chat" in log["policies"]
+    await gateway.shutdown()
+
+
+@pytest.mark.parametrize("change", ["incident", "person", "responder", "running"])
+async def test_only_an_unworked_unattended_triage_expires(state, change):
+    gateway, chat, _desk, session = await dead_triage(state, {})
+    session.conv.last_active -= STALLED_MINUTES * 60
+    if change == "incident":
+        session.conv.incident = "catalog-12"
+    elif change == "person":
+        session.conv.auto = False
+    elif change == "responder":
+        session.conv.policy = "chat"
+    else:
+        session.busy = True
+    await gateway._expire_stalled()  # pylint: disable=protected-access
+    assert not session.conv.ended and not any("opened no record" in text for text in chat.texts())
+    session.busy = False
+    await gateway.shutdown()
+
+
+async def test_a_refused_drill_names_what_is_in_the_way(state):
+    log = {}
+    gateway, chat, desk, session = await dead_triage(state, log)
+    desk.feed.drills["example/site#3"] = issue(3)
+    command = Command("incident", OWNER, HUB, "drill security example/site#3")
+    await gateway.on_command(command)
+    assert "an outage is being worked: a conversation with no record yet" in chat.told[-1][1]
+    assert session.conv.thread in chat.told[-1][1]
+    session.conv.ended = True
+    desk.running.add("x")
+    await gateway.on_command(command)
+    assert "another security triage is running" in chat.told[-1][1]
+    desk.running.clear()
+    await gateway.shutdown()
+
+
+async def test_a_drill_with_no_slot_left_says_so(state):
+    gateway, chat, desk, *_ = make(state, [], {}, [], max_sessions=1)
+    desk.feed.drills["example/site#3"] = issue(3)
+    await gateway.on_command(Command("incident", OWNER, HUB, "drill security example/site#3"))
+    assert "no agent session would be left free (0 of 1 in use)" in chat.told[-1][1]
+    await gateway.shutdown()
 
 
 # --- drills -----------------------------------------------------------------------------------

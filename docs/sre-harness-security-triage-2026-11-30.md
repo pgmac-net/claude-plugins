@@ -51,3 +51,12 @@ Drills on real findings showed two weaknesses. The agent spent its searches on p
 - the agent is told which directories it may read, and that each call is one plain command;
 - exposure comes from the issue's table, is shown in the comment, and the agent takes it as given;
 - "not present" or "not reachable" with low confidence is posted as unknown, as it already was without evidence.
+
+## 0.29.3: a triage that dies before its record
+
+An outage triage hit the usage limit before opening a record. With no record nothing could end it, so it counted as an open outage across a restart and held back every security session. Now:
+
+- an unattended triage with no record, no responder and no agent running stops counting as open after 60 minutes without work, and the hub is told once;
+- a refused security drill says what is in the way.
+
+The alert such a triage was started for stays recorded as seen, so it does not start another by itself. The hub notice says it has not been looked at.

@@ -32,6 +32,8 @@ class Conversation:  # pylint: disable=too-many-instance-attributes  # a persist
     origin: str = "outage"
     # A security triage's Dependency-Track project, so one project has one security incident.
     project: str = ""
+    # When the agent last worked or was started (epoch seconds), across restarts.
+    last_active: float = 0.0
 
 
 class Store:
