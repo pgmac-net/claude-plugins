@@ -14,6 +14,7 @@ from slack_bolt.async_app import AsyncApp
 from slack_sdk.errors import SlackApiError
 
 from sre_gateway.chat import (
+    AnswerRefused,
     ApprovalView,
     Click,
     Command,
@@ -525,16 +526,14 @@ class SlackAdapter:
             )
 
         @app.command("/incident")
-        async def _incident(ack: Any, command: dict[str, Any]) -> None:
+        async def _incident(ack: Any, command: dict[str, Any], respond: Any) -> None:
             await ack()
-            text = command.get("text", "")
-            await handler.on_command(Command("incident", command["user_id"], command["channel_id"], text))
+            await handler.on_command(self._command("incident", command, respond))
 
         @app.command("/sre")
-        async def _sre(ack: Any, command: dict[str, Any]) -> None:
+        async def _sre(ack: Any, command: dict[str, Any], respond: Any) -> None:
             await ack()
-            text = command.get("text", "")
-            await handler.on_command(Command("sre", command["user_id"], command["channel_id"], text))
+            await handler.on_command(self._command("sre", command, respond))
 
         @app.action(APPROVE)
         async def _approve(ack: Any, body: dict[str, Any]) -> None:
@@ -561,6 +560,22 @@ class SlackAdapter:
         @app.error
         async def _error(error: Exception) -> None:
             log.error("Slack handler failed: %s", type(error).__name__)
+
+    def _command(self, name: str, command: dict[str, Any], respond: Any) -> Command:
+        """A slash command. Its answer goes to the command's own response URL, which never leaves this adapter:
+        unlike chat.postEphemeral, it reaches a channel the app is not in."""
+
+        async def answer(text: str) -> None:
+            fallback, blocks = escape(to_mrkdwn(text)), self._markdown_blocks(text)
+            args = {"text": fallback, "response_type": "ephemeral", "replace_original": False}
+            reply = await respond(**args, **({"blocks": blocks} if blocks else {}))
+            if blocks and reply.status_code != 200:
+                log.warning("Slack refused a markdown block in an answer (%s); sending plain text", reply.status_code)
+                reply = await respond(**args)
+            if reply.status_code != 200:
+                raise AnswerRefused(f"Slack refused the answer ({reply.status_code})")
+
+        return Command(name, command["user_id"], command["channel_id"], command.get("text", ""), answer=answer)
 
     def _markdown_blocks(self, text: str) -> list[dict[str, Any]] | None:
         """The text as one `markdown` block, or None when it is too long for one."""

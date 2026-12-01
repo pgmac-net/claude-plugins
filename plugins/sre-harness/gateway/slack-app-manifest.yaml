@@ -13,12 +13,12 @@ features:
     always_online: true
   slash_commands:
     - command: /incident
-      description: Start an incident (or "drill <text>" for a practice one)
-      usage_hint: "[drill] what is broken"
+      description: Start an incident (or "drill <text>" for a practice one); "help" for usage
+      usage_hint: "[drill] what is broken | status | help"
       should_escape: false
     - command: /sre
-      description: Ask a read-only reliability question; opens no incident
-      usage_hint: "where does the ingress SLO stand?"
+      description: Ask a read-only reliability question, or "status"; opens no incident
+      usage_hint: "a question | status | release <id> | help"
       should_escape: false
 oauth_config:
   scopes:

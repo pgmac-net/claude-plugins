@@ -26,6 +26,7 @@ import alerts  # noqa: E402
 import audit  # noqa: E402
 import audit_hook  # noqa: E402
 import chat_policy  # noqa: E402
+import incident_summary  # noqa: E402
 import redact  # noqa: E402
 import security_triage  # noqa: E402
 import share  # noqa: E402
@@ -40,6 +41,7 @@ __all__ = [
     "audit",
     "audit_hook",
     "chat_policy",
+    "incident_summary",
     "redact",
     "security_triage",
     "share",
@@ -52,6 +54,15 @@ INCIDENT_CALL = re.compile(r"(?:^|\s)\S*/scripts/incident\.py\s+(open|attach|clo
 RESULT_LINE = re.compile(r'^\{"id":.*\}$', re.MULTILINE)
 SHARE_CALL = re.compile(r"(?:^|\s)\S*/scripts/share\.py\s")
 SHARE_LINE = re.compile(r'^\{.*"shared": "([0-9a-f]{64})".*\}$', re.MULTILINE)
+
+
+def plugin_version() -> str:
+    """The version in the plugin's manifest."""
+    path = PLUGIN_ROOT / ".claude-plugin" / "plugin.json"
+    try:
+        return str(json.loads(path.read_text(encoding="utf-8"))["version"])
+    except (OSError, ValueError, KeyError):
+        return "unknown"
 
 
 def incident_call(command: str) -> str | None:

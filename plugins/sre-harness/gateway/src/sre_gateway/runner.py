@@ -21,12 +21,16 @@ from sre_gateway.store import write_private
 
 Alert = harness.alerts.Alert
 Selection = harness.alerts.Selection
+Overview = harness.alerts.Overview
 SEEN_DAYS = 7
 
 
 class AlertFeed(Protocol):
     async def problems(self) -> list[Alert]:
         """Every unhandled HARD problem the source reports now."""
+
+    async def overview(self) -> Overview:
+        """The same problems, with the handled ones counted."""
 
     def index(self) -> dict[str, list[tuple[str, int | None]]]:
         """Monitored host -> [(service ref, tier)] from the catalog."""
@@ -43,9 +47,12 @@ class NagiosFeed:
         self._index: dict[str, list[tuple[str, int | None]]] | None = None
 
     async def problems(self) -> list[Alert]:
+        return (await self.overview()).unhandled
+
+    async def overview(self) -> Overview:
         hosts = await asyncio.to_thread(harness.alerts.fetch, self._url, "hostlist", self._auth)
         services = await asyncio.to_thread(harness.alerts.fetch, self._url, "servicelist", self._auth)
-        return harness.alerts.parse(hosts, services)
+        return harness.alerts.overview(hosts, services)
 
     def index(self) -> dict[str, list[tuple[str, int | None]]]:
         # Read once: the catalog changes by pull request, and the gateway restarts to pick up site changes.
@@ -111,11 +118,27 @@ class Runner:
         self.feed = feed
         self.state = state
         self._clock = clock
+        # When the source was last read.
+        self.last_read: float | None = None
+
+    async def overview(self, starting: bool) -> tuple[Overview, dict[str, int]]:
+        """Every problem now, and how triage stands for the unhandled ones. Reads only: nothing is marked."""
+        found = await self.feed.overview()
+        counts = harness.alerts.triage_counts(
+            found.unhandled,
+            self.feed.index(),
+            self.settings.as_dict(),
+            seen=set(self.state.seen),
+            cooldowns=self.state.cooldowns if starting else {},
+            now=self._clock(),
+        )
+        return found, counts
 
     async def poll(self, starting: bool = True) -> Selection:
         """New qualifying problems. The cooldown only stops a new triage; with starting=False (an incident is
         open, so they are relayed into it) it does not apply."""
         alerts = await self.feed.problems()
+        self.last_read = self._clock()
         cooldowns = self.state.cooldowns if starting else {}
         return harness.alerts.select(
             alerts,

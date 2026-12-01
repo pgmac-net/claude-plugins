@@ -34,6 +34,7 @@ from sre_gateway.agent import (
 from sre_gateway.approvals import ApprovalBroker, Decision, Recorder
 from sre_gateway.attachments import Limits
 from sre_gateway.chat import ChatAdapter, Click, Command, Incoming, NameTaken, Place, Posted
+from sre_gateway.commands import CommandsMixin, Vitals
 from sre_gateway.indicator import THINKING, IndicatedChat, Indicator, activity_for
 from sre_gateway.naming import channel_name, chunks
 from sre_gateway.notices import (
@@ -80,6 +81,7 @@ class Settings:
     max_sessions: int
     state_dir: Path
     question_idle_seconds: int = 300
+    timezone: str = "UTC"
     attachments: Limits = Limits()
     # incident.evidence_dir: a copy of each image posted for an incident goes to <evidence_dir>/<incident id>/.
     evidence_dir: Path | None = None
@@ -91,6 +93,13 @@ class Session:  # pylint: disable=too-many-instance-attributes
     queue: asyncio.Queue = field(default_factory=asyncio.Queue)
     driver: AgentDriver | None = None
     busy: bool = False
+    busy_since: float = 0.0
+    # Queued for a free agent slot.
+    waiting: bool = False
+    # A short name for people, where there is no incident id yet.
+    sid: str = ""
+    # The agent reported a problem in the turn under way.
+    noticed: bool = False
     last_text: Posted | None = None
     last_problem: str | None = None
     calls: dict[str, ToolCall] = field(default_factory=dict)
@@ -115,7 +124,7 @@ class Session:  # pylint: disable=too-many-instance-attributes
         return Place(self.conv.channel, self.conv.thread)
 
 
-class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance-attributes
+class Gateway(CommandsMixin, SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance-attributes
     def __init__(  # noqa: PLR0913  pylint: disable=too-many-arguments
         self,
         settings: Settings,
@@ -143,6 +152,7 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
         self._scrub = scrub
         self._pollers: list[asyncio.Task] = []
         self._source_failing = False
+        self.vitals = Vitals.new()
         self.broker = ApprovalBroker(
             self.chat,
             approvers=settings.approvers,
@@ -194,7 +204,7 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
         self._save()
 
     def _add(self, conv: Conversation) -> Session:
-        session = Session(conv)
+        session = Session(conv, sid=self.vitals.next_id())
         conv.last_active = conv.last_active or time.time()
         self.sessions[conv.key] = session
         session.worker = asyncio.create_task(self._work(session))
@@ -207,6 +217,8 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
     # --- chat events -------------------------------------------------------------
 
     async def on_command(self, command: Command) -> None:
+        if await self.own_command(command):
+            return
         if command.name == "sre":
             await self._start_question(command)
             return
@@ -345,9 +357,6 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
             await self.chat.tell(where, command.user, "Only listed responders can ask the agent.")
             return
         text = command.text.strip()
-        if not text:
-            await self.chat.tell(where, command.user, "Usage: /sre <question>")
-            return
         if not self._question_room():
             await self.chat.tell(where, command.user, QUESTION_BUSY)
             return
@@ -402,13 +411,13 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
         await self._release(found[0])
         return True
 
-    async def _release(self, session: Session) -> None:
-        """Free a session's slot for waiting work: a question ends; an ended incident is parked, to resume later."""
+    async def _release(self, session: Session, notice: str | None = None, reason: str = "preempted") -> None:
+        """Free a session's slot for other work: a question ends; an incident is parked, to resume later."""
         if session.question:
-            await self._end_question(session, QUESTION_PREEMPTED, "preempted")
+            await self._end_question(session, notice or QUESTION_PREEMPTED, reason)
             return
         await self._park(session)
-        await self._say(session.place, RECLAIMED)
+        await self._say(session.place, notice or RECLAIMED)
 
     async def _after_question_turn(self, session: Session) -> None:
         if session.conv.ended:
@@ -582,30 +591,6 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
             session.last_problem = f"copying to the issue failed: {type(exc).__name__}"
             await self.chat.post(session.place, "This message could not be copied to the tracking issue.")
 
-    def status(self, session: Session) -> str:
-        conv = session.conv
-        if session.busy:
-            agent = "working"
-        elif session.driver is not None:
-            agent = "idle"
-        else:
-            agent = "stopped (the next message resumes it)" if conv.session_id else "not started"
-        first = (
-            f"Question: read-only, no incident; turns used {session.turns} of {QUESTION_TURNS}"
-            if session.question
-            else f"Incident: {conv.incident or 'not opened yet'}{' (drill)' if conv.drill else ''}"
-        )
-        lines = [
-            first,
-            f"Started by: {'the alert source' if conv.auto else 'a responder'}; policy: {conv.policy}",
-            f"Agent: {agent}; messages queued: {session.queue.qsize()}",
-            f"Approval requests open: {self.broker.open_requests}",
-            f"Agent sessions in use: {self._live} of {self.settings.max_sessions}",
-        ]
-        if session.last_problem:
-            lines.append(f"Last problem: {session.last_problem}")
-        return "\n".join(lines)
-
     # --- the agent -----------------------------------------------------------------
 
     async def _work(self, session: Session) -> None:
@@ -704,10 +689,12 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
                     session.place, "All agent sessions are in use; this one starts as soon as one is free."
                 )
         self._waiting += 1
+        session.waiting = True
         try:
             await self._slots.acquire()
         finally:
             self._waiting -= 1
+            session.waiting = False
         triage = session.conv.triage_token if session.conv.policy == TRIAGE else None
         driver = self._driver_factory(
             lambda tool, data, call_id: self._ask(session, tool, data, call_id),
@@ -722,6 +709,7 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
             log.exception("the agent did not start")
             self._slots.release()
             session.last_problem = f"the agent did not start: {type(exc).__name__}"
+            self.note_turn(session.last_problem)
             await self.chat.post(session.place, self._scrub(f"The agent did not start: {type(exc).__name__}: {exc}"))
             return False
         session.driver = driver
@@ -740,7 +728,7 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
         self._save()
 
     async def _turn(self, session: Session, message: str) -> None:
-        session.busy = True
+        session.busy, session.busy_since, session.noticed = True, time.time(), False
         try:
             assert session.driver is not None  # noqa: S101 - _ensure_driver ran
             async for event in session.driver.turn(message):
@@ -755,7 +743,8 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
         if isinstance(event, Text):
             session.last_text = await self._say(session.place, event.text)
         elif isinstance(event, Notice):
-            session.last_problem = event.text
+            session.last_problem, session.noticed = event.text, True
+            self.note_turn(event.text)
             await self._say(session.place, event.text)
         elif isinstance(event, ToolCall):
             if len(session.calls) >= MAX_TRACKED_CALLS:
@@ -777,6 +766,7 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
             await self._on_tool_output(session, event)
         elif isinstance(event, TurnEnd):
             session.conv.session_id = event.session_id or session.conv.session_id
+            self.note_end(session, event.error)
             if event.error:
                 session.last_problem = event.error
                 await self._say(session.place, f"The agent stopped: {event.error}")

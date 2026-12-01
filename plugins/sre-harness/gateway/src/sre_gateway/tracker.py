@@ -8,6 +8,9 @@ from typing import Any, Protocol
 
 from sre_gateway import harness
 
+Summary = harness.incident_summary.Summary
+GH_SECONDS = 10
+
 
 class Tracker(Protocol):
     async def comment(self, incident: str, body: str) -> None: ...
@@ -15,6 +18,8 @@ class Tracker(Protocol):
     async def is_closed(self, incident: str) -> bool: ...
 
     def is_private(self, incident: str) -> bool: ...
+
+    async def summary(self) -> Summary: ...
 
 
 class PublicRecord(Exception):
@@ -40,6 +45,9 @@ class PrivateOnly:
 
     def is_private(self, incident: str) -> bool:
         return self._tracker.is_private(incident)
+
+    async def summary(self) -> Summary:
+        return await self._tracker.summary()
 
 
 class GhTracker:
@@ -68,3 +76,8 @@ class GhTracker:
         """Whether the record's repository is one the site lists as private. Unknown is not."""
         alias = incident.rpartition("-")[0]
         return (self._doc.get("repos", {}).get(alias) or {}).get("visibility") == "private"
+
+    async def summary(self) -> Summary:
+        """Every incident record a status shows."""
+        now = harness.sre_common.utc_now()
+        return await asyncio.to_thread(harness.incident_summary.fetch, self._doc, now, GH_SECONDS)

@@ -222,6 +222,7 @@ def build(config: Config) -> Gateway:
         question_idle_seconds=config.question_idle_seconds,
         attachments=config.attachments,
         evidence_dir=config.evidence_dir,
+        timezone=config.doc["incident"]["timezone"],
     )
     return Gateway(
         settings,

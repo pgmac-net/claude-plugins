@@ -7,7 +7,7 @@ terms, so another platform (Zulip, Discord, Teams) is one new adapter.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 
@@ -60,6 +60,8 @@ class Command:
     user: str
     channel: str
     text: str
+    # Says something only the asker sees, wherever they typed the command; None when the platform cannot.
+    answer: Callable[[str], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -147,6 +149,10 @@ class ChatAdapter(Protocol):
 
 class UploadRefused(Exception):
     """The platform would not take an upload; the message is the reason, safe to show in the channel."""
+
+
+class AnswerRefused(Exception):
+    """The platform would not take an answer to a command."""
 
 
 class NameTaken(Exception):

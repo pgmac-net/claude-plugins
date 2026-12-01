@@ -129,6 +129,7 @@ class SecurityDesk:
         self.running: set[str] = set()
         self.task: asyncio.Task | None = None
         self.failing = False
+        self.last_read: float | None = None
         self.threads: dict[str, None] = {}
         self._zone = ZoneInfo(timezone)
         self._clock = clock
@@ -139,15 +140,20 @@ class SecurityDesk:
     def now(self) -> float:
         return self._clock()
 
+    def used_today(self) -> int:
+        """Sessions started today, of the daily cap."""
+        return self.state.count if self.state.day == self.today() else 0
+
     async def poll(self, open_projects: set[str]) -> Selection:
         issues = await self.feed.issues()
+        self.last_read = self._clock()
         self._forget({issue.ref for issue in issues if not issue.triaged})
         return select(
             issues,
             self.config,
             attempts=self.state.attempts,
             cooldowns=self.state.cooldowns,
-            started_today=self.state.count if self.state.day == self.today() else 0,
+            started_today=self.used_today(),
             open_projects=open_projects,
             now=self._clock(),
         )
@@ -257,17 +263,24 @@ class SecurityMixin:
             if not s.conv.archived and not s.conv.ended
         }
 
+    def _security_busy(self) -> tuple[str, Session | None] | None:
+        """The work a security session waits for, and its conversation if it is an outage; None when there is none."""
+        assert self.security is not None  # noqa: S101
+        if self.security.running:
+            return "another security triage is running", None
+        outages = self._open_sessions(drill=False)
+        if not outages:
+            return None
+        name = outages[-1].conv.incident or "a conversation with no record yet"
+        return f"an outage is being worked: {name}", outages[-1]
+
     async def _security_block(self) -> str | None:
         """Why a security session may not start now, or None: one running, an outage, or no slot left after it."""
-        assert self.security is not None  # noqa: S101
         await self._expire_stalled()
-        if self.security.running:
-            return "another security triage is running"
-        outages = self._open_sessions(drill=False)
-        if outages:
-            session = outages[-1]
-            name = session.conv.incident or "a conversation with no record yet"
-            return f"an outage is being worked: {name}{await self._conversation_link(session)}"
+        busy = self._security_busy()
+        if busy is not None:
+            reason, outage = busy
+            return f"{reason}{await self._conversation_link(outage)}" if outage else reason
         if self._question_room() and self._slots.locked():
             await self._reclaim(for_question=True)
         if not self._question_room() or self._slots.locked():
@@ -402,6 +415,7 @@ class SecurityMixin:
         except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
             log.exception("quiet security triage failed")
             error = type(exc).__name__
+            self.note_turn(error)
         finally:
             done = harness.security_triage.submitted(batch.token)
             harness.security_triage.remove_batch(batch.token)
@@ -435,8 +449,10 @@ class SecurityMixin:
                         qlog.complete(event.tool_use_id, event.text, event.is_error)
                     elif isinstance(event, TurnEnd):
                         error = event.error
+                        self.note_turn(error)
         except TimeoutError:
             error = f"stopped after {QUIET_LIMIT_SECONDS // 60} minutes"
+            self.note_turn(error)
         finally:
             if driver is not None:
                 with contextlib.suppress(Exception):

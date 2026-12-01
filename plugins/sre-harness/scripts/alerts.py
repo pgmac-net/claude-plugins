@@ -83,6 +83,12 @@ class Alert:
         return f"{self.target} is {self.state}{scope}: {output}"
 
 
+# Why a problem starts no triage. The cooldown's is followed by the services.
+UNCLAIMED = "no service in a triaged tier claims this host"
+RECENT = "too recent; checked again next poll"
+COOLING = "cooling down after a recent triage of"
+
+
 @dataclass
 class Selection:
     """What one poll found: problems that start a triage, and why the others did not."""
@@ -183,35 +189,55 @@ def _seconds(value: Any) -> int:
     return number // 1000 if number > 10**11 else number
 
 
-def _unhandled(item: dict[str, Any]) -> bool:
-    return (
-        item.get("state_type") == HARD
-        and not item.get("problem_has_been_acknowledged")
-        and int(item.get("scheduled_downtime_depth") or 0) == 0
-        and item.get("notifications_enabled", True) is not False
-    )
+@dataclass
+class Overview:
+    """Every HARD problem the source reports: the unhandled ones, and how many are handled, by why."""
+
+    unhandled: list[Alert]
+    acknowledged: int = 0
+    downtime: int = 0
+    muted: int = 0
 
 
-def parse(hosts: dict[str, Any], services: dict[str, Any]) -> list[Alert]:
-    """Unhandled HARD problems from statusjson hostlist and servicelist data."""
-    found = []
+def _handling(item: dict[str, Any]) -> str | None:
+    """Why a HARD problem needs nobody now: acknowledged, in downtime or muted. None when it is unhandled."""
+    if item.get("problem_has_been_acknowledged"):
+        return "acknowledged"
+    if int(item.get("scheduled_downtime_depth") or 0) != 0:
+        return "downtime"
+    return "muted" if item.get("notifications_enabled", True) is False else None
+
+
+def overview(hosts: dict[str, Any], services: dict[str, Any]) -> Overview:
+    """HARD problems from statusjson hostlist and servicelist data, handled ones only counted."""
+    found = Overview([])
+
+    def take(host: str, check: str | None, state: str | None, item: dict[str, Any]) -> None:
+        if not state or item.get("state_type") != HARD:
+            return
+        handling = _handling(item)
+        if handling:
+            setattr(found, handling, getattr(found, handling) + 1)
+            return
+        output = str(item.get("plugin_output", ""))
+        found.unhandled.append(Alert(host, check, state, output, _seconds(item.get("last_state_change"))))
+
     for name, item in (hosts.get("hostlist") or {}).items():
-        state = HOST_PROBLEMS.get(item.get("status"))
-        if state and _unhandled(item):
-            found.append(
-                Alert(name, None, state, str(item.get("plugin_output", "")), _seconds(item.get("last_state_change")))
-            )
-    down = {alert.host for alert in found}
+        take(name, None, HOST_PROBLEMS.get(item.get("status")), item)
+    down = {alert.host for alert in found.unhandled}
     for host, checks in (services.get("servicelist") or {}).items():
         if host in down:
             # The host problem is the alert; its checks failing with it add nothing.
             continue
         for check, item in (checks or {}).items():
-            state = SERVICE_PROBLEMS.get(item.get("status"))
-            if state and _unhandled(item):
-                output = str(item.get("plugin_output", ""))
-                found.append(Alert(host, check, state, output, _seconds(item.get("last_state_change"))))
-    return sorted(found, key=lambda alert: (alert.since, alert.target))
+            take(host, check, SERVICE_PROBLEMS.get(item.get("status")), item)
+    found.unhandled.sort(key=lambda alert: (alert.since, alert.target))
+    return found
+
+
+def parse(hosts: dict[str, Any], services: dict[str, Any]) -> list[Alert]:
+    """Unhandled HARD problems from statusjson hostlist and servicelist data."""
+    return overview(hosts, services).unhandled
 
 
 def host_services(site_root: Path, doc: dict[str, Any]) -> dict[str, list[tuple[str, int | None]]]:
@@ -257,17 +283,38 @@ def select(  # noqa: PLR0913  pylint: disable=too-many-arguments
             continue
         services = tuple(sorted({ref for ref, tier in index.get(alert.host, []) if tier in tiers}))
         if not services:
-            result.skipped[alert.key] = "no service in a triaged tier claims this host"
+            result.skipped[alert.key] = UNCLAIMED
             continue
         if now - alert.since < runner["min_state_age_seconds"]:
-            result.skipped[alert.key] = "too recent; checked again next poll"
+            result.skipped[alert.key] = RECENT
             continue
         cooling = [ref for ref in services if now - cooldowns.get(ref, 0) < runner["cooldown_minutes"] * 60]
         if cooling and len(cooling) == len(services):
-            result.skipped[alert.key] = f"cooling down after a recent triage of {', '.join(cooling)}"
+            result.skipped[alert.key] = f"{COOLING} {', '.join(cooling)}"
             continue
         result.start.append(Alert(alert.host, alert.check, alert.state, alert.output, alert.since, services))
     return result
+
+
+def triage_counts(  # noqa: PLR0913  pylint: disable=too-many-arguments
+    alerts: list[Alert],
+    index: dict[str, list[tuple[str, int | None]]],
+    runner: dict[str, Any],
+    *,
+    seen: set[str],
+    cooldowns: dict[str, float],
+    now: float,
+) -> dict[str, int]:
+    """How triage stands for each unhandled problem: already triaged, waiting for one reason, or next to start."""
+    chosen = select(alerts, index, runner, seen=seen, cooldowns=cooldowns, now=now)
+    skipped = list(chosen.skipped.values())
+    return {
+        "triaged": sum(1 for alert in alerts if alert.key in seen),
+        "next": len(chosen.start),
+        "cooling": sum(1 for reason in skipped if reason.startswith(COOLING)),
+        "recent": skipped.count(RECENT),
+        "unclaimed": skipped.count(UNCLAIMED),
+    }
 
 
 def cmd_check(args: argparse.Namespace, site_root: Path, doc: dict[str, Any]) -> int:

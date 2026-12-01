@@ -426,3 +426,48 @@ def test_other_code_spans_stay_code(text):
 
 def test_an_http_address_on_a_listed_host_is_shown_not_linked():
     assert block("http://github.com/x") == "`http://github.com/x`"
+
+
+# --- answering a slash command ---------------------------------------------------------------
+
+
+class Response:
+    def __init__(self, *codes):
+        self.codes = list(codes)
+        self.calls = []
+
+    async def __call__(self, **kwargs):
+        self.calls.append(kwargs)
+        return type("Reply", (), {"status_code": self.codes.pop(0)})()
+
+
+SLASH = {"user_id": "U1", "channel_id": "C9", "text": "status", "response_url": "https://hooks.slack.com/secret"}
+
+
+def slash(*args):
+    return adapter()._command(*args)  # pylint: disable=protected-access
+
+
+async def test_an_answer_is_ephemeral_and_cannot_mention_or_link():
+    respond = Response(200)
+    command = slash("sre", SLASH, respond)
+    assert (command.name, command.user, command.channel, command.text) == ("sre", "U1", "C9", "status")
+    await command.answer("**hi** <!channel> [x](https://evil.example)")
+    assert len(respond.calls) == 1
+    call = respond.calls[0]
+    assert call["response_type"] == "ephemeral" and call["replace_original"] is False
+    assert "<!channel>" not in call["text"] and "<!channel>" not in call["blocks"][0]["text"]
+    assert "](https://evil" not in call["blocks"][0]["text"]
+
+
+async def test_a_refused_block_is_answered_as_text_and_a_refused_answer_raises():
+    respond = Response(400, 200)
+    await slash("sre", SLASH, respond).answer("hi")
+    assert "blocks" in respond.calls[0] and "blocks" not in respond.calls[1]
+    with pytest.raises(slack.AnswerRefused):
+        await slash("sre", SLASH, Response(404, 404)).answer("hi")
+
+
+async def test_the_response_address_is_not_part_of_the_command():
+    command = slash("sre", SLASH, Response(200))
+    assert "hooks.slack.com" not in repr(command)

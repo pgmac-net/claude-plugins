@@ -80,15 +80,14 @@ async def test_sre_answers_in_a_hub_thread_and_opens_no_record(state):
     assert records_of(path)[-1] == {**records_of(path)[-1], "event": "ended", "reason": "the gateway stopped"}
 
 
-async def test_a_non_responder_cannot_ask_and_an_empty_question_gets_usage(state):
+async def test_a_non_responder_cannot_ask_and_an_empty_question_gets_help(state):
     gateway, chat, _t, _r = make(state, [], {})
     await ask(gateway, user=STRANGER)
     await ask(gateway, text="   ")
     assert gateway.sessions == {} and not chat.posts
-    assert [text for _user, text in chat.told] == [
-        "Only listed responders can ask the agent.",
-        "Usage: /sre <question>",
-    ]
+    refused, usage = (text for _user, text in chat.told)
+    assert refused == "Only listed responders can ask the agent."
+    assert "`/sre <question>`" in usage
     assert question_logs(state) == []
 
 
