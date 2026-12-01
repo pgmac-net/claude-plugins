@@ -274,8 +274,13 @@ def select(  # noqa: PLR0913  pylint: disable=too-many-arguments
     seen: set[str],
     cooldowns: dict[str, float],
     now: float,
+    due: frozenset[str] = frozenset(),
 ) -> Selection:
-    """Which problems start a triage now. 'cooldowns' maps a service ref to when its last triage started."""
+    """Which problems start a triage now. 'cooldowns' maps a service ref to when its last triage started.
+
+    'due' holds the keys of problems whose earlier triage died before opening a record and whose wait is over:
+    the wait is their limit, so the cooldown does not hold them (homelabia#403).
+    """
     result = Selection()
     tiers = set(runner["tiers"])
     for alert in alerts:
@@ -289,7 +294,7 @@ def select(  # noqa: PLR0913  pylint: disable=too-many-arguments
             result.skipped[alert.key] = RECENT
             continue
         cooling = [ref for ref in services if now - cooldowns.get(ref, 0) < runner["cooldown_minutes"] * 60]
-        if cooling and len(cooling) == len(services):
+        if cooling and len(cooling) == len(services) and alert.key not in due:
             result.skipped[alert.key] = f"{COOLING} {', '.join(cooling)}"
             continue
         result.start.append(Alert(alert.host, alert.check, alert.state, alert.output, alert.since, services))
@@ -304,9 +309,10 @@ def triage_counts(  # noqa: PLR0913  pylint: disable=too-many-arguments
     seen: set[str],
     cooldowns: dict[str, float],
     now: float,
+    due: frozenset[str] = frozenset(),
 ) -> dict[str, int]:
     """How triage stands for each unhandled problem: already triaged, waiting for one reason, or next to start."""
-    chosen = select(alerts, index, runner, seen=seen, cooldowns=cooldowns, now=now)
+    chosen = select(alerts, index, runner, seen=seen, cooldowns=cooldowns, now=now, due=due)
     skipped = list(chosen.skipped.values())
     return {
         "triaged": sum(1 for alert in alerts if alert.key in seen),

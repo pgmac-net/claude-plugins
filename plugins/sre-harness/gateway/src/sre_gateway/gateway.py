@@ -480,6 +480,7 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin):  # pylint: disable=to
             session = open_now[-1]
             await self._say(session.place, "New alerts while this incident is open:\n" + "\n".join(lines))
             await session.queue.put(prompts.alert_in_incident(lines))
+            self._remember_alerts(session.conv, alerts)
         else:
             # Only one unattended triage is ever being worked: while one is open, alerts join it (above).
             # Drills and incidents already closed or dismissed take no part in that choice.
@@ -489,8 +490,9 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin):  # pylint: disable=to
     async def _start_triage(self, alerts: list[Alert], drill: bool) -> None:
         lines = [alert.line() for alert in alerts]
         kind = "Drill: unattended triage" if drill else "Unattended triage"
+        note = await self._retry_note(alerts)
         posted = await self.chat.post(
-            Place(self.settings.hub), self._scrub(f"{kind} started for:\n" + "\n".join(lines))
+            Place(self.settings.hub), self._scrub(f"{kind}{note} started for:\n" + "\n".join(lines))
         )
         await self._unattended(
             posted,
@@ -498,10 +500,11 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin):  # pylint: disable=to
             drill=drill,
             started_by=RUNNER_NAME,
             token=secrets.token_hex(16),
+            alerts=[] if drill else [alert.key for alert in alerts],
         )
 
     async def _unattended(  # noqa: PLR0913  pylint: disable=too-many-arguments
-        self, posted: Posted, message: str, *, drill: bool, started_by: str, token: str, **fields: str
+        self, posted: Posted, message: str, *, drill: bool, started_by: str, token: str, **fields: Any
     ) -> None:
         """A triage-only session in the thread of its hub post."""
         conv = Conversation(
@@ -534,6 +537,7 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin):  # pylint: disable=to
                 log.exception("could not record the policy change")
                 session.last_problem = f"recording the policy change failed: {type(exc).__name__}"
         conv.policy = CHAT
+        self._cancel_retries(conv)
         self._save()
         # The running agent was started with the triage-only rules; the next turn starts it again with the chat rules.
         if session.busy:

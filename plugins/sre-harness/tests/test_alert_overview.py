@@ -63,3 +63,18 @@ def test_a_problem_already_triaged_is_counted_as_that_whoever_claims_it():
     seen = alerts.Alert("lab01", "x", "CRITICAL", "x", NOW - 600)
     counts = alerts.triage_counts([seen], {}, alerts.DEFAULTS, seen={seen.key}, cooldowns={}, now=NOW)
     assert counts["triaged"] == 1 and sum(counts.values()) == 1
+
+
+def test_a_retry_that_is_due_counts_as_next_not_triaged_or_cooling():
+    waiting = alerts.Alert("web01", "HTTP", "CRITICAL", "x", NOW - 600)
+    index = {"web01": [("component:shop", 1)]}
+    counts = alerts.triage_counts(
+        [waiting],
+        index,
+        {**alerts.DEFAULTS, "tiers": [1]},
+        seen=set(),
+        cooldowns={"component:shop": NOW - 60},
+        now=NOW,
+        due=frozenset({waiting.key}),
+    )
+    assert counts == {"triaged": 0, "cooling": 0, "recent": 0, "unclaimed": 0, "next": 1}

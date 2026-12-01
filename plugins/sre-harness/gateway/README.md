@@ -108,6 +108,7 @@ With a `runner` section in `site.yaml` and `enabled: true`, the gateway also sta
 - After a triage, a service waits `cooldown_minutes` before it can start another.
 - If the source can't be read, the hub is told once, and again when it recovers.
 - A triage that stops before opening a record (a usage limit, say) stops counting as open after 60 minutes without work, and the hub is told. Until then new alerts join it and no security triage starts. Its problem has not been looked at; a message in its thread resumes it.
+- Its alerts are then triaged again if still unhandled in the same state, at most three times: at once, then after two hours, then four, from each expiry (about 0, 1, 4 and 9 hours after the alert). The hub notice says which retry is next and when; the retry's own post says which it is and links the earlier thread. After the third the hub is told once that the alert will not be triaged again. A responder's message in the dead thread cancels the retries still waiting. With an incident open a retry is relayed into it like any alert. Triages that died before 0.32.0 are not retried, and a drill never is. `/sre status` counts an alert whose retry is due as next to start. The counts live in `runner.json`.
 
 **Drill it** with `/incident drill alert <host>/<check> [what to pretend]`. This starts the same triage-only path with a made-up alert, whether or not the runner is enabled. Check what would start right now with `uv run <plugin>/scripts/alerts.py check --verbose`.
 

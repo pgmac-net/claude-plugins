@@ -332,6 +332,10 @@ _Avoid_: Feed, webhook, alert stream
 An unhandled HARD problem, old enough, on a host that a service in one of the runner's tiers claims directly.
 _Avoid_: Alert (any problem), page
 
+**Retry**:
+A new unattended triage for a problem whose earlier triage expired with no record, started once its wait is over and only if the problem is still unhandled in the same state. At most three per problem; a responder joining the dead thread cancels the ones waiting.
+_Avoid_: Re-triage (a person deletes a security comment for that), resume (the dead session is never resumed)
+
 **Unattended triage**:
 An incident started by the alert source with no person watching: it opens a private record, gathers evidence and proposes a fix, and changes nothing.
 _Avoid_: Auto-remediation, bot incident, autopilot
