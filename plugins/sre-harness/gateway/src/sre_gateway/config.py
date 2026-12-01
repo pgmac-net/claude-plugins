@@ -110,6 +110,11 @@ class Config:
         """Environment variables the site says hold credentials."""
         return harness.sre_common.credential_names(self.doc)
 
+    def private_repos(self) -> str:
+        """The site's private repositories, as the harness scripts' PRIVATE_ENV lists them."""
+        repos = self.doc.get("repos", {}).values()
+        return ",".join(sorted({repo["repo"] for repo in repos if repo.get("visibility") == "private"}))
+
     def readable_dirs(self) -> list[Path]:
         """Directories the agent may read besides the site: the plugin and the site's local repository checkouts."""
         dirs = [harness.PLUGIN_ROOT]

@@ -72,10 +72,16 @@ class AgentDriver(Protocol):
 
 
 class DriverFactory(Protocol):  # pylint: disable=too-few-public-methods
-    """(permission callback, triage token, whether it is a question, security token) -> a driver under that policy."""
+    """(permission callback, triage token, whether it is a question, security token, whether it may write
+    to private repositories only) -> a driver under that policy."""
 
     def __call__(
-        self, ask: AskPermission, triage: str | None, question: bool = False, security: str | None = None
+        self,
+        ask: AskPermission,
+        triage: str | None,
+        question: bool = False,
+        security: str | None = None,
+        private: bool = False,
     ) -> AgentDriver: ...
 
 

@@ -576,7 +576,7 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
         if link:
             body += f"\n\n[message]({link})"
         try:
-            await self.tracker.comment(session.conv.incident or "", body)
+            await self._tracker_for(session).comment(session.conv.incident or "", body)
         except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
             log.exception("could not copy a message to the issue")
             session.last_problem = f"copying to the issue failed: {type(exc).__name__}"
@@ -714,6 +714,7 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
             triage,
             question=session.question,
             security=triage if session.conv.origin == SECURITY else None,
+            private=session.conv.origin == SECURITY,
         )
         try:
             await driver.start(session.conv.session_id)
@@ -790,7 +791,7 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
         kind = harness.incident_call(str(call.input.get("command", "")))
         if kind in ("open", "attach", "promote"):
             state = harness.opened_incident(event.text)
-            if state:
+            if state and not await self._refuses_record(session, state):
                 before = session.conv.incident
                 await self._incident_opened(session, state)
                 if kind == "promote" and before:
@@ -814,7 +815,7 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
             return
         where = images.Destination(session.place, session.conv.incident, self.settings.evidence_dir, session.qlog)
         for image in harness.shared_images(event.text):
-            outcome = await images.deliver(self.chat, self.tracker, self._scrub, image, where)
+            outcome = await images.deliver(self.chat, self._tracker_for(session), self._scrub, image, where)
             session.last_problem = outcome.problem or session.last_problem
             if outcome.say:
                 await self._say(session.place, outcome.say)

@@ -151,6 +151,18 @@ def test_security_options_carry_the_token_and_their_own_rules(site, urgent):
     assert str(config.site_root) in options.system_prompt["append"], "it is told what it may read"
 
 
+def test_a_security_conversation_is_told_which_repositories_are_private(site):
+    config = config_module.load(env_for(site), take_tokens=False)
+    joined = agent_options(config, None, None, private=True)
+    listed = joined.env[harness.sre_common.PRIVATE_ENV].split(",")
+    private = {r["repo"] for r in config.doc["repos"].values() if r["visibility"] == "private"}
+    public = {r["repo"] for r in config.doc["repos"].values() if r["visibility"] == "public"}
+    assert set(listed) == private and not public & set(listed)
+    assert harness.sre_common.SECURITY_ENV not in joined.env
+    assert harness.sre_common.PRIVATE_ENV in agent_options(config, None, None, security="ab" * 16).env
+    assert harness.sre_common.PRIVATE_ENV not in agent_options(config, None, None).env
+
+
 def test_pi_is_refused_with_security_triage_configured(site):
     config = config_module.load(env_for(site), take_tokens=False)
     config.doc["security_triage"] = {"enabled": False, "owner": "example", "trusted_authors": ["bot-owner"]}

@@ -31,6 +31,7 @@ def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
     triage: str | None = None,
     question: bool = False,
     security: str | None = None,
+    private: bool = False,
 ) -> Any:
     """How every agent session runs: the site as working directory, the plugin loaded, only the chat policy.
 
@@ -71,6 +72,8 @@ def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
             **({harness.sre_common.TRIAGE_ENV: triage} if triage else {}),
             # A security triage's token names the batch of issues its submit may comment on.
             **({harness.sre_common.SECURITY_ENV: security} if security else {}),
+            # A security triage's conversation, even after a responder joins, writes to private repositories only.
+            **({harness.sre_common.PRIVATE_ENV: config.private_repos()} if private or security else {}),
         },
         "resume": resume,
         "stderr": lambda line: log.debug("agent: %s", line),
@@ -120,9 +123,13 @@ def pi_driver_factory(config: Config) -> Callable[..., pi.PiDriver]:
     }
 
     def make(
-        ask: AskPermission, triage: str | None, question: bool = False, security: str | None = None
+        ask: AskPermission,
+        triage: str | None,
+        question: bool = False,
+        security: str | None = None,
+        private: bool = False,
     ) -> pi.PiDriver:
-        if security:
+        if security or private:
             # pi_problems refuses this configuration at start; never run one under another policy.
             raise ConfigError("security triage needs the claude-code agent")
         mode = "question" if question else "triage" if triage else "chat"
@@ -185,11 +192,15 @@ def build(config: Config) -> Gateway:
     secrets = harness.outbound_secrets(extra=extra, names=config.credential_names())
 
     def sdk_factory(
-        ask: AskPermission, triage: str | None, question: bool = False, security: str | None = None
+        ask: AskPermission,
+        triage: str | None,
+        question: bool = False,
+        security: str | None = None,
+        private: bool = False,
     ) -> SdkDriver:
         return SdkDriver(
             lambda resume, can_use: agent_options(
-                config, resume, can_use, triage=triage, question=question, security=security
+                config, resume, can_use, triage=triage, question=question, security=security, private=private
             ),
             ask,
         )
