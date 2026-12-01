@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import secrets
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -56,6 +57,7 @@ class _Pending:
     link: str | None = None
     done: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
     closed: bool = False
+    asked: float = field(default_factory=time.time)
 
 
 def describe(tool: str, tool_input: dict[str, Any]) -> tuple[str, str | None]:
@@ -91,6 +93,10 @@ class ApprovalBroker:
     @property
     def open_requests(self) -> int:
         return sum(1 for pending in self._pending.values() if not pending.closed)
+
+    def waiting_since(self, place: Place) -> float | None:
+        """When the open request in this conversation was made, or None when there is none."""
+        return min((p.asked for p in self._pending.values() if p.place == place and not p.closed), default=None)
 
     async def ask(  # noqa: PLR0913  pylint: disable=too-many-arguments
         self,

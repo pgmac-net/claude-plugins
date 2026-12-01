@@ -9,6 +9,7 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
+from sre_gateway import harness
 from sre_gateway.agent import AskPermission, Event, PermissionAnswer, TurnEnd
 from sre_gateway.chat import ApprovalView, FileRef, FileUnavailable, NameTaken, Place, Posted, UploadRefused
 from sre_gateway.indicator import NAME
@@ -161,6 +162,14 @@ class FakeTracker:
 
     async def is_closed(self, incident: str) -> bool:
         return incident in self.closed
+
+    # What a status reads: the incident records.
+    records: Any = field(default_factory=harness.incident_summary.Summary)
+
+    async def summary(self) -> Any:
+        if self.fail:
+            raise RuntimeError("gh failed")
+        return self.records
 
     # Records in a repository the site does not list as private.
     public: set[str] = field(default_factory=set)

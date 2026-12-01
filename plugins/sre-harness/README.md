@@ -203,6 +203,8 @@ uv run scripts/trends.py [--as-of YYYY-MM-DD] [--pirs <dir>] [--json]
 
 **From chat.** With a `chat` section in `site.yaml` and the gateway running, a responder starts an incident with `/incident <text>` in Slack. The agent works it in a private channel. Every command that isn't pre-approved waits for a listed approver's click, which is recorded in the audit log. Setup and the threat model: [gateway/README.md](gateway/README.md).
 
+**Status without an agent.** `/sre status` gives open alerts, incidents and agents, and `/sre help` the usage. The gateway answers both itself, so they work when Claude does not: [gateway/README.md](gateway/README.md#status-release-and-help).
+
 **From an alert.** With a `runner` section as well, the gateway polls the alert source and starts an **unattended triage** for new problems on services in the chosen tiers. A triage opens a private record, gathers evidence and proposes a fix, and changes nothing. When the first responder speaks, it becomes a normal chat incident, and the responder decides whether to promote it to the tracker or dismiss it. Rules: [gateway/README.md](gateway/README.md#unattended-triage), ADR 0018 and ADR 0019.
 
 ## Command line
@@ -252,6 +254,7 @@ Everything after the group (and, for `catalog` and `site`, the verb) goes to the
 | `scripts/trends.py` | The recommendations backlog: themes, stale action items, repeat incidents, design reviews due |
 | `scripts/kube_read.py` | Read-only kubectl for an agent driven from chat: allowed verbs and options only, checked per argument, no shell |
 | `scripts/chart.py` | Draw a PNG read-only: a PromQL range query from the metrics backend, or a nagiosgraph graph through the signed graph proxy (ADR 0027) |
+| `scripts/incident_summary.py` | Which issues are incident records, their state and run time; the gateway's `/sre status` reads it |
 | `scripts/share.py` | Hand an image to the chat gateway, which posts it to the conversation it came from: checked by content, size and location (ADR 0027) |
 | `scripts/redact.py` | Secret detection and redaction, shared by the validator and the audit log |
 | `scripts/check_identifiers.py` | Scans for site identifiers that must not ship in the plugin |

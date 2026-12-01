@@ -40,6 +40,30 @@ Design: [ADR 0008](../docs/adr/0008-chat-ops-with-identity-bound-approvals.md) a
 - **Limits.** A question starts only if it leaves at least one agent session free for incident work. A closed or dismissed incident's idle agent doesn't count: the question reclaims it. A question never reclaims another question. Otherwise it is refused at once, so with `max_sessions: 1` there are no questions. A question ends after `question_idle_minutes` (default 5) with no message, or after 10 turns. It also ends when incident work needs its session while it is idle. A busy question finishes its turn first. Questions are not kept across a restart and never resume. A reply in an ended question's thread gets a pointer to `/sre`.
 - **The question log.** The gateway writes its own record of each question, because the audit hook records only inside an incident: `~/.local/state/sre-harness/gateway/questions/q-<time>-<id>.jsonl`, mode 0600. It holds who asked, the question, each tool call (input redacted, output as size and SHA-256 only) and each refusal. Each line carries the hash of the one before it. Logs are deleted after 30 days and never committed. If the first record cannot be written, the question is not asked.
 
+## Status, release and help
+
+The gateway answers these itself. No agent is started or asked, so they work when Claude is unavailable or its usage is spent. Each is taken only when it is the whole command, in any case: `/sre status of ingress?` is still a question, and `/incident help desk is down` still starts an incident.
+
+| Command | What it does | Who |
+|---|---|---|
+| `/sre status`, `/incident status` | Shows the status to you only, in any channel | Responders |
+| `/sre status share`, `/incident status share` | Posts the same text in the hub | Responders |
+| `/sre release <id>` | Stops one idle agent to free its slot | Responders |
+| `/sre help`, `/incident help`, or either command alone | Shows the usage to you only. It holds no site data | Anyone |
+
+**What status shows**
+- **Alerts**, read from the alert source at that moment: unhandled HARD problems by state and the 10 oldest, with their age. Handled ones (acknowledged, in downtime, notifications off) are counted only. Then how triage stands: already triaged, next, cooling down, too recent, or not on a triaged service. SOFT problems and check output are left out.
+- **Incidents**, read from the code host, by kind (incident, unattended triage, security incident, drill). **Active** ones by phase. **Awaiting close** ones are resolved with their issue still open. Each has its start, and how long it has run or ran. **Closed** ones are a count for the last 7 days; a triage's says how many were dismissed. Promotion leaves no label, so the rest are "other". A record needs a harness label **and** the body of a tracking issue, because the incident label also marks action items and the tracker may be public.
+- **Security triage**: today's sessions out of the cap, what is running, and the issues given up on.
+- **Agents**: slots in use, free and waited for; what each agent is doing and for how long; whether a question or a security triage could start now. When agents are short it says how to free one.
+- **Health**: version, uptime, whether each source was readable at its last poll, when an agent last finished a turn, and the last agent error. Both come from what the gateway has seen since it started; it never probes Claude.
+
+Sources are read at the same time, for at most 10 seconds each, and one that fails never hides the others. If the code host can't be read, the gateway lists its own conversations instead. SLOs and error budgets are left for `/sre <question>`.
+
+**A shared status shows incident titles**, including security incidents', to everyone in the hub. The hub is already told each title when an incident opens.
+
+**Release.** The id is the one status shows: the incident id, or a short one such as `a2` for a conversation with no record. A short id is never given to another conversation until the gateway restarts. Only an idle agent is released: one that is working, starting, waiting for an approval or has a message queued is refused, because stopping a turn part way can leave a command's outcome unknown. An incident's conversation is told who released its agent, and its next message resumes the same session. A question ends. Nothing about the incident changes.
+
 ## Message formatting
 
 The agent writes Markdown and the gateway sends it as a Slack `markdown` block, so headings, bold, italic, strikethrough, lists, quotes, code and tables render. Design: [ADR 0024](../docs/adr/0024-agent-replies-are-slack-markdown-blocks-with-an-allowlist-for-links.md).

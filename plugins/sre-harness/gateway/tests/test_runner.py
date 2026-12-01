@@ -8,7 +8,7 @@ import json
 import pytest
 
 from fakes import settle
-from sre_gateway import prompts
+from sre_gateway import harness, prompts
 from sre_gateway.agent import Text, ToolCall, ToolOutput
 from sre_gateway.chat import Command, Incoming
 from sre_gateway.runner import Alert, Runner, RunnerSettings, RunnerState
@@ -29,6 +29,9 @@ class FakeFeed:
         if self.fail:
             raise ConnectionError("no route")
         return list(self.result)
+
+    async def overview(self):
+        return harness.alerts.Overview(await self.problems())
 
     def index(self):
         return self._index
