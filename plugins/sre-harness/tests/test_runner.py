@@ -374,6 +374,12 @@ class TestPrivateRecord:
         assert all("example-org/incidents" not in call for call in gh.calls if call[1] in ("create", "edit", "comment"))
         assert incident.main(["promote", "--incident", opened["id"], "--by", "Owner"]) == 2
 
+    def test_a_security_conversation_cannot_attach_to_a_public_record(self, gh, capsys, monkeypatch, edit_site):
+        edit_site(lambda doc: doc["repos"]["incidents"].update({"visibility": "public"}))
+        monkeypatch.setenv(sre_common.PRIVATE_ENV, "example-org/sre-catalog")
+        assert incident.main(["attach", "incidents-3"]) == 2
+        assert "not in a private repository" in capsys.readouterr().err and gh.calls == []
+
     def test_a_security_triage_in_a_public_repository_is_not_promoted(self, gh, capsys, monkeypatch):
         monkeypatch.setenv(sre_common.SECURITY_ENV, "ab" * 16)
         opened = open_auto(capsys)

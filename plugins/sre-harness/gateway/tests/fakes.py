@@ -162,6 +162,12 @@ class FakeTracker:
     async def is_closed(self, incident: str) -> bool:
         return incident in self.closed
 
+    # Records in a repository the site does not list as private.
+    public: set[str] = field(default_factory=set)
+
+    def is_private(self, incident: str) -> bool:
+        return incident not in self.public
+
 
 class FakeDriver:
     """Plays a script: each turn yields the next list of events, or calls the permission callback."""

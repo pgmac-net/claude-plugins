@@ -17,6 +17,7 @@ from sre_gateway.runner import Runner, RunnerSettings, RunnerState
 from sre_gateway.security import NO_CONVERSATION, SECURITY, SecurityDesk, SecurityState
 from sre_gateway.stalled import STALLED_MINUTES
 from sre_gateway.store import Store
+from sre_gateway.tracker import GhTracker, PublicRecord
 from test_gateway import HUB, OWNER, TOKEN, start_incident, write_incident  # pylint: disable=wrong-import-order
 from test_gateway import make as make_gateway  # pylint: disable=wrong-import-order
 from test_runner import FakeFeed as AlertFeed  # pylint: disable=wrong-import-order
@@ -233,6 +234,66 @@ async def test_ending_without_an_incident_is_announced_and_not_left_open(state):
     session = only(gateway.sessions.values())
     assert session.conv.ended
     assert any("without opening its incident" in text for text in chat.texts())
+    await gateway.shutdown()
+
+
+# --- nothing reaches a public record from the gateway's own process -----------------------
+
+
+async def test_messages_and_images_are_not_copied_to_a_public_record(state):
+    incident = write_incident(state, number=12)
+    gateway, chat, _desk, _clock, tracker, _records = make(
+        state, [opened_auto(incident), []], {}, [issue(priority="urgent")]
+    )
+    await poll(gateway)
+    session = only(gateway.sessions.values())
+    tracker.public.add(incident["id"])
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "the file is /srv/x", "8.0"))
+    await settle(40)
+    assert tracker.comments == []
+    assert any("could not be copied" in text for text in chat.texts())
+    with pytest.raises(PublicRecord):
+        await gateway._tracker_for(session).comment(incident["id"], "image")  # pylint: disable=protected-access
+    await gateway.shutdown()
+
+
+async def test_a_private_record_still_gets_the_messages(state):
+    incident = write_incident(state, number=12)
+    gateway, _chat, _desk, _clock, tracker, _records = make(
+        state, [opened_auto(incident), []], {}, [issue(priority="urgent")]
+    )
+    await poll(gateway)
+    session = only(gateway.sessions.values())
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "looking", "8.0"))
+    await settle(40)
+    assert len(tracker.comments) == 1
+    await gateway.shutdown()
+
+
+async def test_a_security_conversation_does_not_follow_a_public_record(state):
+    private, public = write_incident(state, number=12), write_incident(state, number=13)
+    gateway, chat, _desk, _clock, tracker, _records = make(
+        state, [opened_auto(private), opened_auto(public)], {}, [issue(priority="urgent")]
+    )
+    tracker.public.add(public["id"])
+    await poll(gateway)
+    session = only(gateway.sessions.values())
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "go on", "8.0"))
+    await settle(40)
+    assert session.conv.incident == private["id"]
+    assert any("does not follow" in text for text in chat.texts())
+    await gateway.shutdown()
+
+
+async def test_an_outage_still_uses_the_public_tracker(state):
+    incident = write_incident(state, number=12)
+    gateway, _chat, _desk, _clock, tracker, _records = make(state, [opened_auto(incident), []], {}, [])
+    tracker.public.add(incident["id"])
+    await start_incident(gateway)
+    session = only(gateway.sessions.values())
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "hello", "8.0"))
+    await settle(40)
+    assert len(tracker.comments) == 1
     await gateway.shutdown()
 
 
@@ -549,6 +610,15 @@ async def test_a_site_without_the_section_says_so(state):
     gateway, chat, *_ = make_gateway(state, [], {})
     await gateway.on_command(Command("incident", OWNER, HUB, "drill security example/site#9"))
     assert "no security triage" in chat.told[0][1]
+
+
+def test_a_record_is_private_only_when_the_site_says_so():
+    doc = {
+        "repos": {"cat": {"repo": "o/c", "visibility": "private"}, "my-inc": {"repo": "o/i", "visibility": "public"}}
+    }
+    tracker = GhTracker(doc)
+    assert tracker.is_private("cat-3")
+    assert not tracker.is_private("my-inc-3") and not tracker.is_private("other-3") and not tracker.is_private("")
 
 
 # --- instructions -------------------------------------------------------------------------------

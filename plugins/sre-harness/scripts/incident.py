@@ -347,6 +347,7 @@ def lift_closure(incident_id: str, doc: dict[str, Any], site_root: Path) -> dict
 
 def cmd_attach(args: argparse.Namespace, doc: dict[str, Any]) -> int:
     repo, number = split_incident_id(args.incident, doc)
+    check_security_record(args.incident, repo, doc)
     issue = json.loads(
         sre_common.run_gh(["issue", "view", str(number), "--repo", repo, "--json", "title,url,body,createdAt,labels"])
     )
@@ -508,6 +509,17 @@ def is_security_session() -> bool:
     return sre_common.security_token() is not None or sre_common.PRIVATE_ENV in os.environ
 
 
+def is_private_repo(name: str, doc: dict[str, Any]) -> bool:
+    """Whether the site lists a code-host repository as private. Unknown is not."""
+    return any(repo["repo"] == name and repo["visibility"] == "private" for repo in doc["repos"].values())
+
+
+def check_security_record(incident_id: str, repo: str, doc: dict[str, Any]) -> None:
+    """Refuse to follow a record in a public repository from a security triage's conversation."""
+    if is_security_session() and not is_private_repo(repo, doc):
+        raise SiteError(f"this conversation is about vulnerabilities; {incident_id} is not in a private repository")
+
+
 def promote_in_place(private: dict[str, Any], args: argparse.Namespace, doc: dict[str, Any]) -> int:
     """Make a security triage a real incident where it is: the site's tracker may be public, and this never is.
 
@@ -515,8 +527,7 @@ def promote_in_place(private: dict[str, Any], args: argparse.Namespace, doc: dic
     """
     import timeline  # noqa: PLC0415  pylint: disable=import-outside-toplevel
 
-    visibility = {repo["repo"]: repo["visibility"] for repo in doc["repos"].values()}
-    if visibility.get(private["repo"]) != "private":
+    if not is_private_repo(private["repo"], doc):
         raise SiteError(f"{private['id']} is a security triage but is not in a private repository; not promoting it")
     title = ["--title", args.title] if args.title else []
     ensure_label(private["repo"], SECURITY_LABEL, "security")

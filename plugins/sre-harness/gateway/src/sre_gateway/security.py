@@ -25,6 +25,7 @@ from sre_gateway import harness, prompts, questions
 from sre_gateway.agent import AgentDriver, PermissionAnswer, ToolCall, ToolOutput, TurnEnd
 from sre_gateway.chat import Place
 from sre_gateway.store import write_private
+from sre_gateway.tracker import PrivateOnly, Tracker
 
 if TYPE_CHECKING:
     from sre_gateway.gateway import Session
@@ -194,6 +195,7 @@ class SecurityMixin:
     """The gateway's security sessions. Mixed into Gateway, which owns the chat, the slots and the sessions."""
 
     security: SecurityDesk | None
+    tracker: Tracker
     # Agent sessions in use; Gateway owns the count.
     _live: int = 0
 
@@ -226,6 +228,18 @@ class SecurityMixin:
         if found.batch is not None and await self._security_block() is None:
             desk.mark(found.batch)
             await self._start_security(found.batch)
+
+    def _tracker_for(self, session: Session) -> Tracker:
+        """The tracker a conversation's messages and images are copied to; a security one's is private only."""
+        return PrivateOnly(self.tracker) if session.conv.origin == SECURITY else self.tracker
+
+    async def _refuses_record(self, session: Session, state: dict[str, Any]) -> bool:
+        """Whether a security conversation was pointed at a record in a repository not listed private."""
+        if session.conv.origin != SECURITY or self.tracker.is_private(state["id"]):
+            return False
+        session.last_problem = f"{state['id']} is not in a private repository"
+        await self._say(session.place, f"This conversation does not follow {session.last_problem}.")
+        return True
 
     def _security_projects(self, drill: bool) -> set[str]:
         """Projects that already have a security incident open."""
