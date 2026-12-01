@@ -138,6 +138,17 @@ class TestSelect:
         later = alerts.select([old], index, settings, seen=set(), cooldowns={"component:shop": NOW - 3600}, now=NOW)
         assert len(later.start) == 1
 
+    def test_a_retry_that_is_due_is_not_held_by_the_cooldown(self, runner_site):
+        index = self.index(runner_site)
+        settings = alerts.settings({"runner": RUNNER})
+        old = alerts.Alert("web01", "HTTP", "CRITICAL", "o", NOW - 600)
+        other = alerts.Alert("web01", "Ping", "CRITICAL", "o", NOW - 600)
+        cooling = {"component:shop": NOW - 60}
+        picked = alerts.select(
+            [old, other], index, settings, seen=set(), cooldowns=cooling, now=NOW, due=frozenset({old.key})
+        )
+        assert [a.key for a in picked.start] == [old.key], "only the retry, not a new alert for the same service"
+
     def test_status_url_and_credentials(self, runner_site):
         doc = sre_common.load_yaml(runner_site / "site.yaml")
         assert alerts.status_url(doc) == "https://monitoring.example.com/cgi-bin/statusjson.cgi"

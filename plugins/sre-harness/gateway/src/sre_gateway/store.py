@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 
@@ -34,6 +34,9 @@ class Conversation:  # pylint: disable=too-many-instance-attributes  # a persist
     project: str = ""
     # When the agent last worked or was started (epoch seconds), across restarts.
     last_active: float = 0.0
+    # The keys of the alerts an unattended triage with no record was given, so they can be triaged again if it
+    # dies (homelabia#403). Never set for a drill.
+    alerts: list[str] = field(default_factory=list)
 
 
 class Store:
