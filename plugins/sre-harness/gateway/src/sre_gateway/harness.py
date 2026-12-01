@@ -83,6 +83,16 @@ def opened_incident(output: str) -> dict[str, Any] | None:
     return None
 
 
+def mark_security(incident_id: str) -> None:
+    """Keep a security triage's record private at promotion, for one opened before records said so."""
+    path = sre_common.incident_state_path(incident_id)
+    if not path.is_file():
+        return
+    state = json.loads(path.read_text(encoding="utf-8"))
+    if state.get("auto") and not state.get("security"):
+        sre_common.write_incident_state({**state, "security": True}, make_current=False)
+
+
 def share_call(command: str) -> bool:
     """Whether a shell command runs share.py (ADR 0027)."""
     return bool(SHARE_CALL.search(command))

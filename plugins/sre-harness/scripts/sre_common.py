@@ -216,8 +216,32 @@ def split_incident_id(incident_id: str, doc: dict[str, Any]) -> tuple[str, int]:
     return repo["repo"], number
 
 
+# Set by the chat gateway for a security triage's conversation, for life: the private repositories it may write to.
+# Its content is unfixed vulnerabilities, and the site's tracker may be public (ADR 0029).
+PRIVATE_ENV = "SRE_HARNESS_PRIVATE"
+CONTENT_WRITES = {
+    (noun, verb)
+    for noun in ("issue", "pr")
+    for verb in ("create", "comment", "edit", "close", "reopen", "transfer", "review", "merge")
+}
+
+
+def check_private_write(args: list[str]) -> None:
+    """In a security triage's conversation, refuse to write to any repository not listed as private."""
+    allowed = os.environ.get(PRIVATE_ENV)
+    if allowed is None or tuple(args[:2]) not in CONTENT_WRITES:
+        return
+    target = args[args.index("--repo") + 1] if "--repo" in args[:-1] else ""
+    if target.lower() not in {name.lower() for name in allowed.split(",") if name}:
+        raise SiteError(
+            "this conversation is about vulnerabilities; it may write only to a private repository, "
+            f"not {target or 'an unnamed one'}"
+        )
+
+
 def run_gh(args: list[str], stdin: str | None = None, timeout: float | None = None) -> str:
     """Run the gh CLI and return its stdout. Raises SiteError with gh's own message on failure."""
+    check_private_write(args)
     gh = shutil.which("gh")
     if not gh:
         raise SiteError("the gh CLI is not installed")

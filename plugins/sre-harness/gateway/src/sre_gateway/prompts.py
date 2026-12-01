@@ -94,7 +94,9 @@ Nothing you write is posted: only submit leaves anything. Submit every issue, th
 URGENT_APPEND = """
 This batch holds at least one urgent issue. Submit every issue FIRST. Then open one private record for the project \
 with `incident.py open --auto`, as below, naming the issues, and finish as an unattended triage does. Submitting ends \
-with this turn, so leave no issue for later.
+with this turn, so leave no issue for later. Everything here stays in private repositories, also after a responder \
+joins: promote keeps the record where it is, and a write to a public repository is refused. Never repeat a finding, \
+host or version anywhere public.
 """
 
 FIRST_MESSAGE = """\

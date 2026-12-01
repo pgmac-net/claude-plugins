@@ -714,6 +714,7 @@ class Gateway(SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance
             triage,
             question=session.question,
             security=triage if session.conv.origin == SECURITY else None,
+            private=session.conv.origin == SECURITY,
         )
         try:
             await driver.start(session.conv.session_id)

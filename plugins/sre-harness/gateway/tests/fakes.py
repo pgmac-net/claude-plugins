@@ -199,11 +199,16 @@ class FakeDriver:
 
 def driver_factory(script: list[list[Event | tuple]], log: dict[str, Any]):
     def make(
-        ask: AskPermission, triage: bool = False, question: bool = False, security: str | None = None
+        ask: AskPermission,
+        triage: bool = False,
+        question: bool = False,
+        security: str | None = None,
+        private: bool = False,
     ) -> FakeDriver:
         policy = "question" if question else "triage-only" if triage else "quiet" if security else "chat"
         log.setdefault("policies", []).append(policy)
         log.setdefault("security", []).append(security)
+        log.setdefault("private", []).append(private)
         return FakeDriver(ask, script, log)
 
     return make

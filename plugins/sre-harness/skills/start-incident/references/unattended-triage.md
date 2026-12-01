@@ -32,6 +32,8 @@ Then wait for the responder to say what this is:
 
 Never promote or dismiss on your own judgment. A drill is never promoted.
 
+A security triage (ADR 0029) is promoted where it is: the record keeps its id in the private repository and takes the `security-incident` label. Nothing about it goes to the site's tracker, and the scripts refuse a write to a public repository for the whole conversation.
+
 ## More alerts while an incident is open
 
 New qualifying problems arrive as `[alert] While this incident is open …`. Decide whether they belong to this incident. If they do, record a `discovery` entry. If they look separate, say so in the channel and let a person decide.

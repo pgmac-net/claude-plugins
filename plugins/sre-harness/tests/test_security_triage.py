@@ -602,3 +602,37 @@ def test_a_comment_beyond_the_last_hundred_is_found(monkeypatch):
 
     monkeypatch.setattr(sre_common, "run_gh", gh)
     assert st.fetch(SETTINGS)[0].triaged
+
+
+# --- nothing about a finding leaves the private repositories ---------------------------------
+
+PUBLIC = ["issue", "comment", "3", "--repo", "example/public", "--body-file", "-"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        PUBLIC,
+        ["issue", "create", "--repo", "example/public", "--title", "x"],
+        ["issue", "edit", "3", "--repo", "example/public"],
+        ["issue", "close", "3", "--repo", "example/public"],
+        ["pr", "create", "--repo", "example/public"],
+        ["issue", "create", "--title", "x"],
+        ["issue", "create", "--repo"],
+    ],
+)
+def test_a_security_conversation_cannot_write_to_a_public_repository(monkeypatch, args):
+    monkeypatch.setenv(sre_common.PRIVATE_ENV, "example/tracker,example/Catalog")
+    with pytest.raises(sre_common.SiteError, match="private repository"):
+        sre_common.run_gh(args)
+
+
+def test_it_can_write_to_a_private_one_and_read_anything(monkeypatch):
+    monkeypatch.setenv(sre_common.PRIVATE_ENV, "example/tracker,example/Catalog")
+    sre_common.check_private_write(["issue", "comment", "3", "--repo", "example/catalog"])
+    sre_common.check_private_write(["issue", "view", "3", "--repo", "example/public"])
+    monkeypatch.setenv(sre_common.PRIVATE_ENV, "")
+    with pytest.raises(sre_common.SiteError):
+        sre_common.check_private_write(PUBLIC)
+    monkeypatch.delenv(sre_common.PRIVATE_ENV)
+    sre_common.check_private_write(PUBLIC)

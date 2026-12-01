@@ -352,6 +352,37 @@ class TestPrivateRecord:
         assert incident.main(["dismiss", "--by", "Owner", "--reason", "noise"]) == 2
         assert "not an unattended triage" in capsys.readouterr().err
 
+    @pytest.mark.parametrize("how", ["session", "record", "joined"])
+    def test_a_security_triage_is_promoted_where_it_is_never_on_the_tracker(self, gh, capsys, monkeypatch, how):
+        if how == "session":
+            monkeypatch.setenv(sre_common.SECURITY_ENV, "ab" * 16)
+        opened = open_auto(capsys)
+        if how == "record":
+            state = {**sre_common.read_incident_state(opened["id"]), "security": True}
+            sre_common.write_incident_state(state)
+        monkeypatch.delenv(sre_common.SECURITY_ENV, raising=False)
+        if how == "joined":
+            monkeypatch.setenv(sre_common.PRIVATE_ENV, "example-org/sre-catalog")
+        before = len([c for c in gh.calls if c[:2] == ["issue", "create"]])
+        assert incident.main(["promote", "--incident", opened["id"], "--by", "Owner"]) == 0
+        assert json.loads(capsys.readouterr().out)["id"] == opened["id"]
+        assert len([c for c in gh.calls if c[:2] == ["issue", "create"]]) == before
+        edit = next(c for c in gh.calls if c[:2] == ["issue", "edit"] and "--add-label" in c)
+        assert edit[edit.index("--repo") + 1] == "example-org/sre-catalog" and "security-incident" in edit
+        state = sre_common.read_incident_state(opened["id"])
+        assert state["status"] == "open" and state["auto"] is False and gh.closed == []
+        assert all("example-org/incidents" not in call for call in gh.calls if call[1] in ("create", "edit", "comment"))
+        assert incident.main(["promote", "--incident", opened["id"], "--by", "Owner"]) == 2
+
+    def test_a_security_triage_in_a_public_repository_is_not_promoted(self, gh, capsys, monkeypatch):
+        monkeypatch.setenv(sre_common.SECURITY_ENV, "ab" * 16)
+        opened = open_auto(capsys)
+        state = sre_common.read_incident_state(opened["id"])
+        sre_common.write_incident_state({**state, "repo": "example-org/not-listed"})
+        count = len(gh.calls)
+        assert incident.main(["promote", "--incident", opened["id"], "--by", "Owner"]) == 2
+        assert "not in a private repository" in capsys.readouterr().err and len(gh.calls) == count
+
     def test_dismiss_labels_closes_and_resolves(self, gh, capsys):
         opened = open_auto(capsys)
         assert incident.main(["dismiss", "--by", "Owner", "--reason", "flapping check"]) == 0

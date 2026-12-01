@@ -1,7 +1,7 @@
 ---
 name: create-pir
 description: This skill should be used when the user says "create a PIR", "write a post-incident review", "generate an incident report", "document this incident", "write a post-mortem", "capture this incident", "add a CAST section", "PIR with CAST", or asks for formal incident documentation once an incident is resolved. Writes the review from the incident's timeline, applies Infinite How's root cause analysis (and CAST on request), evaluates runbooks, files action items and raises a pull request.
-version: 0.6.0
+version: 0.7.0
 ---
 
 # Create a post-incident review (PIR)
@@ -14,6 +14,8 @@ Turn a resolved incident into a review document, end to end: analysis, runbooks,
 2. **Read the site's `review` procedures** (`incident.procedures.review` in `site.yaml`). They define this site's document template, format rules, file naming, where reviews and runbooks live, how the result is validated, and where action items are filed. This skill defines the steps; where the two disagree on format, the site procedure wins.
 
 `<plugin root>` below is two directories above this skill's base directory.
+
+3. **Is this a security incident?** If the tracking issue is in a private repository, is labelled `security-incident`, or concerns a vulnerability not yet fixed, nothing from it goes to a public repository: not the review, its pull request, runbook changes, action items, evidence or index line. Ask the user which private repository to use, or whether the fix is out and they want a public version. Do not start the steps until they answer.
 
 ## Sources, in order of trust
 

@@ -313,6 +313,8 @@ class SecurityMixin:
         keep = set()
         for session in self.sessions.values():
             conv = session.conv
+            if conv.origin == SECURITY and conv.incident:
+                harness.mark_security(conv.incident)
             if conv.origin != SECURITY or conv.policy != "triage-only" or conv.incident or conv.ended:
                 continue
             batch = harness.security_triage.read_batch(conv.triage_token)

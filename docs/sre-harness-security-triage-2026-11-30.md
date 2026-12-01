@@ -60,3 +60,12 @@ An outage triage hit the usage limit before opening a record. With no record not
 - a refused security drill says what is in the way.
 
 The alert such a triage was started for stays recorded as seen, so it does not start another by itself. The hub notice says it has not been looked at.
+
+## 0.29.4: promotion stays private
+
+Promoting a security triage used the ordinary path, which opens an issue on the site's tracker. That can be a public repository. Now:
+
+- `promote` keeps a security record where it is and labels it `security-incident`;
+- a security conversation, also after a responder joins, can write issues and pull requests only in repositories the site lists as private;
+- `create-pir` asks before writing anything about such an incident;
+- records opened before this version are marked when the gateway starts.

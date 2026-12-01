@@ -12,6 +12,8 @@ The vulnerability checker files issues in private repositories (homelabia#267). 
 
 **Private repositories only.** A public comment saying whether a flaw is reachable here would be a disclosure.
 
+**Promotion stays private, for the whole conversation** (added in 0.29.4). ADR 0019's `promote` moves a triage to the site's tracker, which may be public. That would publish open findings. A security record is now promoted in place: same issue, same audit log, the `security-incident` label. The gateway also gives every security conversation, joined or not, the list of private repositories, and the scripts refuse any other issue or pull-request write, so opening or commenting elsewhere is no way round it. A person can still publish by hand.
+
 We rejected a webhook from the issue tracker (an inbound port), a list of repositories (a new private repository's findings would be missed without a sign), and a `triaged` label (anyone can add one with no triage behind it). We also rejected triaging summary issues: they are a person's work queue, rewritten daily.
 
 ## Consequences

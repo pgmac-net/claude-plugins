@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import secrets
 import sys
@@ -43,6 +44,7 @@ MARKER = "<!-- sre-harness:incident v1 -->"
 PHASES = ("Establishing picture", "Diagnosing", "Mitigating", "Verifying", "Resolved")
 LABEL_COLOUR = "b60205"
 AUTO_LABEL = "auto-triage"
+SECURITY_LABEL = "security-incident"
 DISMISSED_LABEL = "not-an-incident"
 # Timeline entries a promotion carries to the public record: curated conclusions, not raw evidence.
 CARRIED_TYPES = ("decision", "summary")
@@ -106,6 +108,7 @@ LABEL_DESCRIPTIONS = {
     "drill": "Practice incident, not a real one",
     "auto": "Unattended triage of an alert; not yet reviewed by a person",
     "dismissed": "Triaged, and judged not to be an incident",
+    "security": "Security incident, kept in this private repository",
     "incident": "Work arising from a production incident",
 }
 
@@ -299,6 +302,8 @@ def cmd_open(args: argparse.Namespace, doc: dict[str, Any]) -> int:
         "auto": args.auto,
         # Ties the record to the triage session that opened it: only that session may write to it.
         **({"triage_token": sre_common.triage_token()} if args.auto and sre_common.triage_token() else {}),
+        # A security triage's record is never promoted out of its private repository (ADR 0029).
+        **({"security": True} if args.auto and is_security_session() else {}),
         "severity": args.severity,
         "phase": PHASES[0],
         "opened_at": iso_utc(now),
@@ -498,6 +503,41 @@ def _auto_state(incident_id: str | None) -> dict[str, Any]:
     return state
 
 
+def is_security_session() -> bool:
+    """Whether this process runs in a security triage's conversation, before or after a responder joined."""
+    return sre_common.security_token() is not None or sre_common.PRIVATE_ENV in os.environ
+
+
+def promote_in_place(private: dict[str, Any], args: argparse.Namespace, doc: dict[str, Any]) -> int:
+    """Make a security triage a real incident where it is: the site's tracker may be public, and this never is.
+
+    The record, its timeline and its audit log carry on unchanged; only its label and what it counts as change.
+    """
+    import timeline  # noqa: PLC0415  pylint: disable=import-outside-toplevel
+
+    visibility = {repo["repo"]: repo["visibility"] for repo in doc["repos"].values()}
+    if visibility.get(private["repo"]) != "private":
+        raise SiteError(f"{private['id']} is a security triage but is not in a private repository; not promoting it")
+    title = ["--title", args.title] if args.title else []
+    ensure_label(private["repo"], SECURITY_LABEL, "security")
+    sre_common.run_gh(
+        ["issue", "edit", str(private["number"]), "--repo", private["repo"], *title]
+        + ["--add-label", SECURITY_LABEL, "--remove-label", AUTO_LABEL]
+    )
+    timeline.post(
+        private,
+        "decision",
+        f"A real incident, per {args.by}. Security incidents stay in this private repository.",
+        doc["incident"]["timezone"],
+        None,
+    )
+    private.update({"auto": False, "security": True, "title": args.title or private["title"]})
+    private.pop("triage_token", None)
+    sre_common.write_incident_state(private, make_current=False)
+    print(json.dumps({"id": private["id"], "url": private["url"], "bind": None}))
+    return 0
+
+
 def cmd_promote(args: argparse.Namespace, doc: dict[str, Any]) -> int:
     """Make an unattended triage a real incident on the site's tracker, at a responder's word.
 
@@ -511,6 +551,8 @@ def cmd_promote(args: argparse.Namespace, doc: dict[str, Any]) -> int:
     private = _auto_state(args.incident)
     if private.get("drill"):
         raise SiteError("a drill is never promoted to the public tracker; it stays a drill")
+    if private.get("security") or is_security_session():
+        return promote_in_place(private, args, doc)
     body = json.loads(
         sre_common.run_gh(["issue", "view", str(private["number"]), "--repo", private["repo"], "--json", "body"])
     )["body"]
