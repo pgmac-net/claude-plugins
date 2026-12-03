@@ -422,6 +422,12 @@
           "maximum": 1440,
           "description": "After a session on a project, its next one waits this long unless an urgent issue is waiting. Default 60."
         },
+        "outage_quiet_minutes": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 240,
+          "description": "An open outage holds security triage back only while it is being worked: a turn running or waiting, or activity within this many minutes. Default 30."
+        },
         "max_issues_per_session": {
           "type": "integer",
           "minimum": 1,

@@ -378,6 +378,10 @@ _Avoid_: Alert source, feed
 The security finding issues of one project that one security triage session may comment on. Nothing outside it can be commented on. It is open during the triage's turn, then closed: its comments can be updated, and none added.
 _Avoid_: Queue, group
 
+**Worked outage**:
+An open outage conversation with a turn running or waiting, or activity within `outage_quiet_minutes`. Only a worked outage holds security triage back; an idle open record does not.
+_Avoid_: Open incident (open is not enough), active
+
 **Security triage**:
 An advisory write-up of the findings in a batch, one comment per issue, made with no person watching. It recommends; a person decides. Lighter than an incident.
 _Avoid_: Unattended triage (that is started by the alert source and opens an incident), remediation

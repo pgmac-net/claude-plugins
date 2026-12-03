@@ -40,6 +40,8 @@ select = harness.security_triage.select
 SECURITY = "security"
 SECURITY_NAME = "the security source"
 QUIET_LIMIT_SECONDS = 1800
+# How long an outage may keep security triage waiting before the hub is told.
+HOLD_NOTICE_SECONDS = 6 * 3600
 THREADS_KEPT = 200
 STATE_DAYS = 90
 NO_CONVERSATION = "This was a security triage, not a conversation. Ask with `/sre`, or read the linked issues."
@@ -108,6 +110,18 @@ class SecurityState:
         write_private(self.path, json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
+@dataclass
+class Hold:
+    """Since when an outage has kept waiting work back, which one, and whether the hub was told.
+
+    Kept in memory only: a restart arms the notice again.
+    """
+
+    since: float | None = None
+    by: str = ""
+    told: bool = False
+
+
 class SecurityDesk:
     """Decides, each poll, which batch starts. Holds no chat or agent logic."""
 
@@ -131,6 +145,7 @@ class SecurityDesk:
         self.failing = False
         self.last_read: float | None = None
         self.threads: dict[str, None] = {}
+        self.held = Hold()
         self._zone = ZoneInfo(timezone)
         self._clock = clock
 
@@ -164,6 +179,20 @@ class SecurityDesk:
         self.state.gave_up = [ref for ref in self.state.gave_up if ref in untriaged]
         horizon = self._clock() - STATE_DAYS * 86400
         self.state.cooldowns = {name: when for name, when in self.state.cooldowns.items() if when >= horizon}
+
+    def hold(self, outage: str) -> str | None:
+        """Work is waiting for an outage: remember since when; the notice, once, after HOLD_NOTICE_SECONDS."""
+        if self.held.since is None:
+            self.held.since = self._clock()
+        self.held.by = outage
+        if self.held.told or self._clock() - self.held.since < HOLD_NOTICE_SECONDS:
+            return None
+        self.held.told = True
+        return f"Security triage has been held back for {HOLD_NOTICE_SECONDS // 3600} hours: {outage}"
+
+    def unheld(self, started: bool = False) -> None:
+        """Nothing is holding the work back now; once a session starts the notice may be given again."""
+        self.held = Hold(told=self.held.told and not started)
 
     def mark(self, batch: Batch) -> None:
         """A batch is starting: counted first, so a session that dies still counts."""
@@ -234,9 +263,19 @@ class SecurityMixin:
             await self._announce("The security source is readable again.")
         for notice in desk.notices(found):
             await self._announce(notice)
-        if found.batch is not None and await self._security_block() is None:
+        if found.batch is None:
+            if self._worked_outage() is None:
+                desk.unheld()
+            return
+        block = await self._security_block()
+        if block is None:
+            desk.unheld(started=True)
             desk.mark(found.batch)
             await self._start_security(found.batch)
+        elif self._worked_outage() is None:
+            desk.unheld()
+        elif notice := desk.hold(block):
+            await self._announce(notice)
 
     def _tracker_for(self, session: Session) -> Tracker:
         """The tracker a conversation's messages and images are copied to; a security one's is private only."""
@@ -268,11 +307,27 @@ class SecurityMixin:
         assert self.security is not None  # noqa: S101
         if self.security.running:
             return "another security triage is running", None
-        outages = self._open_sessions(drill=False)
-        if not outages:
+        outage = self._worked_outage()
+        if outage is None:
             return None
-        name = outages[-1].conv.incident or "a conversation with no record yet"
-        return f"an outage is being worked: {name}", outages[-1]
+        name = outage.conv.incident or "a conversation with no record yet"
+        return f"an outage is being worked: {name}", outage
+
+    def _worked_outage(self) -> Session | None:
+        """The newest outage someone or something is working now; an open but quiet one holds nothing back.
+
+        Being worked means a turn running or waiting, or activity within outage_quiet_minutes (homelabia#444:
+        a record left open for days otherwise stopped security triage for all of them).
+        """
+        assert self.security is not None  # noqa: S101
+        quiet = self.security.config["outage_quiet_minutes"] * 60
+        now = time.time()
+        worked = [
+            s
+            for s in self._open_sessions(drill=False)
+            if s.busy or s.indicator is not None or not s.queue.empty() or now - s.conv.last_active < quiet
+        ]
+        return worked[-1] if worked else None
 
     async def _security_block(self) -> str | None:
         """Why a security session may not start now, or None: one running, an outage, or no slot left after it."""

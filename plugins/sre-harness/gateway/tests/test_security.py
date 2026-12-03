@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -14,7 +15,7 @@ from sre_gateway import harness, prompts, questions
 from sre_gateway.agent import Text, ToolCall, ToolOutput, TurnEnd
 from sre_gateway.chat import Click, Command, Incoming
 from sre_gateway.runner import Runner, RunnerSettings, RunnerState
-from sre_gateway.security import NO_CONVERSATION, SECURITY, SecurityDesk, SecurityState
+from sre_gateway.security import HOLD_NOTICE_SECONDS, NO_CONVERSATION, SECURITY, SecurityDesk, SecurityState
 from sre_gateway.stalled import STALLED_MINUTES
 from sre_gateway.store import Store
 from sre_gateway.tracker import GhTracker, PublicRecord
@@ -729,3 +730,98 @@ def test_the_instructions_fit_the_mode():
     assert "/s/security_triage.py update" in joined and "UNATTENDED TRIAGE" not in joined
     assert "security_triage" not in prompts.system_append("/s")
     assert "/site, /plugin" in prompts.system_append("/s", security=True, readable="/site, /plugin")
+
+
+# --- an open outage holds security back only while it is worked (homelabia#444) --------
+
+
+def go_quiet(gateway, minutes):
+    """The outage conversation has done nothing for this long."""
+    for session in gateway.sessions.values():
+        session.conv.last_active = time.time() - minutes * 60
+
+
+async def test_a_quiet_outage_no_longer_holds_security_back(state):
+    log = {}
+    gateway, _chat, desk, *_ = make(state, [[], []], log, [issue()], max_sessions=5)
+    await start_incident(gateway)
+    await settle(40)
+    go_quiet(gateway, 31)
+    await poll(gateway)
+    assert desk.state.count == 1 and "quiet" in log["policies"]
+    await gateway.shutdown()
+
+
+async def test_a_recently_active_outage_still_holds(state):
+    log = {}
+    gateway, _chat, desk, *_ = make(state, [[]], log, [issue()], max_sessions=5)
+    await start_incident(gateway)
+    await settle(40)
+    go_quiet(gateway, 29)
+    await poll(gateway)
+    assert desk.state.count == 0 and desk.held.since is not None
+    await gateway.shutdown()
+
+
+@pytest.mark.parametrize("work", ["busy", "queued"])
+async def test_an_outage_being_worked_holds_however_old(state, work):
+    log = {}
+    gateway, _chat, desk, *_ = make(state, [[]], log, [issue()], max_sessions=5)
+    await start_incident(gateway)
+    await settle(40)
+    go_quiet(gateway, 600)
+    session = only(gateway.sessions.values())
+    if work == "busy":
+        session.busy = True
+    else:
+        session.worker.cancel()
+        session.queue.put_nowait("more")
+    await poll(gateway)
+    assert desk.state.count == 0
+    session.busy = False
+    await gateway.shutdown()
+
+
+async def test_the_quiet_time_is_the_sites(state):
+    log = {}
+    gateway, _chat, desk, *_ = make(state, [[]], log, [issue()], max_sessions=5, config={"outage_quiet_minutes": 120})
+    await start_incident(gateway)
+    await settle(40)
+    go_quiet(gateway, 60)
+    await poll(gateway)
+    assert desk.state.count == 0
+    await gateway.shutdown()
+
+
+async def test_a_long_hold_is_told_once_and_armed_again_by_a_start(state):
+    log = {}
+    gateway, chat, desk, clock, *_ = make(state, [[], [], []], log, [issue()], max_sessions=5)
+    await start_incident(gateway)
+    await settle(40)
+    await poll(gateway)
+
+    def held():
+        return [text for text in chat.texts() if "held back for 6 hours" in text]
+
+    assert not held()
+    clock.now += HOLD_NOTICE_SECONDS
+    go_quiet(gateway, 0)
+    await poll(gateway)
+    await poll(gateway)
+    assert len(held()) == 1 and "an outage is being worked" in held()[0]
+    go_quiet(gateway, 31)
+    await poll(gateway)
+    assert desk.state.count == 1 and desk.held.since is None and not desk.held.told
+    await gateway.shutdown()
+
+
+async def test_status_says_what_holds_it(state):
+    log = {}
+    gateway, _chat, _desk, clock, *_ = make(state, [[]], log, [issue()], max_sessions=5)
+    await start_incident(gateway)
+    await settle(40)
+    await poll(gateway)
+    clock.now += 3600
+    facts = gateway._security_facts()  # pylint: disable=protected-access
+    assert "an outage is being worked" in facts.held and "(for 1h 0m)" in facts.held
+    await gateway.shutdown()
