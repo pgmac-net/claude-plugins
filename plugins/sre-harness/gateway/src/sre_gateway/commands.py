@@ -23,7 +23,7 @@ from sre_gateway.chat import Command, Place
 from sre_gateway.naming import chunks
 from sre_gateway.notices import QUESTION_TURNS
 from sre_gateway.security import SECURITY
-from sre_gateway.status import AgentLine, Alerts, Facts, Health, Incidents, Security, code, render
+from sre_gateway.status import AgentLine, Alerts, Facts, Health, Incidents, Security, code, duration, render
 
 if TYPE_CHECKING:
     from sre_gateway.gateway import Session, Settings
@@ -300,6 +300,11 @@ class CommandsMixin:
             running=running + self._quiet_projects(),
             gave_up=list(desk.state.gave_up),
             block=busy[0] if busy else room,
+            held=(
+                f"{desk.held.by} (for {duration(desk.now() - desk.held.since)})"
+                if desk.held.since is not None
+                else None
+            ),
         )
 
     def _health_facts(self) -> Health:

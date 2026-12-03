@@ -126,7 +126,8 @@ The agent can't comment by itself. `security_triage.py submit` refuses any issue
 **Updating a comment.** Once a responder has joined an urgent triage, the agent can run `security_triage.py update` for an issue it commented on, with only the fields that change. Each call is one approval request showing exactly that. The same checks and cleaning apply, and the comment then says which incident it was updated in. It only edits: an issue without a comment, a deleted comment, a later triage's comment and one edited by hand are all refused. This ends when the channel is archived. A conversation that never opened an incident can't update (there is no audit log to record an approval in), and its batch is removed after 90 days without work.
 
 **Limits.**
-- It is the lowest priority: one session at a time, only with no outage open and a slot left over. While one runs, `/sre` may be told to ask later.
+- It is the lowest priority: one session at a time, only with no outage being worked and a slot left over. While one runs, `/sre` may be told to ask later.
+- An open outage holds it back only while worked: a turn running or waiting, or activity within `outage_quiet_minutes` (default 30). If waiting work is held for 6 hours in a row, the hub is told once; `/sre status` shows "Held back" with the outage.
 - `daily_sessions` a day in the site's time zone and `cooldown_minutes` per project (an urgent issue skips the cooldown, not the cap). Three sessions without a comment on an issue, and it is left to a person, with one hub notice.
 - Outage alerts are never relayed into a security incident, and an open one never stops an outage triage.
 - Claude Code only: under Pi the gateway refuses to start with the section set.

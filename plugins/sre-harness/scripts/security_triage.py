@@ -50,6 +50,7 @@ DEFAULTS: dict[str, Any] = {
     "poll_seconds": 600,
     "daily_sessions": 10,
     "cooldown_minutes": 60,
+    "outage_quiet_minutes": 30,  # an outage idle this long no longer holds security triage back
     "max_issues_per_session": 15,
 }
 DRILL_LABEL = "drill"
