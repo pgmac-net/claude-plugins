@@ -751,6 +751,7 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin):  # pylint: disable=to
             self.note_turn(event.text)
             await self._say(session.place, event.text)
         elif isinstance(event, ToolCall):
+            self._note_security_tool(session)
             if len(session.calls) >= MAX_TRACKED_CALLS:
                 session.calls.pop(next(iter(session.calls)))
             session.calls[event.tool_use_id] = event

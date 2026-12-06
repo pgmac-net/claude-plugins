@@ -158,7 +158,8 @@ async def test_a_turn_that_fails_is_reported_and_frees_the_slot(state):
     log = {"fail_starts": 1}
     gateway, chat, desk, *_ = make(state, [], log, [issue()])
     await poll(gateway)
-    assert "It did not finish: RuntimeError" in chat.texts()[-1]
+    assert any("It did not finish: RuntimeError" in text for text in chat.texts())
+    assert "Security triage paused until" in chat.texts()[-1]
     assert not desk.running
     assert gateway._live == 0 and not gateway._slots.locked()  # pylint: disable=protected-access
     await gateway.shutdown()
@@ -168,7 +169,7 @@ async def test_a_turn_error_is_reported(state):
     gateway, chat, *_ = make(state, [[TurnEnd("s", "usage limit")]], {}, [issue()])
     gateway.settings.state_dir.mkdir(parents=True, exist_ok=True)
     await poll(gateway)
-    assert "0 of 1 issue(s) commented" in chat.texts()[-1]
+    assert any("0 of 1 issue(s) commented" in text for text in chat.texts())
     await gateway.shutdown()
 
 

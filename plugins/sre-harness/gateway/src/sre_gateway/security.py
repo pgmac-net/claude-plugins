@@ -42,6 +42,11 @@ SECURITY_NAME = "the security source"
 QUIET_LIMIT_SECONDS = 1800
 # How long an outage may keep security triage waiting before the hub is told.
 HOLD_NOTICE_SECONDS = 6 * 3600
+# After a session that never read its batch (an API limit, say): no session starts for 1 h, then 2 h, then 4 h.
+PAUSE_SECONDS = 3600
+PAUSE_MAX_SECONDS = 4 * 3600
+# An issue given up on is tried again this long after its last attempt (homelabia#473).
+GIVE_UP_DAYS = 7
 THREADS_KEPT = 200
 STATE_DAYS = 90
 NO_CONVERSATION = "This was a security triage, not a conversation. Ask with `/sre`, or read the linked issues."
@@ -84,6 +89,8 @@ class SecurityState:
     # What the hub has been told: the day the cap notice was posted, and the issues given up on.
     cap_notice: str = ""
     gave_up: list[str] = field(default_factory=list)
+    # When each issue last had a session. Missing for state written before 0.34.0.
+    last_attempt: dict[str, float] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path) -> SecurityState:
@@ -95,6 +102,7 @@ class SecurityState:
             state.day, state.count = str(raw.get("day") or ""), int(raw.get("count") or 0)
             state.cap_notice = str(raw.get("cap_notice") or "")
             state.gave_up = [str(ref) for ref in raw.get("gave_up") or []]
+            state.last_attempt = {str(k): float(v) for k, v in (raw.get("last_attempt") or {}).items()}
         return state
 
     def save(self) -> None:
@@ -106,8 +114,20 @@ class SecurityState:
             "count": self.count,
             "cap_notice": self.cap_notice,
             "gave_up": self.gave_up,
+            "last_attempt": self.last_attempt,
         }
         write_private(self.path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+
+
+@dataclass
+class Spent:
+    """What starting one batch used up, so a session that never read it can give it back."""
+
+    day: str
+    project: str
+    cooldown: float | None
+    attempts: dict[str, int | None]
+    last: dict[str, float | None]
 
 
 @dataclass
@@ -146,6 +166,12 @@ class SecurityDesk:
         self.last_read: float | None = None
         self.threads: dict[str, None] = {}
         self.held = Hold()
+        # What each running batch used up, and the batches whose agent has called a tool.
+        self.spent: dict[str, Spent] = {}
+        self.tools: set[str] = set()
+        # Security triage waits until then after a session that never read its batch. In memory only.
+        self.paused_until: float | None = None
+        self.pause_strikes = 0
         self._zone = ZoneInfo(timezone)
         self._clock = clock
 
@@ -179,6 +205,17 @@ class SecurityDesk:
         self.state.gave_up = [ref for ref in self.state.gave_up if ref in untriaged]
         horizon = self._clock() - STATE_DAYS * 86400
         self.state.cooldowns = {name: when for name, when in self.state.cooldowns.items() if when >= horizon}
+        self._expire_given_up()
+
+    def _expire_given_up(self) -> None:
+        """An issue given up on is tried again GIVE_UP_DAYS after its last attempt; with no time kept, at once."""
+        cutoff = self._clock() - GIVE_UP_DAYS * 86400
+        last = self.state.last_attempt
+        for ref, count in list(self.state.attempts.items()):
+            if count >= harness.security_triage.MAX_ATTEMPTS and last.get(ref, 0.0) < cutoff:
+                del self.state.attempts[ref]
+        self.state.gave_up = [ref for ref in self.state.gave_up if ref in self.state.attempts]
+        self.state.last_attempt = {ref: when for ref, when in last.items() if ref in self.state.attempts}
 
     def hold(self, outage: str) -> str | None:
         """Work is waiting for an outage: remember since when; the notice, once, after HOLD_NOTICE_SECONDS."""
@@ -195,15 +232,68 @@ class SecurityDesk:
         self.held = Hold(told=self.held.told and not started)
 
     def mark(self, batch: Batch) -> None:
-        """A batch is starting: counted first, so a session that dies still counts."""
+        """A batch is starting: counted first, so a session that dies still counts.
+
+        What it used is kept, so a session that never read the batch can give it back (refund).
+        """
         day = self.today()
         if self.state.day != day:
             self.state.day, self.state.count = day, 0
+        self.spent[batch.token] = Spent(
+            day=day,
+            project=batch.project,
+            cooldown=self.state.cooldowns.get(batch.project),
+            attempts={issue.ref: self.state.attempts.get(issue.ref) for issue in batch.issues},
+            last={issue.ref: self.state.last_attempt.get(issue.ref) for issue in batch.issues},
+        )
         self.state.count += 1
         self.state.cooldowns[batch.project] = self._clock()
         for issue in batch.issues:
             self.state.attempts[issue.ref] = self.state.attempts.get(issue.ref, 0) + 1
+            self.state.last_attempt[issue.ref] = self._clock()
         self.state.save()
+
+    def refund(self, token: str) -> None:
+        """Give back what a batch used: its attempts, its cooldown and its place in today's count."""
+        spent = self.spent.pop(token, None)
+        if spent is None:
+            return
+        if self.state.day == spent.day:
+            self.state.count = max(0, self.state.count - 1)
+        if spent.cooldown is None:
+            self.state.cooldowns.pop(spent.project, None)
+        else:
+            self.state.cooldowns[spent.project] = spent.cooldown
+        for ref, before in spent.attempts.items():
+            if before is None:
+                self.state.attempts.pop(ref, None)
+            else:
+                self.state.attempts[ref] = before
+        for ref, before in spent.last.items():
+            if before is None:
+                self.state.last_attempt.pop(ref, None)
+            else:
+                self.state.last_attempt[ref] = before
+        self.state.save()
+
+    def read_batch(self, token: str) -> None:
+        """A session called a tool, so it read its batch: it counts, and the pause ends."""
+        self.spent.pop(token, None)
+        self.pause_strikes = 0
+        self.paused_until = None
+
+    def pause(self, error: str) -> str:
+        """A session never read its batch: no session starts for a while. Returns the hub notice."""
+        self.pause_strikes += 1
+        wait = min(PAUSE_MAX_SECONDS, PAUSE_SECONDS * 2 ** (self.pause_strikes - 1))
+        self.paused_until = self._clock() + wait
+        return f"Security triage paused until {self.paused_text()} after an error before it read its issues: {error}"
+
+    def paused_text(self) -> str | None:
+        """When the pause ends, in the site's time zone, or None when there is none."""
+        if self.paused_until is None or self.paused_until <= self._clock():
+            return None
+        return datetime.fromtimestamp(self.paused_until, self._zone).strftime("%H:%M")
 
     def notices(self, found: Selection) -> list[str]:
         """What the hub should be told once: the cap holding urgent issues back, and issues given up on."""
@@ -332,6 +422,8 @@ class SecurityMixin:
     async def _security_block(self) -> str | None:
         """Why a security session may not start now, or None: one running, an outage, or no slot left after it."""
         await self._expire_stalled()
+        if self.security is not None and (until := self.security.paused_text()):
+            return f"paused until {until}, after an error before it read its issues"
         busy = self._security_busy()
         if busy is not None:
             reason, outage = busy
@@ -445,6 +537,7 @@ class SecurityMixin:
         batch = harness.security_triage.read_batch(conv.triage_token)
         done = harness.security_triage.submitted(conv.triage_token)
         desk.running.discard(conv.triage_token)
+        notice = self._settle(conv.triage_token, None if conv.triage_token in desk.tools else session.last_problem)
         harness.security_triage.close_batch(conv.triage_token, conv.incident)
         # Parked rather than left idle: a message here resumes it, and the slot is free until then.
         session.release_after_turn = True
@@ -458,6 +551,13 @@ class SecurityMixin:
                 f"Security triage of {conv.project} ended without opening its incident; "
                 "a message in its thread resumes it."
             )
+        if notice:
+            await self._announce(notice)
+
+    def _note_security_tool(self, session: Session) -> None:
+        """An urgent triage's agent called a tool: it has read its batch."""
+        if self.security is not None and session.conv.triage_token in self.security.running:
+            self.security.tools.add(session.conv.triage_token)
 
     # --- quiet: one turn, comments only ---------------------------------------------------
 
@@ -475,7 +575,28 @@ class SecurityMixin:
             done = harness.security_triage.submitted(batch.token)
             harness.security_triage.remove_batch(batch.token)
             desk.running.discard(batch.token)
+        notice = self._settle(batch.token, error)
         await self._report_quiet(batch, done, error)
+        if notice:
+            await self._announce(notice)
+
+    def _settle(self, token: str, error: str | None) -> str | None:
+        """After a session's first turn: one that never read its batch gives it back and pauses; any other counts.
+
+        Reading is calling a tool: the agent starts with one. The pause notice, if any, is returned.
+        """
+        desk = self.security
+        assert desk is not None  # noqa: S101
+        read = token in desk.tools
+        desk.tools.discard(token)
+        if read:
+            desk.read_batch(token)
+            return None
+        if error:
+            desk.refund(token)
+            return desk.pause(error)
+        desk.spent.pop(token, None)
+        return None
 
     async def _quiet_turn(self, batch: Batch) -> str | None:
         """Run the batch's one turn. Returns why it did not finish, or None."""
@@ -499,6 +620,7 @@ class SecurityMixin:
                 async for event in driver.turn(prompts.security_message(batch)):
                     # The agent's words are not posted: the hub line is built from what submit recorded.
                     if isinstance(event, ToolCall):
+                        self.security.tools.add(batch.token)
                         qlog.attempt(event.name, event.input, event.tool_use_id)
                     elif isinstance(event, ToolOutput):
                         qlog.complete(event.tool_use_id, event.text, event.is_error)

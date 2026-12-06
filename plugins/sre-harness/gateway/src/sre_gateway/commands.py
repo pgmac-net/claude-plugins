@@ -300,6 +300,7 @@ class CommandsMixin:
             running=running + self._quiet_projects(),
             gave_up=list(desk.state.gave_up),
             block=busy[0] if busy else room,
+            paused=desk.paused_text(),
             held=(
                 f"{desk.held.by} (for {duration(desk.now() - desk.held.since)})"
                 if desk.held.since is not None
