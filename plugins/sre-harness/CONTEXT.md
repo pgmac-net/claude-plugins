@@ -271,8 +271,16 @@ An image the agent hands to the chat gateway with `share.py`, checked by content
 _Avoid_: Attachment (that comes from a person), upload, screenshot
 
 **Chart**:
-A PNG `chart.py` draws read-only from the site's metrics backend or the nagiosgraph proxy, written under the evidence or temp directory; it reaches chat only as a shared image.
+A PNG `chart.py` draws read-only from the site's metrics backend or the nagiosgraph proxy, written under the evidence or temp directory; it reaches chat only as a shared image. Drawn for an incident, it is also kept with a chart record.
 _Avoid_: Graph render, panel, dashboard (those are Grafana's)
+
+**Chart record**:
+What the harness keeps about one image of an incident, by its sha256: for a chart, how `chart.py` drew it (the command, window and source, written by the script and never restated by the agent); for any image, what it shows and what was concluded from it, written by the agent with `chart.py note`. An image not drawn by `chart.py` gets its source in the agent's own words. A read-only session keeps none (ADR 0031).
+_Avoid_: Chart metadata, caption (the caption is the shared image's title, posted in chat)
+
+**Charts page**:
+`<incident id>.charts.md`, written by `audit.py commit` beside the audit log and its images: every chart drawn for the incident and every image shown in its chat, in order, each with how it was made, where it came from, whether it was shown, what it shows and the conclusion. Private like the log; the review takes from it what it needs, restated for a public reader (ADR 0031).
+_Avoid_: Evidence page, gallery, chart report
 
 **Timeline graphic**:
 One PNG of an incident's phases as coloured bands on a time axis, with its milestones marked on it (each with T+ from Detected, the time since the milestone before, and the severity at a phase change). The gateway keeps it pinned in the incident's own channel and edits that one message as the incident moves on; `timeline_graphic.py render` draws it on demand. Its labels are cut to one short line and redacted, whole or not at all (ADR 0030).

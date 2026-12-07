@@ -25,6 +25,7 @@ Site specifics come from the site's `review` procedures: template, format, namin
 
 **Evidence**
 - Gather what timeline entries reference. If a chain rests on a claim that evidence could prove (a resource reaching its ceiling, a metric crossing its threshold) and none was captured, follow the site's `evidence` procedures now. Evidence sources have different lifetimes; the procedure says which.
+- The charts page (`chart.py page --incident <id>`) is the story the charts already tell: each chart with how it was made, its source, what it shows and what was concluded. Match its titles to the `discovery` entries that name them. A chart drawn after the fact for the review should also be drawn with `--incident` and noted, so the page stays complete.
 - If no evidence covers the window, say so in the document and raise the gap as an action item.
 
 Where a detail is missing, make a reasonable inference and mark it as one.

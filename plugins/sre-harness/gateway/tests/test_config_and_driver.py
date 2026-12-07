@@ -25,7 +25,7 @@ from claude_agent_sdk import (
 )
 
 from sre_gateway import config as config_module
-from sre_gateway import harness
+from sre_gateway import harness, prompts
 from sre_gateway.__main__ import agent_options, pi_problems
 from sre_gateway.agent import Notice, PermissionAnswer, SdkDriver, Text, ToolCall, ToolOutput, TurnEnd
 
@@ -174,6 +174,34 @@ def test_a_security_conversation_is_told_which_repositories_are_private(site):
     assert harness.sre_common.SECURITY_ENV not in joined.env
     assert harness.sre_common.PRIVATE_ENV in agent_options(config, None, None, security="ab" * 16).env
     assert harness.sre_common.PRIVATE_ENV not in agent_options(config, None, None).env
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "read_only"),
+    [
+        ({}, False),
+        ({"triage": "ab" * 16}, False),
+        ({"question": True}, True),
+        ({"security": "cd" * 16}, True),
+        ({"security": "cd" * 16, "triage": "cd" * 16}, False),
+        ({"security": "cd" * 16, "private": True}, False),
+    ],
+)
+def test_sessions_under_the_question_rules_are_flagged_read_only(site, kwargs, read_only):
+    config = config_module.load(env_for(site), take_tokens=False)
+    options = agent_options(config, None, None, **kwargs)
+    assert (options.env.get(harness.sre_common.READONLY_ENV) == "1") == read_only
+    rules = json.loads(options.settings)["permissions"]
+    note_denied = any(rule.endswith("chart.py note *)") for rule in rules["deny"])
+    assert note_denied == read_only, "the flag and the rules agree"
+
+
+def test_incident_sessions_are_told_to_keep_their_charts_and_questions_are_not():
+    assert "chart.py note" in prompts.system_append("/s")
+    assert "chart.py note" in prompts.system_append("/s", triage=True)
+    assert "chart.py note" in prompts.system_append("/s", joined=True)
+    question = prompts.system_append("/s", question=True)
+    assert "chart.py note" not in question and "share.py" in question
 
 
 def test_pi_is_refused_with_security_triage_configured(site):

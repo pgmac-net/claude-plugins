@@ -211,12 +211,14 @@ class PiDriver:  # pylint: disable=too-many-instance-attributes
         *,
         system_append: str,
         triage_token: str | None = None,
+        read_only: bool = False,
     ):
         self._setup = setup
         self._policy = policy
         self._ask = ask
         self._system_append = system_append
         self._triage_token = triage_token
+        self._read_only = read_only
         self._process: asyncio.subprocess.Process | None = None
         self._reader: asyncio.Task | None = None
         self._stderr: asyncio.Task | None = None
@@ -236,6 +238,11 @@ class PiDriver:  # pylint: disable=too-many-instance-attributes
             env[harness.sre_common.TRIAGE_ENV] = self._triage_token
         else:
             env.pop(harness.sre_common.TRIAGE_ENV, None)
+        # A question is read-only for life: the harness scripts then write to no incident (ADR 0031).
+        if self._read_only:
+            env[harness.sre_common.READONLY_ENV] = "1"
+        else:
+            env.pop(harness.sre_common.READONLY_ENV, None)
         self._process = await asyncio.create_subprocess_exec(
             *self._setup.command(self._system_append, resume),
             cwd=str(self._setup.cwd),

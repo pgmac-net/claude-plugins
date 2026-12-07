@@ -83,6 +83,10 @@ def files_of(state: Path, incident_id: str) -> list[Path]:
     images = state / "images" / incident_id
     if images.is_dir() and not images.is_symlink():
         found += sorted(images.iterdir())
+    # Chart records and the charts chart.py kept (ADR 0031): committed with the log as its charts page.
+    charts = state / "charts" / incident_id
+    if charts.is_dir() and not charts.is_symlink():
+        found += sorted(charts.iterdir())
     sessions = state / "sessions"
     if sessions.is_dir():
         found += [p for p in sessions.glob("*.json") if _read_json(p).get("incident") == incident_id]
@@ -303,6 +307,8 @@ def run(
         for incident_id in (v["id"] for v in cleared):
             with contextlib.suppress(OSError):
                 (state / "images" / incident_id).rmdir()  # only once empty: never recursive
+            with contextlib.suppress(OSError):
+                (state / "charts" / incident_id).rmdir()
         audit_hook.release_active_marker()
     return {
         "dry_run": not apply,
