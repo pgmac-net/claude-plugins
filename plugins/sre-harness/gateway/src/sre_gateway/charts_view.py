@@ -57,7 +57,7 @@ def _shown(text: str, scrub: Callable[[str], str]) -> str:
     flat = " ".join(str(text).split())
     if scrub(flat) != flat:
         return harness.chart_records.md(REDACTED)
-    parts = URL_LIKE.split(flat)
+    parts = URL_LIKE.split(_no_angle_brackets(flat))
     # split() with one group alternates text, URL, text, ...
     return "".join(
         harness.chart_records.code(part) if odd else harness.chart_records.md(part)
@@ -68,7 +68,15 @@ def _shown(text: str, scrub: Callable[[str], str]) -> str:
 
 def _code(text: str, scrub: Callable[[str], str]) -> str:
     flat = " ".join(str(text).split())
-    return harness.chart_records.code(flat) if scrub(flat) == flat else harness.chart_records.md(REDACTED)
+    if scrub(flat) != flat:
+        return harness.chart_records.md(REDACTED)
+    return harness.chart_records.code(_no_angle_brackets(flat))
+
+
+def _no_angle_brackets(text: str) -> str:
+    """Slack reads <...> as a mention, a link or a date wherever it is, code spans included; so no agent or
+    site text in the view keeps a raw < or >. Lookalikes show instead; the charts page keeps the exact text."""
+    return text.replace("<", "‹").replace(">", "›")
 
 
 def _posted(record: dict[str, Any], links: dict[str, str]) -> str:
