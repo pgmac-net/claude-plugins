@@ -16,6 +16,8 @@ Written by `incident.py open`; change it only with `incident.py set`:
 
 Never append a second copy of a field, and never paste the log into the body.
 
+Changing the phase also posts a `milestone` entry, `Phase → <phase> (severity <P>)`, so the timeline keeps when each phase began; the timeline graphic is drawn from those entries. Don't post phase changes as milestones yourself.
+
 ## Timeline entries
 
 One comment per entry, always through the script:

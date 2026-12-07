@@ -52,6 +52,13 @@ HANDOVER_FIELDS = (
     ("next", "Next step"),
     ("holder", "Now with"),
 )
+# The milestone incident.py writes when the phase changes, so phase lengths come from the record (homelabia#450).
+PHASE_ENTRY = re.compile(r"^Phase → (?P<phase>[A-Za-z ]{1,40}?)(?: \(severity (?P<severity>P[0-9])\))?$")
+
+
+def phase_text(phase: str, severity: str | None) -> str:
+    """The text of a phase-change milestone, read back by PHASE_ENTRY."""
+    return f"Phase → {phase}" + (f" (severity {severity})" if severity else "")
 
 
 def render(entry_type: str, text: str, moment, timezone: str, anchor: tuple[int, str] | None = None) -> str:

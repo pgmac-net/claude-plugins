@@ -31,6 +31,8 @@ import redact  # noqa: E402
 import security_triage  # noqa: E402
 import share  # noqa: E402
 import sre_common  # noqa: E402
+import timeline  # noqa: E402
+import timeline_graphic  # noqa: E402
 import tool_policy  # noqa: E402
 import validate_site  # noqa: E402
 
@@ -46,11 +48,15 @@ __all__ = [
     "security_triage",
     "share",
     "sre_common",
+    "timeline",
+    "timeline_graphic",
     "tool_policy",
     "validate_site",
 ]
 
 INCIDENT_CALL = re.compile(r"(?:^|\s)\S*/scripts/incident\.py\s+(open|attach|close|promote|dismiss)\b")
+PHASE_CALL = re.compile(r"(?:^|\s)\S*/scripts/incident\.py\s[^\n]*\bset\b[^\n]*\s--phase(?:[\s=]|$)")
+MILESTONE_CALL = re.compile(r"(?:^|\s)\S*/scripts/timeline\.py\s[^\n]*\badd\b[^\n]*\s--type[\s=]+milestone\b")
 RESULT_LINE = re.compile(r'^\{"id":.*\}$', re.MULTILINE)
 SHARE_CALL = re.compile(r"(?:^|\s)\S*/scripts/share\.py\s")
 SHARE_LINE = re.compile(r'^\{.*"shared": "([0-9a-f]{64})".*\}$', re.MULTILINE)
@@ -69,6 +75,14 @@ def incident_call(command: str) -> str | None:
     """Which incident.py subcommand a shell command runs: open, attach, close, promote or dismiss."""
     match = INCIDENT_CALL.search(command)
     return match.group(1) if match else None
+
+
+def changes_timeline_graphic(command: str) -> bool:
+    """Whether a shell command changes what the timeline graphic shows: a phase change or a milestone.
+
+    A false match costs one redraw, so this is a plain text match.
+    """
+    return bool(PHASE_CALL.search(command) or MILESTONE_CALL.search(command))
 
 
 def opened_incident(output: str) -> dict[str, Any] | None:

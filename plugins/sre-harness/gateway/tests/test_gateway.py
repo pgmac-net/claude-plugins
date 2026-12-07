@@ -61,6 +61,7 @@ def make(state, script, log, **overrides):
         question_idle_seconds=overrides.pop("question_idle", 600),
         attachments=overrides.pop("attachments", Limits()),
         evidence_dir=overrides.pop("evidence_dir", None),
+        timeline=overrides.pop("timeline", False),
     )
     chat, tracker = overrides.pop("chat", FakeChat()), overrides.pop("tracker", FakeTracker())
     records = []
@@ -75,6 +76,7 @@ def make(state, script, log, **overrides):
         security=overrides.pop("security", None),
         record_policy=overrides.pop("record_policy", None),
         env_values=overrides.pop("env_values", None),
+        draw_timeline=overrides.pop("draw_timeline", None),
     )
     return gateway, chat, tracker, records
 

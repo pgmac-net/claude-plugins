@@ -93,6 +93,17 @@ The agent can draw a graph and post it into the conversation: an incident channe
 - **Not redacted.** An image cannot be scrubbed the way text is; the caption is. The agent is told never to post an image of a secret.
 - **Slack scope.** Uploading needs the `files:write` bot scope (in the manifest; reinstall the app after adding it). Uploads use `files.getUploadURLExternal` and `files.completeUploadExternal`, which the free plan has. Without the scope the channel is told the image could not be posted, and why. The free plan hides files older than 90 days; the kept copies outlive that.
 
+## Timeline graphic
+
+Each incident (or drill) with a channel of its own gets one pinned message showing its timeline graphic: the phases as coloured bands on one time axis, and its milestones (Detected, each phase change, each `milestone` entry, Resolved), each with T+ from Detected, the time since the one before and, at a phase change, the severity. Design: [ADR 0030](../docs/adr/0030-the-timeline-graphic-is-one-pinned-message-edited-in-place-with-redacted-labels.md) (homelabia#450).
+
+- **When it is redrawn.** When the agent opens, attaches, promotes or closes the incident, changes its phase (`incident.py set --phase`), or adds a milestone (`timeline.py add --type milestone`), and only after the call succeeds. There is no timer: between events the graphic says "as of" the last one. Drawing runs in the background, so the agent never waits for it.
+- **How it is updated.** The PNG is uploaded without sharing it, shown in an image-block message that is then pinned, and on each redraw that same message is edited to show the new file and the old file is deleted. Nobody gets a new-message notification. If Slack will not show an uploaded file in an image block, the gateway switches that channel to posting the image as a new message, pinning it and deleting the last one.
+- **What it shows.** The labels are the gateway's own: milestone text cut to one line of 40 characters and passed through the gateway's scrub; a label the scrub would change is drawn as `[redacted]`. Image text passes no later filter. A record of an unattended triage gets none until it is promoted; a conversation still in a hub thread gets none.
+- **Drawing.** `scripts/timeline_graphic.py draw` in its own uv environment (matplotlib), with a 60-second limit. The first draw on a new host fills uv's cache.
+- **Slack scope.** Pinning needs `pins:write` (in the manifest; reinstall the app after adding it). Without it the message is posted unpinned and the gateway logs it once.
+- **Turning it off.** `SRE_GATEWAY_TIMELINE=off` in the gateway's environment. Any failure is logged and shown in `status`, never interrupts the incident, and is retried at the next event.
+
 ## Unattended triage
 
 With a `runner` section in `site.yaml` and `enabled: true`, the gateway also starts incidents itself. Design: [ADR 0018](../docs/adr/0018-unattended-triage-runs-in-the-gateway-triage-only-until-a-responder-speaks.md) and [ADR 0019](../docs/adr/0019-unattended-triage-is-private-until-a-responder-promotes-it.md).
@@ -153,7 +164,7 @@ The allow-list is not a sandbox. Claude Code itself lets a fixed set of read-onl
 
 Needs `uv`, the `gh` CLI signed in, `kubectl` if the agent should read a cluster, and a checkout of the site repository. The Claude Code CLI comes bundled with the Agent SDK.
 
-1. **The Slack app.** Create it from [`slack-app-manifest.yaml`](slack-app-manifest.yaml) and install it to the workspace. Create an app-level token with `connections:write`. The manifest includes the `files:read` and `files:write` scopes, which an app installed before they existed lacks: add them under OAuth & Permissions and reinstall. Upload [`../assets/icon-1024.png`](../assets/icon-1024.png) as the app icon (Basic Information > Display Information; a manifest cannot carry an icon). Invite the bot to the hub channel.
+1. **The Slack app.** Create it from [`slack-app-manifest.yaml`](slack-app-manifest.yaml) and install it to the workspace. Create an app-level token with `connections:write`. The manifest includes the `files:read`, `files:write` and `pins:write` scopes, which an app installed before they existed lacks: add them under OAuth & Permissions and reinstall. Upload [`../assets/icon-1024.png`](../assets/icon-1024.png) as the app icon (Basic Information > Display Information; a manifest cannot carry an icon). Invite the bot to the hub channel.
 2. **The Claude token.** Run `claude setup-token` on a machine where you are signed in to Claude.
 3. **Site configuration.** Fill in `chat` in `site.yaml` (schema v4) with the hub channel ID and the responder and approver user IDs, and run `validate_site.py`.
 4. **Environment file.** Create `~/.config/sre-harness/gateway.env`, mode 0600:
@@ -165,6 +176,7 @@ Needs `uv`, the `gh` CLI signed in, `kubectl` if the agent should read a cluster
    SRE_HARNESS_SITE=/path/to/site-repo
    # optional: SRE_GATEWAY_MCP_CONFIG=/path/to/mcp.json   (monitoring MCP servers for the agent)
    # optional: SRE_GATEWAY_MODEL=<model>
+   # optional: SRE_GATEWAY_TIMELINE=off   (no pinned timeline graphic in incident channels)
    # with a runner: the variables named by runner.user_env and runner.password_env
    # (a read-only Nagios login; removed from the environment before any agent starts)
    ```

@@ -127,6 +127,15 @@ def test_set_edits_the_body_in_place(gh):
     assert sre_common.read_incident_state()["severity"] == "P1"
 
 
+def test_phase_change_writes_a_phase_milestone(gh):
+    open_one()
+    assert incident.main(["set", "--phase", "Diagnosing"]) == 0
+    assert incident.main(["set", "--phase", "Diagnosing", "--severity", "P1"]) == 0
+    assert incident.main(["set", "--runbook", "disk-full.md"]) == 0
+    entries = [timeline.parse(c["body"], c["created_at"], c["author"]) for c in gh.comments]
+    assert [(e["type"], e["text"]) for e in entries] == [("milestone", "Phase → Diagnosing (severity P2)")]
+
+
 @pytest.mark.usefixtures("gh")
 def test_set_with_nothing_to_change_fails(capsys):
     open_one()

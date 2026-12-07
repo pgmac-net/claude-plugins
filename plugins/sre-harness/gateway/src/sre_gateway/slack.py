@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlparse
 
@@ -21,10 +23,12 @@ from sre_gateway.chat import (
     FileRef,
     FileUnavailable,
     Handler,
+    ImageRefused,
     Incoming,
     NameTaken,
     Place,
     Posted,
+    SharedImage,
     UploadRefused,
 )
 
@@ -37,6 +41,11 @@ TYPING = "is writing…"  # Slack puts the app's name in front.
 FILE_SHARE = "file_share"
 DOWNLOAD_SECONDS = 30
 NO_ACCESS = "Slack would not give the file to the app (does the app have the files:read scope?)"
+# A fresh upload can take a moment before Slack will show it in an image block.
+IMAGE_RETRY_SECONDS = (1, 2, 4)
+IMAGE_BLOCK_ERRORS = {"invalid_blocks", "invalid_blocks_format"}
+# How long to look for the message an upload into a channel made.
+SHARE_LOOKUP_SECONDS = (1, 1, 2, 4)
 UPLOAD_REFUSALS = {
     "missing_scope": "Slack refused the upload: the app needs the files:write scope (reinstall it from the manifest)",
     "not_in_channel": "Slack refused the upload: the app is not in this channel",
@@ -432,7 +441,7 @@ def _request_blocks(view: ApprovalView, footer: str, buttons: bool) -> list[dict
     return blocks
 
 
-class SlackAdapter:
+class SlackAdapter:  # pylint: disable=too-many-public-methods
     def __init__(self, bot_token: str, app_token: str, link_hosts: frozenset[str] = frozenset()):
         self._link_hosts = frozenset(host.lower() for host in link_hosts)
         self._block_refused: set[str] = set()
@@ -498,6 +507,96 @@ class SlackAdapter:
         files = reply.get("files") or [reply.get("file") or {}]
         first = files[0] if files and isinstance(files[0], dict) else {}
         return first.get("permalink")
+
+    # --- the pinned timeline graphic (homelabia#450, ADR 0030) ---
+
+    @staticmethod
+    def _file_of(reply: Any) -> dict[str, Any]:
+        files = reply.get("files") or [reply.get("file") or {}]
+        return files[0] if files and isinstance(files[0], dict) else {}
+
+    async def upload_image(self, data: bytes, filename: str, title: str) -> str:
+        """Upload without a channel: the file is the app's own until a message shows it."""
+        try:
+            reply = await self._client.files_upload_v2(file=data, filename=filename, title=title, alt_txt=title[:1000])
+        except SlackApiError as exc:
+            reason = str(exc.response.get("error"))
+            raise UploadRefused(UPLOAD_REFUSALS.get(reason, f"Slack refused the upload ({reason})")) from exc
+        file_id = self._file_of(reply).get("id")
+        if not file_id:
+            raise UploadRefused("Slack took the upload but gave no file id")
+        return str(file_id)
+
+    @staticmethod
+    def _image_blocks(file_id: str, title: str) -> list[dict[str, Any]]:
+        return [{"type": "image", "slack_file": {"id": file_id}, "alt_text": title[:2000] or "image"}]
+
+    async def _show_image(self, call: Callable[..., Awaitable[Any]], **args: Any) -> Any:
+        """Send an image-block message, waiting while Slack is still processing a fresh upload."""
+        for wait in (*IMAGE_RETRY_SECONDS, None):
+            try:
+                return await call(**args)
+            except SlackApiError as exc:
+                reason = str(exc.response.get("error"))
+                if reason not in IMAGE_BLOCK_ERRORS:
+                    raise
+                if wait is None:
+                    raise ImageRefused(f"Slack would not show the uploaded image in a message ({reason})") from exc
+                await asyncio.sleep(wait)
+        raise ImageRefused("unreachable")  # pragma: no cover
+
+    async def post_image(self, place: Place, file_id: str, title: str) -> Posted:
+        reply = await self._show_image(
+            self._client.chat_postMessage,
+            channel=place.channel,
+            thread_ts=place.thread,
+            text=escape(title),
+            blocks=self._image_blocks(file_id, title),
+        )
+        return Posted(reply["channel"], reply["ts"])
+
+    async def update_image(self, posted: Posted, file_id: str, title: str) -> None:
+        await self._show_image(
+            self._client.chat_update,
+            channel=posted.channel,
+            ts=posted.ts,
+            text=escape(title),
+            blocks=self._image_blocks(file_id, title),
+        )
+
+    async def share_image(self, place: Place, data: bytes, filename: str, title: str) -> SharedImage:
+        """Upload into the channel. Slack fills in the message a moment later, so its ts is looked up."""
+        try:
+            reply = await self._client.files_upload_v2(
+                channel=place.channel, thread_ts=place.thread, file=data, filename=filename, title=title,
+                alt_txt=title[:1000],
+            )  # fmt: skip
+        except SlackApiError as exc:
+            reason = str(exc.response.get("error"))
+            raise UploadRefused(UPLOAD_REFUSALS.get(reason, f"Slack refused the upload ({reason})")) from exc
+        file_id = str(self._file_of(reply).get("id") or "")
+        if not file_id:
+            raise UploadRefused("Slack took the upload but gave no file id")
+        for wait in SHARE_LOOKUP_SECONDS:
+            await asyncio.sleep(wait)
+            with contextlib.suppress(SlackApiError):
+                info = await self._client.files_info(file=file_id)
+                shares = (info.get("file") or {}).get("shares") or {}
+                for kind in ("private", "public"):
+                    found = (shares.get(kind) or {}).get(place.channel) or []
+                    if found and found[0].get("ts"):
+                        return SharedImage(file_id, Posted(place.channel, str(found[0]["ts"])))
+        return SharedImage(file_id, None)
+
+    async def pin(self, posted: Posted) -> None:
+        try:
+            await self._client.pins_add(channel=posted.channel, timestamp=posted.ts)
+        except SlackApiError as exc:
+            if str(exc.response.get("error")) != "already_pinned":
+                raise
+
+    async def delete_file(self, file_id: str) -> None:
+        await self._client.files_delete(file=file_id)
 
     async def stop(self) -> None:
         if self._socket is not None:

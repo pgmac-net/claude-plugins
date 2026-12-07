@@ -253,6 +253,7 @@ Everything after the group (and, for `catalog` and `site`, the verb) goes to the
 | `scripts/stpa.py` | STPA analyses: `check`, `render` (Mermaid diagram), `findings` |
 | `scripts/trends.py` | The recommendations backlog: themes, stale action items, repeat incidents, design reviews due |
 | `scripts/kube_read.py` | Read-only kubectl for an agent driven from chat: allowed verbs and options only, checked per argument, no shell |
+| `scripts/timeline_graphic.py` | Draw an incident's timeline graphic: phases as bands, milestones with T+ and time between them; the gateway keeps it pinned in the incident channel (ADR 0030) |
 | `scripts/chart.py` | Draw a PNG read-only: a PromQL range query from the metrics backend, or a nagiosgraph graph through the signed graph proxy (ADR 0027) |
 | `scripts/incident_summary.py` | Which issues are incident records, their state and run time; the gateway's `/sre status` reads it |
 | `scripts/share.py` | Hand an image to the chat gateway, which posts it to the conversation it came from: checked by content, size and location (ADR 0027) |

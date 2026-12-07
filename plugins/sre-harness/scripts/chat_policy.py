@@ -59,6 +59,9 @@ HARNESS_CALLS = (
     # evidence or temp directory; share.py hands an image to the gateway, which posts it to this conversation.
     "chart.py",
     "share.py",
+    # The timeline graphic (homelabia#450, ADR 0030): reads the record and its timeline, writes a PNG as chart.py
+    # does. Its 'draw' subcommand is the gateway's and is not allowed.
+    "timeline_graphic.py render",
 )
 
 # Options of allow-listed harness calls that no chat session may use: skipping the
