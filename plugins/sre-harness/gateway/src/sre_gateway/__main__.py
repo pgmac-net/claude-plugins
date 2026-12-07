@@ -12,7 +12,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from sre_gateway import harness, pi, prompts, timeline_image
+from sre_gateway import charts_view, harness, pi, prompts, timeline_image
 from sre_gateway.agent import AskPermission, SdkDriver
 from sre_gateway.approvals import Decision
 from sre_gateway.config import MODEL_ENV, PI_ENV, Config, ConfigError, load
@@ -229,6 +229,7 @@ def build(config: Config) -> Gateway:
         evidence_dir=config.evidence_dir,
         timezone=config.doc["incident"]["timezone"],
         timeline=timeline_image.enabled(dict(os.environ)),
+        charts=charts_view.enabled(dict(os.environ)),
         tracker_responders=tuple(config.doc["incident"].get("responders") or ()),
     )
     return Gateway(

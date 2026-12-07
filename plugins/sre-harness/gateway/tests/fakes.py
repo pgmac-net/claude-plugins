@@ -13,6 +13,8 @@ from sre_gateway import harness
 from sre_gateway.agent import AskPermission, Event, PermissionAnswer, TurnEnd
 from sre_gateway.chat import (
     ApprovalView,
+    CanvasGone,
+    CanvasRefused,
     FileRef,
     FileUnavailable,
     ImageRefused,
@@ -209,6 +211,45 @@ class FakeChat:  # pylint: disable=too-many-instance-attributes,too-many-public-
     async def delete_file(self, file_id: str) -> None:
         self.deleted_files.append(file_id)
         self.images.pop(file_id, None)
+
+    # The live charts view (homelabia#477): canvas id -> its content, canvases made per channel, and the
+    # fallback messages (ts -> content). refuse_canvas makes canvases refused with that reason.
+    canvases: dict[str, str] = field(default_factory=dict)
+    canvas_channels: dict[str, str] = field(default_factory=dict)
+    canvas_edits: int = 0
+    views: dict[str, str] = field(default_factory=dict)
+    refuse_canvas: str = ""
+    fail_view: bool = False
+    _canvas: int = 0
+
+    async def create_channel_canvas(self, channel: str, markdown: str) -> str:
+        if self.refuse_canvas:
+            raise CanvasRefused(self.refuse_canvas)
+        if channel in self.canvas_channels and self.canvas_channels[channel] in self.canvases:
+            raise CanvasRefused("channel_canvas_already_exists")
+        self._canvas += 1
+        canvas_id = f"CV{self._canvas}"
+        self.canvases[canvas_id] = markdown
+        self.canvas_channels[channel] = canvas_id
+        return canvas_id
+
+    async def edit_canvas(self, canvas_id: str, markdown: str) -> None:
+        if self.refuse_canvas:
+            raise CanvasRefused(self.refuse_canvas)
+        if canvas_id not in self.canvases:
+            raise CanvasGone(canvas_id)
+        self.canvases[canvas_id] = markdown
+        self.canvas_edits += 1
+
+    async def post_view(self, place: Place, markdown: str) -> Posted:
+        posted = Posted(place.channel, self._next())
+        self.views[posted.ts] = markdown
+        return posted
+
+    async def update_view(self, posted: Posted, markdown: str) -> None:
+        if self.fail_view or posted.ts not in self.views:
+            raise RuntimeError("message_not_found")
+        self.views[posted.ts] = markdown
 
     def texts(self) -> list[str]:
         return [text for _place, text in self.posts]
