@@ -63,12 +63,12 @@ def doc_with(tmp_path: Path) -> dict[str, Any]:
     }
 
 
-def nagios(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incident: str | None, data: bytes | None = None) -> dict:
+def nagios(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incident: str | None, data: bytes | None = None, **overrides: Any
+) -> dict:
     monkeypatch.setattr(chart, "fetch_graph", lambda url: data or png())
-    args = argparse.Namespace(
-        host="web01", service="Load Average", period="day", at="now", incident=incident,
-        output=str(tmp_path / "tmp" / "g.png"),
-    )  # fmt: skip
+    values = {"host": "web01", "service": "Load Average", "period": "day", "at": "now", "title": None, **overrides}
+    args = argparse.Namespace(incident=incident, output=str(tmp_path / "tmp" / "g.png"), **values)
     return chart.cmd_nagios(args, doc_with(tmp_path))
 
 
@@ -338,6 +338,88 @@ def test_the_command_clears_and_reports_it(site, capsys, monkeypatch):
         chart.main(["note", digest, "--incident", INCIDENT, "--clear", "everything"])
 
 
+# --- titles (homelabia#479) --------------------------------------------------------------------
+
+AT = "2026-12-01T10:49:30Z"
+
+
+def stored(digest: str) -> str:
+    return chart_records.load_records(INCIDENT)[digest]["title"]
+
+
+def test_a_nagios_title_carries_the_window_end_in_the_site_time_zone(tmp_path, monkeypatch):
+    open_incident()
+    result = nagios(tmp_path, monkeypatch, INCIDENT, at=AT)
+    assert result["title"] == "web01 Load Average (day to 01 Dec 10:49)"
+    assert stored(result["sha256"]) == result["title"]
+    doc = doc_with(tmp_path)
+    doc["incident"]["timezone"] = "Australia/Brisbane"
+    monkeypatch.setattr(chart, "fetch_graph", lambda url: png(salt=b"tz"))
+    args = argparse.Namespace(
+        host="web01", service="Load Average", period="day", at=AT, title=None, incident=INCIDENT,
+        output=str(tmp_path / "tmp" / "g.png"),
+    )  # fmt: skip
+    assert chart.cmd_nagios(args, doc)["title"] == "web01 Load Average (day to 01 Dec 20:49)"
+
+
+def test_a_long_service_name_keeps_the_window_end(tmp_path, monkeypatch):
+    result = nagios(tmp_path, monkeypatch, None, service="s" * 128, host="h" * 100, at=AT)
+    assert len(result["title"]) <= 200 and result["title"].endswith("(day to 01 Dec 10:49)")
+
+
+def test_a_nagios_title_can_be_given(tmp_path, monkeypatch):
+    open_incident()
+    result = nagios(tmp_path, monkeypatch, INCIDENT, title="load before the fix")
+    assert result["title"] == "load before the fix" == stored(result["sha256"])
+    monkeypatch.setenv(sre_common.NO_CURRENT_ENV, "1")
+    assert nagios(tmp_path, monkeypatch, None, title="not kept")["title"] == "not kept"
+    args = chart.build_parser().parse_args(["nagios", "h", "s", "--title", "t", "-o", "x.png"])
+    assert args.title == "t"
+
+
+def test_a_repeated_title_is_numbered(tmp_path, monkeypatch):
+    open_incident()
+    titles = [
+        nagios(tmp_path, monkeypatch, INCIDENT, data=png(salt=salt), title="load")["title"]
+        for salt in (b"1", b"2", b"3")
+    ]
+    assert titles == ["load", "load (2)", "load (3)"]
+
+
+def test_a_numbered_title_stays_within_the_limit(tmp_path, monkeypatch):
+    open_incident()
+    nagios(tmp_path, monkeypatch, INCIDENT, data=png(salt=b"a"), title="x" * 200)
+    second = nagios(tmp_path, monkeypatch, INCIDENT, data=png(salt=b"b"), title="x" * 200)["title"]
+    assert len(second) == 200 and second.endswith(" (2)")
+
+
+def test_redrawing_the_same_image_keeps_its_title(tmp_path, monkeypatch):
+    open_incident()
+    first = nagios(tmp_path, monkeypatch, INCIDENT, title="load")
+    again = nagios(tmp_path, monkeypatch, INCIDENT, title="load")
+    assert (first["sha256"], again["title"]) == (again["sha256"], "load")
+    assert nagios(tmp_path, monkeypatch, INCIDENT, title="renamed")["title"] == "load"
+
+
+def test_a_shared_images_title_is_numbered_too(tmp_path, monkeypatch):
+    open_incident()
+    nagios(tmp_path, monkeypatch, INCIDENT, title="load")
+    digest = posted(INCIDENT, png(salt=b"shared"))
+    assert chart_records.note(INCIDENT, digest, {}, title="load")["title"] == "load (2)"
+    assert chart_records.note(INCIDENT, digest, {}, title="load")["title"] == "load (2)"
+
+
+def test_the_list_and_page_name_each_chart_distinctly(tmp_path, monkeypatch):
+    open_incident()
+    one = nagios(tmp_path, monkeypatch, INCIDENT, data=png(salt=b"p1"), title="load")["sha256"]
+    two = nagios(tmp_path, monkeypatch, INCIDENT, data=png(salt=b"p2"), title="load")["sha256"]
+    assert sorted(item["title"] for item in chart_records.listing(INCIDENT)) == ["load", "load (2)"]
+    headings = [line for line in chart_records.render_page(INCIDENT).splitlines() if line.startswith("## ")]
+    assert sorted(line.split(". ", 1)[1] for line in headings) == sorted(
+        [f"load · `{one[:8]}`", f"load \\(2\\) · `{two[:8]}`"]
+    )
+
+
 def test_the_note_command_needs_an_incident_under_the_gateway(site, capsys, monkeypatch):
     monkeypatch.setenv("SRE_HARNESS_SITE", str(site))
     monkeypatch.setenv(sre_common.NO_CURRENT_ENV, "1")
@@ -381,13 +463,13 @@ def test_the_page_can_be_read_before_the_commit(tmp_path, monkeypatch, site, cap
 
 def test_the_page_tells_each_images_story(tmp_path, monkeypatch):
     open_incident()
-    drawn = nagios(tmp_path, monkeypatch, INCIDENT)["sha256"]
+    drawn = nagios(tmp_path, monkeypatch, INCIDENT, at=AT)["sha256"]
     chart_records.note(INCIDENT, drawn, {}, shows="load climbs", conclusion="the backup caused it")
     shared = posted(INCIDENT, png(salt=b"sar"))
     page = chart_records.render_page(INCIDENT, "Etc/UTC")
     assert page.startswith(f"# Charts: {INCIDENT}\n")
     assert "2 image(s): 1 shown in chat, 1 not shown; 1 not described." in page
-    assert f"![web01 Load Average \\(day\\)](./{INCIDENT}.images/{drawn}.png)" in page
+    assert f"![web01 Load Average \\(day to 01 Dec 10:49\\)](./{INCIDENT}.images/{drawn}.png)" in page
     assert "**What it shows:** load climbs" in page and "**Conclusion:** the backup caused it" in page
     assert "`chart.py nagios web01 'Load Average' --period day --at " in page
     assert f". image {shared[:12]}\n" in page

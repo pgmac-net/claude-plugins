@@ -28,7 +28,7 @@ session keeps nothing for an incident.
 
 Usage:
   chart.py prom '<promql>' --since 6h [--until now] [--step 60] --title "..." -o <file.png> [--incident <id>]
-  chart.py nagios <host> '<service>' [--period day] [--at now] -o <file.png> [--incident <id>]
+  chart.py nagios <host> '<service>' [--period day] [--at now] [--title "..."] -o <file.png> [--incident <id>]
   chart.py note <sha256> --shows "..." [--conclusion "..."] [--source "..."] [--clear <field>] [--incident <id>]
   chart.py list [--incident <id>]
   chart.py page [--incident <id>]       (prints the charts page as Markdown, not JSON)
@@ -219,15 +219,28 @@ def keep(
     """Keep the chart for its incident with how it was drawn (ADR 0031), and say so in the result."""
     data = out.read_bytes()
     result["sha256"] = hashlib.sha256(data).hexdigest()
+    result["title"] = provenance["title"]
     if state is None:
         result["kept_for"] = None
         if sre_common.from_chat() and not sre_common.read_only():
             result["note"] = "not kept for an incident; pass --incident <id> to put it on the incident's charts page"
         return result
     provenance = {**provenance, "drawn_at": sre_common.iso_utc(sre_common.utc_now()), "file": str(out)}
-    chart_records.keep_drawn(state["id"], data, provenance, doc)
+    digest = chart_records.keep_drawn(state["id"], data, provenance, doc)
+    # The stored title, which may be numbered: the one to name the chart by.
+    result["title"] = chart_records.load_records(state["id"])[digest].get("title")
     result["kept_for"] = state["id"]
     return result
+
+
+def nagios_title(args: argparse.Namespace, timet: int, doc: dict[str, Any]) -> str:
+    """'<host> <service> (<period> to <window end>)' in the site's time zone, so two draws differ by name."""
+    from zoneinfo import ZoneInfo  # noqa: PLC0415  pylint: disable=import-outside-toplevel
+
+    zone = ZoneInfo((doc.get("incident") or {}).get("timezone") or "UTC")
+    window = f" ({args.period} to {datetime.fromtimestamp(timet, zone):%d %b %H:%M})"
+    # A long host or service name is cut, never the window end.
+    return share.clean_title(f"{args.host} {args.service}")[: share.MAX_TITLE - len(window)] + window
 
 
 def cmd_prom(args: argparse.Namespace, doc: dict[str, Any]) -> dict[str, Any]:
@@ -343,7 +356,7 @@ def cmd_nagios(args: argparse.Namespace, doc: dict[str, Any]) -> dict[str, Any]:
     )
     provenance = {
         "kind": "nagios",
-        "title": share.clean_title(f"{args.host} {args.service} ({args.period})"),
+        "title": share.clean_title(args.title) if args.title else nagios_title(args, timet, doc),
         "how": how,
         "source": f"nagiosgraph, through the status page's signed graph proxy ({without_userinfo(proxy['url'])})",
         "window": {"period": args.period, "at": iso(timet)},
@@ -403,6 +416,7 @@ def build_parser() -> argparse.ArgumentParser:
     nagios.add_argument("service", help="exact service name, as Nagios shows it")
     nagios.add_argument("--period", choices=PERIODS, default="day")
     nagios.add_argument("--at", default="now", help="window end: now, a Unix time, ISO 8601, or a duration ago")
+    nagios.add_argument("--title", help="chart title (default: host, service, period and window end)")
     nagios.add_argument("-o", "--output", required=True, help=".png under the evidence or temp directory")
     nagios.add_argument("--incident", help=INCIDENT_HELP)
     nagios.set_defaults(func=cmd_nagios)
