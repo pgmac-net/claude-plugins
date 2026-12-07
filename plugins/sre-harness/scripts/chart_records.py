@@ -196,12 +196,22 @@ def unique_title(incident_id: str, title: str, digest: str) -> str:
     return candidate
 
 
+def _name(record: dict[str, Any], incident_id: str, title: str, digest: str) -> None:
+    """Store 'title' made unique, keeping what was given when numbering changed it (the page says so)."""
+    record["title"] = unique_title(incident_id, title, digest)
+    if record["title"] != title:
+        record["given_title"] = title
+    else:
+        record.pop("given_title", None)
+
+
 def keep_drawn(incident_id: str, data: bytes, provenance: dict[str, Any], doc: dict[str, Any]) -> str:
     """Keep a chart chart.py drew, with its provenance. Returns its sha256.
 
     The provenance holds what was typed (a query, a host, a title) and site URLs; every string in it is
     redacted before it is stored, so a secret pasted into a query never reaches the page. Drawing the same
-    image again keeps what the agent already wrote about it, its title and the first time it was drawn.
+    image again keeps what the agent already wrote about it, the first time it was drawn, and its title with the
+    command and window that go with it, so the redraw command never disagrees with the heading.
     """
     digest = hashlib.sha256(data).hexdigest()
     if image_files.sniff(data[:16]) != "png":
@@ -214,9 +224,9 @@ def keep_drawn(incident_id: str, data: bytes, provenance: dict[str, Any], doc: d
         if earlier.get(field):
             record[field] = earlier[field]
     if earlier.get("kind") in DRAWN_KINDS and earlier.get("title"):
-        record["title"] = earlier["title"]
+        record.update({key: earlier[key] for key in ("title", "given_title", "how", "window") if key in earlier})
     elif record.get("title"):
-        record["title"] = unique_title(incident_id, record["title"], digest)
+        _name(record, incident_id, record["title"], digest)
     _write_record(incident_id, record)
     return digest
 
@@ -279,11 +289,13 @@ def note(  # noqa: PLR0913  pylint: disable=too-many-arguments
         raise SiteError("chart.py drew this chart and recorded its source and title; only --shows and --conclusion")
     for field in clear:
         record.pop(field, None)
+        if field == "title":
+            record.pop("given_title", None)
     for field, value in given_values.items():
         if value is not None:
             record[field] = clean_text(value, doc, NOTE_FIELDS[field])
     if title is not None:
-        record["title"] = unique_title(incident_id, record["title"], digest)
+        _name(record, incident_id, record["title"], digest)
     record["noted_at"] = sre_common.iso_utc(sre_common.utc_now())
     _write_record(incident_id, record)
     return record
@@ -393,8 +405,10 @@ def _entry(number: int, record: dict[str, Any], incident_id: str, timezone: str)
         f"- **When:** {_when(drawn, timezone)}" + ("" if record.get("drawn_at") else " (when it was kept)"),
         f"- **Shown in chat:** {'yes' if record['shown'] else 'no'}",
         f"- **How it was made:** {_how(record)}",
-        f"- **Where it came from:** {_source(record)}",
     ]
+    if record.get("given_title"):
+        lines.append(f'- **Numbered on this page:** the title "{md(record["given_title"])}" was already used.')
+    lines.append(f"- **Where it came from:** {_source(record)}")
     window = _window(record, timezone)
     if window:
         lines.append(f"- **Window:** {window}")

@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import re
+import shlex
 import struct
 import subprocess  # noqa: S404 - git init in a temp directory
 import tempfile
@@ -418,6 +419,80 @@ def test_the_list_and_page_name_each_chart_distinctly(tmp_path, monkeypatch):
     assert sorted(line.split(". ", 1)[1] for line in headings) == sorted(
         [f"load · `{one[:8]}`", f"load \\(2\\) · `{two[:8]}`"]
     )
+
+
+# --- the redraw command carries the title (homelabia#480) --------------------------------------
+
+
+def prom(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, title: str | None) -> dict:
+    series = [{"metric": {}, "values": [[1, "1"], [2, "1"]]}]
+    monkeypatch.setattr(chart, "range_query", lambda *args: series)
+    monkeypatch.setattr(chart.slo, "read_token", lambda settings: "t")
+    doc = {**doc_with(tmp_path), "slo": {"url": "https://prom.example.com"}}
+    args = argparse.Namespace(
+        query="up", since="1h", until="now", step=None, title=title, incident=INCIDENT,
+        output=str(tmp_path / "tmp" / "p.png"),
+    )  # fmt: skip
+    return chart.cmd_prom(args, doc)
+
+
+def kept(digest: str) -> dict[str, Any]:
+    return chart_records.load_records(INCIDENT)[digest]
+
+
+@pytest.mark.parametrize("draw", [prom, lambda t, m, title: nagios(t, m, INCIDENT, title=title)])
+def test_the_command_that_redraws_a_chart_carries_the_title_given(tmp_path, monkeypatch, draw):
+    open_incident()
+    record = kept(draw(tmp_path, monkeypatch, 'load "before" the fix')["sha256"])
+    assert shlex.split(record["how"])[-2:] == ["--title", 'load "before" the fix']
+    assert "given_title" not in record
+
+
+@pytest.mark.parametrize("draw", [prom, lambda t, m, title: nagios(t, m, INCIDENT, title=title)])
+def test_a_default_title_is_not_in_the_command(tmp_path, monkeypatch, draw):
+    open_incident()
+    assert "--title" not in kept(draw(tmp_path, monkeypatch, None)["sha256"])["how"]
+
+
+def test_a_numbered_title_keeps_what_was_given_and_the_page_says_so(tmp_path, monkeypatch):
+    open_incident()
+    first = nagios(tmp_path, monkeypatch, INCIDENT, data=png(salt=b"g1"), title="load")["sha256"]
+    second = nagios(tmp_path, monkeypatch, INCIDENT, data=png(salt=b"g2"), title="load")["sha256"]
+    assert "given_title" not in kept(first)
+    assert (kept(second)["title"], kept(second)["given_title"]) == ("load (2)", "load")
+    assert kept(second)["how"].endswith("--title load")
+    page = chart_records.render_page(INCIDENT)
+    line = '- **Numbered on this page:** the title "load" was already used.'
+    assert page.count("Numbered on this page") == 1 and line in page
+    nagios(tmp_path, monkeypatch, INCIDENT, data=png(salt=b"g2"), title="load")
+    assert kept(second)["given_title"] == "load"
+
+
+def test_redrawing_the_same_image_keeps_the_command_that_matches_its_title(tmp_path, monkeypatch):
+    open_incident()
+    digest = nagios(tmp_path, monkeypatch, INCIDENT, title="load", at="2026-12-01T10:00:00Z")["sha256"]
+    before = kept(digest)
+    nagios(tmp_path, monkeypatch, INCIDENT, title="renamed", at="2026-12-01T11:00:00Z")
+    after = kept(digest)
+    assert (after["title"], after["how"], after["window"]) == (before["title"], before["how"], before["window"])
+
+
+def test_a_shared_images_numbered_title_is_explained_and_cleared_with_it(tmp_path, monkeypatch):
+    open_incident()
+    nagios(tmp_path, monkeypatch, INCIDENT, title="load")
+    digest = posted(INCIDENT, png(salt=b"g3"))
+    assert chart_records.note(INCIDENT, digest, {}, title="load")["given_title"] == "load"
+    assert "given_title" not in chart_records.note(INCIDENT, digest, {}, title="other")
+    chart_records.note(INCIDENT, digest, {}, title="load")
+    assert "given_title" not in chart_records.note(INCIDENT, digest, {}, clear=("title",))
+
+
+def test_a_secret_in_a_title_is_in_neither_the_command_nor_the_given_title(tmp_path, monkeypatch):
+    open_incident()
+    nagios(tmp_path, monkeypatch, INCIDENT, data=png(salt=b"s1"), title=f"x {TOKEN}")
+    digest = nagios(tmp_path, monkeypatch, INCIDENT, data=png(salt=b"s2"), title=f"x {TOKEN}")["sha256"]
+    record = kept(digest)
+    assert record["given_title"] and TOKEN not in json.dumps(record)
 
 
 def test_the_note_command_needs_an_incident_under_the_gateway(site, capsys, monkeypatch):
