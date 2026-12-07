@@ -158,7 +158,8 @@ async def test_a_turn_that_fails_is_reported_and_frees_the_slot(state):
     log = {"fail_starts": 1}
     gateway, chat, desk, *_ = make(state, [], log, [issue()])
     await poll(gateway)
-    assert "It did not finish: RuntimeError" in chat.texts()[-1]
+    assert any("It did not finish: RuntimeError" in text for text in chat.texts())
+    assert "Security triage paused until" in chat.texts()[-1]
     assert not desk.running
     assert gateway._live == 0 and not gateway._slots.locked()  # pylint: disable=protected-access
     await gateway.shutdown()
@@ -168,7 +169,7 @@ async def test_a_turn_error_is_reported(state):
     gateway, chat, *_ = make(state, [[TurnEnd("s", "usage limit")]], {}, [issue()])
     gateway.settings.state_dir.mkdir(parents=True, exist_ok=True)
     await poll(gateway)
-    assert "0 of 1 issue(s) commented" in chat.texts()[-1]
+    assert any("0 of 1 issue(s) commented" in text for text in chat.texts())
     await gateway.shutdown()
 
 
@@ -824,4 +825,119 @@ async def test_status_says_what_holds_it(state):
     clock.now += 3600
     facts = gateway._security_facts()  # pylint: disable=protected-access
     assert "an outage is being worked" in facts.held and "(for 1h 0m)" in facts.held
+    await gateway.shutdown()
+
+
+# --- a session that never read its batch gives it back (homelabia#473) ----------------
+
+LIMIT = "API error 429, api_error"
+
+
+def reads(error=None):
+    """A session that called a tool, as the agent does first, and then ended."""
+    return [ToolCall("t", "Bash", {"command": "echo"}), TurnEnd("s", error)]
+
+
+def started(log):
+    return len(log.get("policies", []))
+
+
+async def test_an_error_before_any_tool_call_gives_the_attempt_back_and_pauses(state):
+    log = {}
+    gateway, chat, desk, clock, *_ = make(state, [[TurnEnd("s", LIMIT)]], log, [issue()])
+    await poll(gateway)
+    assert desk.state.attempts == {} and desk.state.last_attempt == {}
+    assert desk.state.count == 0 and desk.state.cooldowns == {}
+    assert desk.paused_until == clock.now + 3600 and desk.pause_strikes == 1
+    assert any("Security triage paused until" in text and LIMIT in text for text in chat.texts())
+    await poll(gateway)  # paused: nothing starts
+    assert started(log) == 1
+    await gateway.shutdown()
+
+
+async def test_the_pause_doubles_to_four_hours_and_a_read_ends_it(state):
+    log = {}
+    script = [[TurnEnd("s", LIMIT)] for _ in range(4)] + [reads()]
+    gateway, _chat, desk, clock, *_ = make(state, script, log, [issue()])
+    for wait in (3600, 7200, 14400, 14400):
+        await poll(gateway)
+        assert desk.paused_until == clock.now + wait
+        clock.now += wait + 1
+    await poll(gateway)
+    assert started(log) == 5 and desk.paused_until is None and desk.pause_strikes == 0
+    await gateway.shutdown()
+
+
+async def test_an_error_after_a_tool_call_still_counts_and_three_give_up(state):
+    log = {}
+    script = [reads("boom") for _ in range(3)]
+    gateway, chat, desk, *_ = make(state, script, log, [issue()], config={"cooldown_minutes": 0})
+    for _ in range(4):
+        await poll(gateway)
+    assert desk.state.attempts == {"example/tracker#1": 3} and desk.paused_until is None
+    assert sum("gave up after 3 sessions" in text for text in chat.texts()) == 1
+    await gateway.shutdown()
+
+
+async def test_a_session_that_ends_without_an_error_counts(state):
+    gateway, _chat, desk, *_ = make(state, [[]], {}, [issue()])
+    await poll(gateway)
+    assert desk.state.attempts == {"example/tracker#1": 1} and desk.paused_until is None
+    await gateway.shutdown()
+
+
+async def test_an_urgent_triage_that_never_read_its_batch_gives_it_back(state):
+    log = {}
+    gateway, chat, desk, clock, *_ = make(state, [[TurnEnd("s", LIMIT)]], log, [issue(priority="urgent")])
+    await poll(gateway)
+    assert desk.state.attempts == {} and desk.state.count == 0
+    assert desk.paused_until == clock.now + 3600
+    assert any("Security triage paused until" in text for text in chat.texts())
+    await gateway.shutdown()
+
+
+@pytest.mark.parametrize("age", [None, 8 * 86400, 6 * 86400])
+async def test_a_given_up_issue_is_tried_again_after_a_week(state, age):
+    log = {}
+    gateway, _chat, desk, clock, *_ = make(state, [[]], log, [issue()], config={"cooldown_minutes": 0})
+    ref = "example/tracker#1"
+    desk.state.attempts, desk.state.gave_up = {ref: 3}, [ref]
+    if age is not None:
+        desk.state.last_attempt = {ref: clock.now - age}
+    await poll(gateway)
+    if age == 6 * 86400:
+        assert started(log) == 0 and desk.state.attempts == {ref: 3} and desk.state.gave_up == [ref]
+    else:  # a week old, or with no time kept (state written before 0.34.0)
+        assert started(log) == 1 and desk.state.attempts == {ref: 1} and desk.state.gave_up == []
+    await gateway.shutdown()
+
+
+def test_state_written_before_the_last_attempt_was_kept_still_loads(tmp_path):
+    path = tmp_path / "security.json"
+    path.write_text(json.dumps({"v": 1, "attempts": {"a#1": 3}, "gave_up": ["a#1"], "day": "", "count": 0}))
+    state = SecurityState.load(path)
+    assert state.attempts == {"a#1": 3} and state.last_attempt == {}
+    state.last_attempt["a#1"] = 5.0
+    state.save()
+    assert SecurityState.load(path).last_attempt == {"a#1": 5.0}
+
+
+async def test_status_says_when_security_triage_is_paused(state):
+    gateway, _chat, desk, clock, *_ = make(state, [[TurnEnd("s", LIMIT)]], {}, [issue()])
+    await poll(gateway)
+    facts = gateway._security_facts()  # pylint: disable=protected-access
+    assert facts.paused == desk.paused_text() and facts.paused is not None
+    assert "paused until" in facts.block
+    clock.now += 3601
+    assert gateway._security_facts().paused is None  # pylint: disable=protected-access
+    await gateway.shutdown()
+
+
+async def test_a_failing_drill_does_not_pause_security_triage(state):
+    log = {"fail_starts": 1}
+    gateway, _chat, desk, *_ = make(state, [], log, [])
+    desk.feed.drills["example/site#3"] = issue(3)
+    await gateway.on_command(Command("incident", OWNER, HUB, "drill security example/site#3"))
+    await settle(40)
+    assert desk.paused_until is None and desk.pause_strikes == 0 and desk.state.attempts == {}
     await gateway.shutdown()

@@ -79,6 +79,7 @@ class Security:
     gave_up: list[str] = field(default_factory=list)
     block: str | None = None
     held: str | None = None
+    paused: str | None = None
 
 
 @dataclass
@@ -269,6 +270,8 @@ class _Writer:
             lines.append(f"Running: {', '.join(plain(project) for project in section.running)}")
         if section.held:
             lines.append(f"Held back: {plain(section.held)}")
+        if section.paused:
+            lines.append(f"Paused until {plain(section.paused)}, after an error before it read its issues")
         if section.gave_up:
             lines.append(f"Given up on: {', '.join(plain(ref) for ref in section.gave_up)}")
         return lines

@@ -221,6 +221,10 @@ def test_security_triage_shows_its_cap_and_what_was_given_up():
     assert "Running: host-a" in text
     assert "Given up on: example-org/x#4" in text
     assert "Held back" not in text
+    assert "Paused until" not in text
+    assert "Paused until 12:30, after an error before it read its issues" in render(
+        facts(security=Security(True, 10, paused="12:30"))
+    )
     held = render(facts(security=Security(True, 10, held="an outage is being worked: catalog-1 (for 6h 0m)")))
     assert "Held back: an outage is being worked: catalog-1 (for 6h 0m)" in held
     assert "Disabled" in render(facts(security=Security(False, 10)))
