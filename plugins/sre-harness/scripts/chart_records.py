@@ -34,7 +34,7 @@ from sre_common import SiteError
 MAX_TEXT = 1000
 MAX_TITLE = 200
 # What 'chart.py note' writes or clears, with the most characters each may hold.
-NOTE_FIELDS = {"shows": MAX_TEXT, "conclusion": MAX_TEXT, "source": MAX_TEXT, "title": MAX_TITLE}
+NOTE_FIELDS = {"shows": MAX_TEXT, "conclusion": MAX_TEXT, "source": MAX_TEXT, "how": MAX_TEXT, "title": MAX_TITLE}
 FULL_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 PREFIX = re.compile(r"^[0-9a-f]{8,64}$")
 RECORD_NAME = re.compile(r"^([0-9a-f]{64})\.json$")
@@ -259,16 +259,18 @@ def note(  # noqa: PLR0913  pylint: disable=too-many-arguments
     shows: str | None = None,
     conclusion: str | None = None,
     source: str | None = None,
+    how: str | None = None,
     title: str | None = None,
     clear: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    """Write what an image shows, what it concludes and, for an image chart.py did not draw, where it came from.
+    """Write what an image shows, what it concludes and, for an image chart.py did not draw, how and from what
+    it was made.
 
     Each field given replaces the one before and each named in 'clear' is removed; the rest are kept. A field
     cannot be both. A chart chart.py drew keeps the provenance the script recorded: the agent can neither
     restate it nor remove it. Clearing needs an existing record, so a wrong digest never makes an empty one.
     """
-    given_values = {"shows": shows, "conclusion": conclusion, "source": source, "title": title}
+    given_values = {"shows": shows, "conclusion": conclusion, "source": source, "how": how, "title": title}
     setting = {field for field, value in given_values.items() if value is not None}
     if not setting and not clear:
         raise SiteError("say what the image shows (--shows), what it concludes (--conclusion) or where it came from")
@@ -285,8 +287,10 @@ def note(  # noqa: PLR0913  pylint: disable=too-many-arguments
             raise SiteError(f"nothing to clear: no record for {digest[:12]} in {incident_id}")
         record = {"sha256": digest, "incident": incident_id, "kind": "other"}
     drawn = record.get("kind") in DRAWN_KINDS
-    if drawn and (setting | set(clear)) & {"source", "title"}:
-        raise SiteError("chart.py drew this chart and recorded its source and title; only --shows and --conclusion")
+    if drawn and (setting | set(clear)) & {"source", "how", "title"}:
+        raise SiteError(
+            "chart.py drew this chart and recorded its source, title and how; only --shows and --conclusion"
+        )
     for field in clear:
         record.pop(field, None)
         if field == "title":
@@ -336,6 +340,7 @@ def listing(incident_id: str) -> list[dict[str, Any]]:
             "described": bool(record.get("shows")),
             "concluded": bool(record.get("conclusion")),
             "source_known": record.get("kind") in DRAWN_KINDS or bool(record.get("source")),
+            "how_known": record.get("kind") in DRAWN_KINDS or bool(record.get("how")),
             # Where chart.py wrote it: the agent's copy to look at and, for the review, to copy from.
             "file": record.get("file"),
         }
@@ -368,9 +373,10 @@ def when(iso: str | None, timezone: str) -> str:
 
 
 def _how(record: dict[str, Any]) -> str:
-    if record.get("kind") in DRAWN_KINDS and record.get("how"):
-        return code(record["how"])
-    return "not drawn by chart.py"
+    drawn = record.get("kind") in DRAWN_KINDS
+    if record.get("how"):
+        return code(record["how"]) + ("" if drawn else " (as the agent stated it)")
+    return "not recorded" if drawn else "not drawn by chart.py; not stated"
 
 
 def _source(record: dict[str, Any]) -> str:

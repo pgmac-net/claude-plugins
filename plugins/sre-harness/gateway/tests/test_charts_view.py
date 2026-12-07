@@ -99,7 +99,7 @@ async def test_the_first_chart_makes_the_canvas_and_later_ones_edit_it():
 async def test_each_chart_says_how_it_was_made_where_from_and_what_it_shows():
     one = drawn(b"1", title="load day", shows="load stays low", conclusion="not a load problem")
     two = posted(b"2")
-    harness.chart_records.note(INCIDENT, two, {}, title="sar run queue", source="sargraph on macro")
+    harness.chart_records.note(INCIDENT, two, {}, title="sar run queue", source="sar data of web01")
     c = conv(image_links={two: "https://example.slack.com/files/U1/F2/x.png"})
     chat = FakeChat()
     await view(chat).refresh(c)
@@ -110,9 +110,10 @@ async def test_each_chart_says_how_it_was_made_where_from_and_what_it_shows():
     assert "**Source:** nagiosgraph" in text and "**Posted:** no" in text
     assert "**What it shows:** load stays low" in text and "**Conclusion:** not a load problem" in text
     assert "**Posted:** [yes, see the image](https://example.slack.com/files/U1/F2/x.png)" in text
-    assert "**Source:** not drawn by chart.py" in text
+    assert "**Source:** sar data of web01 (as the agent stated it)" in text
+    assert "**How it was made:** not stated" in text
     assert "**What it shows:** _not described_" in text
-    assert PROXY not in text and "sargraph on macro" not in text
+    assert PROXY not in text
     assert "2 chart(s): 1 posted here, 1 not posted; 1 not described." in text
 
 
@@ -200,6 +201,83 @@ async def test_a_deleted_canvas_is_made_again():
     del chat.canvases["CV1"]
     assert await view(chat).refresh(c) is None
     assert c.charts_canvas == "CV2" and not c.charts_fallback
+
+
+# --- the title, and images chart.py did not draw (homelabia#482) -----------------------------------
+
+
+@pytest.mark.parametrize(("drill", "title"), [(False, f"Charts: {INCIDENT}"), (True, f"Charts: {INCIDENT} (DRILL)")])
+async def test_a_new_canvas_is_titled(state, drill, title):
+    write_incident(state, drill=drill)
+    drawn(b"1")
+    chat, c = FakeChat(), conv()
+    await view(chat).refresh(c)
+    assert chat.canvas_titles == {"CV1": title} and c.charts_titled
+    drawn(b"2", title="more")
+    await view(chat).refresh(c)
+    assert chat.renames == 0
+
+
+@pytest.mark.usefixtures("incident")
+async def test_a_canvas_made_before_titles_is_renamed_once():
+    drawn(b"1")
+    chat, c = FakeChat(), conv(charts_canvas="CV7")
+    chat.canvases["CV7"] = "old"
+    shown = view(chat)
+    await shown.refresh(c)
+    assert chat.canvas_titles == {"CV7": f"Charts: {INCIDENT}"} and c.charts_titled and chat.renames == 1
+    chat.canvas_titles["CV7"] = "a person's name for it"
+    drawn(b"2", title="more")
+    await shown.refresh(c)
+    assert chat.renames == 1 and chat.canvas_titles["CV7"] == "a person's name for it"
+
+
+@pytest.mark.usefixtures("incident")
+async def test_a_refused_rename_does_not_stop_the_update_and_is_not_retried():
+    drawn(b"1")
+    chat, c = FakeChat(refuse_rename="not_allowed"), conv(charts_canvas="CV7")
+    chat.canvases["CV7"] = "old"
+    assert await view(chat).refresh(c) is None
+    assert chat.canvases["CV7"].startswith("# Charts") and c.charts_titled and not c.charts_fallback
+    await view(chat).refresh(c)
+    assert chat.renames == 1
+
+
+@pytest.mark.usefixtures("incident")
+async def test_an_image_made_another_way_shows_how_and_from_what():
+    digest = posted(b"sar")
+    harness.chart_records.note(
+        INCIDENT, digest, {}, source="sar data of web01", how="sar -A -f sa08 > a.txt; sargraph graph a.txt -o x.png"
+    )
+    chat = FakeChat()
+    await view(chat).refresh(conv())
+    text = chat.canvases["CV1"]
+    stated = "(as the agent stated it)"
+    assert f"**How it was made:** `sar -A -f sa08 › a.txt; sargraph graph a.txt -o x.png` {stated}" in text
+    assert f"**Source:** sar data of web01 {stated}" in text
+
+
+@pytest.mark.usefixtures("incident")
+async def test_stated_how_and_source_are_redacted_whole_and_made_inert():
+    digest = posted(b"sar2")
+    harness.chart_records.note(INCIDENT, digest, {}, source="<!channel> see https://e.example/x", how=f"curl {HELD}")
+    chat = FakeChat()
+    await view(chat).refresh(conv())
+    text = chat.canvases["CV1"]
+    assert HELD not in text and "**How it was made:** \\[redacted\\]" in text
+    assert "<" not in text and "`https://e.example/x`" in text
+
+
+@pytest.mark.parametrize(
+    "given", ["see `https://x.example/y` now", "see https://x.example/y.", "(https://x.example/y), then"]
+)
+@pytest.mark.usefixtures("incident")
+async def test_a_url_ends_before_a_backtick_or_punctuation(given):
+    drawn(b"1", shows=given)
+    chat = FakeChat()
+    await view(chat).refresh(conv())
+    text = chat.canvases["CV1"]
+    assert "`https://x.example/y`" in text and "y'" not in text
 
 
 # --- the fallback -------------------------------------------------------------------------------
@@ -315,10 +393,12 @@ def test_switch():
 
 def test_a_restart_keeps_the_canvas_and_the_links(tmp_path):
     store = Store(tmp_path / "conversations.json")
-    store.save([conv(charts_canvas="CV1", charts_ts="1.0", charts_fallback=True, image_links={"a" * 64: "https://x"})])
+    kept = conv(charts_canvas="CV1", charts_ts="1.0", charts_fallback=True, image_links={"a" * 64: "https://x"})
+    kept.charts_titled = True
+    store.save([kept])
     (loaded,) = store.load()
     assert (loaded.charts_canvas, loaded.charts_ts, loaded.charts_fallback) == ("CV1", "1.0", True)
-    assert loaded.image_links == {"a" * 64: "https://x"}
+    assert loaded.image_links == {"a" * 64: "https://x"} and loaded.charts_titled
 
 
 def test_which_commands_refresh():

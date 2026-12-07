@@ -39,7 +39,8 @@ REDACTED = "[redacted]"
 SOURCE_KINDS = {"prom": "Prometheus", "nagios": "nagiosgraph"}
 MAX_LINKS = 500
 # What Slack would turn into a link on its own: a scheme URL, or a www. address.
-URL_LIKE = re.compile(r"((?:[a-z][a-z0-9+.-]*://|www\.)\S+)", re.IGNORECASE)
+URL_LIKE = re.compile(r"((?:[a-z][a-z0-9+.-]*://|www\.)[^\s`'\"<>‹›]*[^\s`'\"<>‹›.,;:!?)\]])", re.IGNORECASE)
+STATED = " (as the agent stated it)"
 
 
 def enabled(env: dict[str, str]) -> bool:
@@ -89,18 +90,36 @@ def _posted(record: dict[str, Any], links: dict[str, str]) -> str:
     return "yes"
 
 
+def _made(record: dict[str, Any], scrub: Callable[[str], str]) -> str:
+    """chart.py's own redraw command; for an image made another way, the commands as the agent stated them."""
+    drawn = record.get("kind") in harness.chart_records.DRAWN_KINDS
+    if record.get("how"):
+        return _code(record["how"], scrub) + ("" if drawn else STATED)
+    return "not recorded" if drawn else "not stated"
+
+
+def _from(record: dict[str, Any], scrub: Callable[[str], str]) -> str:
+    """A drawn chart names its source kind only, never a URL; another image says what the agent stated."""
+    if record.get("kind") in SOURCE_KINDS:
+        return SOURCE_KINDS[record["kind"]]
+    return _shown(record["source"], scrub) + STATED if record.get("source") else "not stated"
+
+
+def _title(incident_id: str, drill: bool) -> str:
+    return f"Charts: {incident_id}" + (" (DRILL)" if drill else "")
+
+
 def _entry(number: int, record: dict[str, Any], links: dict[str, str], timezone: str, scrub: Callable) -> str:
     sha = harness.chart_records.code(record["sha256"][:8])
     title = _shown(record["title"], scrub) if record.get("title") else f"image {sha}"
-    drawn = record.get("kind") in harness.chart_records.DRAWN_KINDS
     when = record.get("drawn_at") or record.get("seen_at")
     lines = [
         f"## {number}\\. {title}" + (f" · {sha}" if record.get("title") else ""),
         "",
         f"- **When:** {harness.chart_records.when(when, timezone)}",
         f"- **Posted:** {_posted(record, links)}",
-        f"- **How it was made:** {_code(record['how'], scrub) if drawn and record.get('how') else 'not by chart.py'}",
-        f"- **Source:** {SOURCE_KINDS.get(record.get('kind', ''), 'not drawn by chart.py')}",
+        f"- **How it was made:** {_made(record, scrub)}",
+        f"- **Source:** {_from(record, scrub)}",
         "",
         f"**What it shows:** {_shown(record['shows'], scrub) if record.get('shows') else '_not described_'}",
         "",
@@ -124,7 +143,7 @@ def render(  # noqa: PLR0913  pylint: disable=too-many-arguments
     shown = sum(1 for record in found if record["shown"])
     undescribed = sum(1 for record in found if not record.get("shows"))
     head = [
-        f"# Charts: {incident_id}" + (" (DRILL)" if drill else ""),
+        f"# {_title(incident_id, drill)}",
         "",
         "_Live: updated as charts are drawn, noted and posted. The full page is committed with the audit log._",
         "",
@@ -158,6 +177,7 @@ class ChartsView:  # pylint: disable=too-many-instance-attributes
     # Refreshes under way, kept so they are not garbage collected mid-flight.
     tasks: set[asyncio.Task] = field(default_factory=set)
     _warned: bool = False
+    _rename_warned: bool = False
     _pin_warned: bool = False
 
     def applies(self, conv: Conversation) -> bool:
@@ -192,21 +212,24 @@ class ChartsView:  # pylint: disable=too-many-instance-attributes
             return
         args = (conv.incident, found, conv.image_links, self.timezone, self.scrub)
         drill = bool(state.get("drill"))
-        if not conv.charts_fallback and await self._canvas(conv, render(*args, drill=drill)):
+        title = _title(conv.incident, drill)
+        if not conv.charts_fallback and await self._canvas(conv, render(*args, drill=drill), title):
             return
         await self._message(conv, render(*args, drill=drill, limit=MESSAGE_LIMIT))
 
-    async def _canvas(self, conv: Conversation, text: str) -> bool:
+    async def _canvas(self, conv: Conversation, text: str, title: str) -> bool:
         """Write the canvas; False when the platform refuses it, and from then on this channel uses a message."""
         try:
             if conv.charts_canvas:
                 try:
                     await self.chat.edit_canvas(conv.charts_canvas, text)
+                    await self._name(conv, title)
                     return True
                 except CanvasGone:
                     conv.charts_canvas = ""
                     self.save()
-            conv.charts_canvas = await self.chat.create_channel_canvas(conv.channel, text)
+            conv.charts_canvas = await self.chat.create_channel_canvas(conv.channel, text, title)
+            conv.charts_titled = True
             self.save()
             return True
         except CanvasRefused as exc:
@@ -216,6 +239,17 @@ class ChartsView:  # pylint: disable=too-many-instance-attributes
             conv.charts_fallback = True
             self.save()
             return False
+
+    async def _name(self, conv: Conversation, title: str) -> None:
+        """Title a canvas made without one, once: a failure never stops the update and is not retried."""
+        if conv.charts_titled:
+            return
+        renamed = await asyncio.gather(self.chat.rename_canvas(conv.charts_canvas, title), return_exceptions=True)
+        if isinstance(renamed[0], Exception) and not self._rename_warned:
+            self._rename_warned = True
+            log.warning("could not title the live charts canvas (%s)", type(renamed[0]).__name__)
+        conv.charts_titled = True
+        self.save()
 
     async def _message(self, conv: Conversation, text: str) -> None:
         """The fallback: one pinned message, edited in place."""

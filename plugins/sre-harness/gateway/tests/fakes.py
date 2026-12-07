@@ -220,9 +220,12 @@ class FakeChat:  # pylint: disable=too-many-instance-attributes,too-many-public-
     views: dict[str, str] = field(default_factory=dict)
     refuse_canvas: str = ""
     fail_view: bool = False
+    canvas_titles: dict[str, str] = field(default_factory=dict)
+    renames: int = 0
+    refuse_rename: str = ""
     _canvas: int = 0
 
-    async def create_channel_canvas(self, channel: str, markdown: str) -> str:
+    async def create_channel_canvas(self, channel: str, markdown: str, title: str) -> str:
         if self.refuse_canvas:
             raise CanvasRefused(self.refuse_canvas)
         if channel in self.canvas_channels and self.canvas_channels[channel] in self.canvases:
@@ -231,6 +234,7 @@ class FakeChat:  # pylint: disable=too-many-instance-attributes,too-many-public-
         canvas_id = f"CV{self._canvas}"
         self.canvases[canvas_id] = markdown
         self.canvas_channels[channel] = canvas_id
+        self.canvas_titles[canvas_id] = title
         return canvas_id
 
     async def edit_canvas(self, canvas_id: str, markdown: str) -> None:
@@ -240,6 +244,14 @@ class FakeChat:  # pylint: disable=too-many-instance-attributes,too-many-public-
             raise CanvasGone(canvas_id)
         self.canvases[canvas_id] = markdown
         self.canvas_edits += 1
+
+    async def rename_canvas(self, canvas_id: str, title: str) -> None:
+        self.renames += 1
+        if self.refuse_rename:
+            raise CanvasRefused(self.refuse_rename)
+        if canvas_id not in self.canvases:
+            raise CanvasGone(canvas_id)
+        self.canvas_titles[canvas_id] = title
 
     async def post_view(self, place: Place, markdown: str) -> Posted:
         posted = Posted(place.channel, self._next())

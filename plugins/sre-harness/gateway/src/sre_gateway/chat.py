@@ -169,8 +169,11 @@ class ChatAdapter(Protocol):  # pylint: disable=too-many-public-methods
 
     # The live charts view (homelabia#477, ADR 0032). Its Markdown is the gateway's own, already made inert.
 
-    async def create_channel_canvas(self, channel: str, markdown: str) -> str:
-        """The channel's canvas, made with this content; its id. Raises CanvasRefused when the platform says no."""
+    async def create_channel_canvas(self, channel: str, markdown: str, title: str) -> str:
+        """The channel's canvas, made with this title and content; its id. CanvasRefused when the platform says no."""
+
+    async def rename_canvas(self, canvas_id: str, title: str) -> None:
+        """Give a canvas a title. Raises as edit_canvas does."""
 
     async def edit_canvas(self, canvas_id: str, markdown: str) -> None:
         """Replace a canvas's whole content. Raises CanvasGone when it no longer exists, CanvasRefused when the
