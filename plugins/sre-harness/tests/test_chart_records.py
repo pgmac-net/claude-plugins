@@ -246,6 +246,57 @@ def test_a_note_says_something():
         chart_records.note(INCIDENT, "a" * 64, {}, shows="   ")
 
 
+# --- how an image chart.py did not draw was made (homelabia#482) ------------------------------------
+
+COMMANDS = "sar -A -f /var/log/sysstat/sa08 > sa08.txt; sargraph graph sa08.txt -o sar.png"
+
+
+def test_a_shared_image_says_how_it_was_made():
+    open_incident()
+    digest = posted(INCIDENT, png(salt=b"how"))
+    record = chart_records.note(INCIDENT, digest, {}, how=COMMANDS)
+    assert (record["kind"], record["how"]) == ("other", COMMANDS)
+    assert chart_records.listing(INCIDENT)[0]["how_known"] is True
+    page = chart_records.render_page(INCIDENT)
+    assert f"**How it was made:** `{COMMANDS}` (as the agent stated it)" in page
+
+
+def test_a_shared_image_without_how_says_not_stated():
+    open_incident()
+    digest = posted(INCIDENT, png(salt=b"nohow"))
+    chart_records.note(INCIDENT, digest, {}, shows="s")
+    assert chart_records.listing(INCIDENT)[0]["how_known"] is False
+    assert "**How it was made:** not drawn by chart.py; not stated" in chart_records.render_page(INCIDENT)
+
+
+def test_a_drawn_charts_how_cannot_be_restated_or_cleared(tmp_path, monkeypatch):
+    open_incident()
+    digest = nagios(tmp_path, monkeypatch, INCIDENT)["sha256"]
+    before = chart_records.load_records(INCIDENT)[digest]["how"]
+    for given in ({"how": "made up"}, {"clear": ("how",)}):
+        with pytest.raises(SiteError, match="recorded its source"):
+            chart_records.note(INCIDENT, digest, {}, **given)
+    assert chart_records.load_records(INCIDENT)[digest]["how"] == before
+    assert chart_records.listing(INCIDENT)[0]["how_known"] is True
+
+
+def test_how_is_redacted_like_the_other_fields_and_can_be_cleared():
+    open_incident()
+    digest = posted(INCIDENT, png(salt=b"howclear"))
+    record = chart_records.note(INCIDENT, digest, {}, how=f"curl -H {TOKEN}\n  | sargraph")
+    assert TOKEN not in record["how"] and "\n" not in record["how"]
+    assert "how" not in chart_records.note(INCIDENT, digest, {}, clear=("how",))
+
+
+def test_the_command_takes_how(site, capsys, monkeypatch):
+    monkeypatch.setenv("SRE_HARNESS_SITE", str(site))
+    open_incident()
+    digest = posted(INCIDENT, png(salt=b"howcli"))
+    assert chart.main(["note", digest, "--incident", INCIDENT, "--how", COMMANDS]) == 0
+    capsys.readouterr()
+    assert chart_records.load_records(INCIDENT)[digest]["how"] == COMMANDS
+
+
 # --- clearing (homelabia#478) --------------------------------------------------------------------
 
 

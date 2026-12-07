@@ -201,15 +201,16 @@ Charts of an incident go on its charts page, committed with the audit log (priva
 line gives its `sha256`.
 - Once you have looked at an image of the incident, say what it shows and what you conclude: \
 `uv run {scripts}/chart.py note <sha256> --incident <id> --shows "<what it shows>" --conclusion "<what it means>"`. \
-For an image chart.py did not draw (sargraph, a fetched graph), add `--source "<how and from what it was made>"` \
-and `--title "<title>"`. Leave out `--conclusion` when it settles nothing.
+For an image chart.py did not draw (sargraph, a fetched graph), also say `--title "<title>"`, \
+`--source "<what it was made from>"` and `--how '<the exact commands that made it, in order>'` (in single quotes, \
+with double quotes inside, so the shell runs nothing in it). Leave out `--conclusion` when it settles nothing.
 - To withdraw something already written, remove it with `--clear conclusion` (or `shows`; repeatable), never \
 by overwriting it with filler.
 - When a chart changes what you believe, also add a `discovery` timeline entry in your own words naming the \
 chart by the title `chart.py` printed (add the first 8 characters of its sha256 if in doubt): the timeline is \
 public and the charts page is not, so never paste the page's text into it.
 - Before `audit.py commit`, run `uv run {scripts}/chart.py list --incident <id>` and note every image it lists \
-under `not_described`.
+under `not_described`, and add `--how` to any it shows as `how_known: false`.
 """
 
 QUESTION_MESSAGE = """\

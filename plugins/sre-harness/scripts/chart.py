@@ -11,7 +11,7 @@ Commands:
   nagios  the nagiosgraph graph of one host and service, fetched through the
           status page's signed graph proxy (monitoring[type=nagios].graph_proxy)
   note   what an image of the incident shows and what it concludes; for an
-          image chart.py did not draw, also where it came from
+          image chart.py did not draw, also where it came from and how it was made
   list    the incident's charts and shared images, and which are not described
   page    the incident's charts page, as audit.py commit will write it
 
@@ -29,7 +29,8 @@ session keeps nothing for an incident.
 Usage:
   chart.py prom '<promql>' --since 6h [--until now] [--step 60] --title "..." -o <file.png> [--incident <id>]
   chart.py nagios <host> '<service>' [--period day] [--at now] [--title "..."] -o <file.png> [--incident <id>]
-  chart.py note <sha256> --shows "..." [--conclusion "..."] [--source "..."] [--clear <field>] [--incident <id>]
+  chart.py note <sha256> --shows "..." [--conclusion "..."] [--source "..."] [--how "..."]
+                [--clear <field>] [--incident <id>]
   chart.py list [--incident <id>]
   chart.py page [--incident <id>]       (prints the charts page as Markdown, not JSON)
 
@@ -376,7 +377,13 @@ def cmd_note(args: argparse.Namespace, doc: dict[str, Any]) -> dict[str, Any]:
     if state is None:
         raise SiteError("no open incident to note the image for; pass --incident <id>")
     clear = tuple(dict.fromkeys(args.clear or ()))
-    fields = {"shows": args.shows, "conclusion": args.conclusion, "source": args.source, "title": args.title}
+    fields = {
+        "shows": args.shows,
+        "conclusion": args.conclusion,
+        "source": args.source,
+        "how": args.how,
+        "title": args.title,
+    }
     record = chart_records.note(state["id"], args.image, doc, clear=clear, **fields)
     return {
         "incident": state["id"],
@@ -430,13 +437,14 @@ def build_parser() -> argparse.ArgumentParser:
     noted.add_argument("image", help="its sha256, or at least the first 8 hex characters")
     noted.add_argument("--shows", help="what the image shows, in a sentence or two")
     noted.add_argument("--conclusion", help="what you conclude from it, if anything")
-    noted.add_argument("--source", help="for an image chart.py did not draw: how and from what it was made")
+    noted.add_argument("--source", help="for an image chart.py did not draw: what it was made from")
+    noted.add_argument("--how", help="for an image chart.py did not draw: the exact commands that made it")
     noted.add_argument("--title", help="for an image chart.py did not draw: a title for the charts page")
     noted.add_argument(
         "--clear",
         action="append",
         choices=tuple(chart_records.NOTE_FIELDS),
-        help="remove what was written for a field (repeatable); source and title only for images not drawn here",
+        help="remove what was written for a field (repeatable); source, how and title only for images not drawn here",
     )
     noted.add_argument("--incident", help="<repo-alias>-<number> (default outside chat: the current incident)")
     noted.set_defaults(func=cmd_note)

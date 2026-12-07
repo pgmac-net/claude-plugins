@@ -47,6 +47,7 @@ class Conversation:  # pylint: disable=too-many-instance-attributes  # a persist
     charts_canvas: str = ""
     charts_ts: str = ""
     charts_fallback: bool = False
+    charts_titled: bool = False  # its title was set (homelabia#482): once, so a person's rename stays
     image_links: dict[str, str] = field(default_factory=dict)
 
 

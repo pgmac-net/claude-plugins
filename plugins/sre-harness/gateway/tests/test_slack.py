@@ -507,10 +507,14 @@ def canvas_adapter(create_error: str | None = None, edit_error: str | None = Non
 
 async def test_a_channel_canvas_is_made_and_replaced_whole_from_markdown():
     chat = canvas_adapter()
-    assert await chat.create_channel_canvas("C1", "# Charts") == "F0CANVAS"
+    assert await chat.create_channel_canvas("C1", "# Charts", "Charts: catalog-1") == "F0CANVAS"
     await chat.edit_canvas("F0CANVAS", "# Charts\n\nmore")
     (_k1, made), (_k2, edited) = chat._client.calls  # pylint: disable=protected-access
-    assert made == {"channel_id": "C1", "document_content": {"type": "markdown", "markdown": "# Charts"}}
+    assert made == {
+        "channel_id": "C1",
+        "title": "Charts: catalog-1",
+        "document_content": {"type": "markdown", "markdown": "# Charts"},
+    }
     assert edited == {
         "canvas_id": "F0CANVAS",
         "changes": [{"operation": "replace", "document_content": {"type": "markdown", "markdown": "# Charts\n\nmore"}}],
@@ -521,7 +525,7 @@ async def test_a_channel_canvas_is_made_and_replaced_whole_from_markdown():
 async def test_any_refused_canvas_is_canvas_refused(error):
     chat = canvas_adapter(create_error=error)
     with pytest.raises(slack.CanvasRefused, match=error):
-        await chat.create_channel_canvas("C1", "# Charts")
+        await chat.create_channel_canvas("C1", "# Charts", "Charts: catalog-1")
 
 
 @pytest.mark.parametrize(
@@ -538,6 +542,14 @@ async def test_a_failed_canvas_edit_says_whether_it_is_gone_refused_or_passing(e
     chat = canvas_adapter(edit_error=error)
     with pytest.raises(raised):
         await chat.edit_canvas("F0CANVAS", "# Charts")
+
+
+async def test_a_canvas_is_renamed_with_a_rename_change():
+    chat = canvas_adapter()
+    await chat.rename_canvas("F0CANVAS", "Charts: catalog-1")
+    ((_kind, call),) = chat._client.calls  # pylint: disable=protected-access
+    change = {"operation": "rename", "title_content": {"type": "markdown", "markdown": "Charts: catalog-1"}}
+    assert call == {"canvas_id": "F0CANVAS", "changes": [change]}
 
 
 async def test_the_fallback_view_is_one_markdown_block_sent_as_built():

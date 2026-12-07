@@ -607,12 +607,12 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods
 
     # --- the live charts view (homelabia#477, ADR 0032) ---
 
-    async def create_channel_canvas(self, channel: str, markdown: str) -> str:
+    async def create_channel_canvas(self, channel: str, markdown: str, title: str) -> str:
         """The channel's canvas (conversations.canvases.create; canvases:write). Any refusal is CanvasRefused:
         a missing scope, a canvas someone already made, or a plan that will not have one."""
         try:
             reply = await self._client.conversations_canvases_create(
-                channel_id=channel, document_content={"type": "markdown", "markdown": markdown}
+                channel_id=channel, title=title, document_content={"type": "markdown", "markdown": markdown}
             )
         except SlackApiError as exc:
             raise CanvasRefused(str(exc.response.get("error"))) from exc
@@ -623,7 +623,16 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods
 
     async def edit_canvas(self, canvas_id: str, markdown: str) -> None:
         """Replace the canvas's whole content. A passing failure (rate limit, outage) is raised as it is."""
-        change = {"operation": "replace", "document_content": {"type": "markdown", "markdown": markdown}}
+        await self._change_canvas(
+            canvas_id, {"operation": "replace", "document_content": {"type": "markdown", "markdown": markdown}}
+        )
+
+    async def rename_canvas(self, canvas_id: str, title: str) -> None:
+        await self._change_canvas(
+            canvas_id, {"operation": "rename", "title_content": {"type": "markdown", "markdown": title}}
+        )
+
+    async def _change_canvas(self, canvas_id: str, change: dict[str, Any]) -> None:
         try:
             await self._client.canvases_edit(canvas_id=canvas_id, changes=[change])
         except SlackApiError as exc:
