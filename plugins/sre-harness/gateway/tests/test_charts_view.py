@@ -144,7 +144,24 @@ async def test_agent_text_cannot_mention_link_or_format():
     text = chat.views[c.charts_ts]
     for live in ("<!channel>", "<@U1>", "[x](", "**loud**"):
         assert live not in text, live
-    assert "\\<\\!channel\\>" in text and "\\<@U1\\>" in text
+    assert "<" not in text and ">" not in text
+    assert "‹\\!channel›" in text and "‹@U1›" in text
+
+
+@pytest.mark.usefixtures("incident")
+async def test_no_control_sequence_survives_inside_a_url_or_the_redraw_command():
+    drawn(
+        b"1",
+        title="https://x<!channel>",
+        shows="https://x<https://e.example|l>",
+        how="chart.py prom 'up < 1' --title '<!here>'",
+    )
+    chat = FakeChat(refuse_canvas="missing_scope")
+    c = conv()
+    await view(chat).refresh(c)
+    text = chat.views[c.charts_ts]
+    assert "<" not in text and ">" not in text
+    assert "`chart.py prom 'up ‹ 1' --title '‹!here›'`" in text
 
 
 @pytest.mark.usefixtures("incident")
