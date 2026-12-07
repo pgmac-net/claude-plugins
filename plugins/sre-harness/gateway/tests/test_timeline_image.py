@@ -95,6 +95,40 @@ async def test_redraw_edits_the_same_message_and_deletes_the_old_file(state):
     assert chat.pins == [ts], "pinned once, not per update"
 
 
+# --- on the live charts canvas (homelabia#483) ------------------------------------------------
+
+
+@pytest.mark.usefixtures("entries")
+async def test_the_current_files_link_is_kept(state):
+    incident_file(state)
+    chat, c = FakeChat(), conv()
+    await graphic(chat, Drawn()).refresh(c)
+    assert c.timeline_link == f"https://chat.example.com/files/{c.timeline_file}/image.png"
+
+
+@pytest.mark.usefixtures("entries")
+async def test_while_a_canvas_shows_it_the_old_file_is_held_not_deleted(state):
+    incident_file(state)
+    chat = FakeChat()
+    g, c = graphic(chat, Drawn(), holds=lambda _conv: True), conv()
+    await g.refresh(c)
+    first = c.timeline_file
+    await g.refresh(c)
+    assert chat.deleted_files == [] and c.timeline_stale == [first] and first in chat.images
+    assert c.timeline_link.endswith(f"/{c.timeline_file}/image.png")
+
+
+@pytest.mark.usefixtures("entries")
+async def test_reposting_holds_the_old_file_too(state):
+    incident_file(state)
+    chat = FakeChat()
+    g, c = graphic(chat, Drawn(), holds=lambda _conv: True), conv(timeline_repost=True)
+    await g.refresh(c)
+    first = c.timeline_file
+    await g.refresh(c)
+    assert c.timeline_stale == [first] and first not in chat.deleted_files and c.timeline_link
+
+
 @pytest.mark.usefixtures("entries")
 async def test_refused_image_block_falls_back_to_repost(state):
     incident_file(state)

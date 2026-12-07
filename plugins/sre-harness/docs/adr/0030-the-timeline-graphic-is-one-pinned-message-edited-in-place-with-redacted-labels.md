@@ -21,3 +21,5 @@ Responders asked for a picture of an incident as it moves on: its stages, the mi
 **It is on unless turned off, and it never gets in the way.** `SRE_GATEWAY_TIMELINE=off` turns it off; there is no `site.yaml` key, so no schema change and no flag day. Pinning needs the `pins:write` scope; without it the message is posted unpinned and the gateway logs it once, so deploying before the app is updated degrades rather than breaks. Any failure (drawing, upload, edit, pin) is logged and becomes the conversation's last problem in `status`; it never interrupts the incident and is not retried in a loop: the next event tries again.
 
 **Not verified against Slack before merging.** The calls are tested against a fake. Whether `slack_file` image blocks show a privately uploaded file needs one drill after deployment: open, change phase, add a milestone, close, and check the pin, that the message was edited rather than reposted, and that old files are gone.
+
+**Since homelabia#483** the live charts canvas (ADR 0032) also shows the graphic, on top. A replaced file is then held until that canvas shows the new one, instead of being deleted at once.

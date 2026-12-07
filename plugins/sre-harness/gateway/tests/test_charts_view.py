@@ -14,6 +14,7 @@ from sre_gateway.agent import ToolCall, ToolOutput
 from sre_gateway.chat import Incoming
 from sre_gateway.store import Conversation, Store
 from test_gateway import OWNER, make, open_events, start_incident, write_incident  # pylint: disable=wrong-import-order
+from test_timeline_image import Drawn, incident_file  # pylint: disable=wrong-import-order
 
 INCIDENT = "incidents-7"
 HELD = "TOKEN-" + "only-the-gateway-holds-this"
@@ -104,7 +105,7 @@ async def test_each_chart_says_how_it_was_made_where_from_and_what_it_shows():
     chat = FakeChat()
     await view(chat).refresh(c)
     text = chat.canvases["CV1"]
-    assert text.startswith(f"# Charts: {INCIDENT}")
+    assert text.startswith("_Live:") and "# Charts" not in text, "the canvas title names it; no heading"
     assert f"## 1\\. load day · `{one[:8]}`" in text
     assert "`chart.py nagios macro 'Load Average' --period day --at 2026-12-07T13:07:22Z`" in text
     assert "**Source:** nagiosgraph" in text and "**Posted:** no" in text
@@ -190,7 +191,10 @@ async def test_a_drill_says_so(state):
     drawn(b"1")
     chat = FakeChat()
     await view(chat).refresh(conv())
-    assert "DRILL" in chat.canvases["CV1"].splitlines()[0]
+    assert "DRILL" in chat.canvas_titles["CV1"]
+    refused, c = FakeChat(refuse_canvas="missing_scope"), conv()
+    await view(refused).refresh(c)
+    assert "DRILL" in refused.views[c.charts_ts].splitlines()[0]
 
 
 @pytest.mark.usefixtures("incident")
@@ -238,7 +242,7 @@ async def test_a_refused_rename_does_not_stop_the_update_and_is_not_retried():
     chat, c = FakeChat(refuse_rename="not_allowed"), conv(charts_canvas="CV7")
     chat.canvases["CV7"] = "old"
     assert await view(chat).refresh(c) is None
-    assert chat.canvases["CV7"].startswith("# Charts") and c.charts_titled and not c.charts_fallback
+    assert chat.canvases["CV7"].startswith("_Live:") and c.charts_titled and not c.charts_fallback
     await view(chat).refresh(c)
     assert chat.renames == 1
 
@@ -278,6 +282,97 @@ async def test_a_url_ends_before_a_backtick_or_punctuation(given):
     await view(chat).refresh(conv())
     text = chat.canvases["CV1"]
     assert "`https://x.example/y`" in text and "y'" not in text
+
+
+# --- the timeline graphic on top (homelabia#483) ------------------------------------------------
+
+TIMELINE = "https://chat.example.com/files/T1/timeline.png"
+
+
+@pytest.mark.usefixtures("incident")
+async def test_the_canvas_is_made_with_the_timeline_before_any_chart():
+    chat, c = FakeChat(), conv(timeline_link=TIMELINE)
+    assert await view(chat).refresh(c) is None
+    text = chat.canvases[c.charts_canvas]
+    assert f"![Timeline of {INCIDENT}]({TIMELINE})" in text and "No charts yet." in text
+
+
+@pytest.mark.usefixtures("incident")
+async def test_the_timeline_comes_before_the_charts_and_is_replaced_in_place():
+    drawn(b"1", title="load day")
+    chat, c = FakeChat(), conv(timeline_link=TIMELINE)
+    shown = view(chat)
+    await shown.refresh(c)
+    text = chat.canvases[c.charts_canvas]
+    assert text.index(TIMELINE) < text.index("load day") and "No charts yet." not in text
+    c.timeline_link = "https://chat.example.com/files/T2/timeline.png"
+    await shown.refresh(c)
+    text = chat.canvases[c.charts_canvas]
+    assert "T2/timeline.png" in text and TIMELINE not in text and text.count("![Timeline") == 1
+
+
+@pytest.mark.usefixtures("incident")
+async def test_a_timeline_link_that_is_not_https_is_left_out():
+    drawn(b"1")
+    chat, c = FakeChat(), conv(timeline_link="javascript:alert(1)")
+    await view(chat).refresh(c)
+    assert "javascript" not in chat.canvases[c.charts_canvas] and "![Timeline" not in chat.canvases[c.charts_canvas]
+
+
+@pytest.mark.usefixtures("incident")
+async def test_the_fallback_message_has_no_timeline_but_keeps_its_heading():
+    drawn(b"1")
+    chat, c = FakeChat(refuse_canvas="missing_scope"), conv(timeline_link=TIMELINE)
+    await view(chat).refresh(c)
+    assert chat.views[c.charts_ts].startswith(f"# Charts: {INCIDENT}") and TIMELINE not in chat.views[c.charts_ts]
+
+
+@pytest.mark.usefixtures("incident")
+async def test_old_timeline_files_go_only_after_the_canvas_shows_the_new_one(monkeypatch):
+    chat, c = FakeChat(), conv(timeline_link=TIMELINE, timeline_stale=["F-old1", "F-old2"])
+    shown = view(chat)
+    real = chat.create_channel_canvas
+
+    async def down(*_args):
+        raise RuntimeError("ratelimited")
+
+    monkeypatch.setattr(chat, "create_channel_canvas", down)
+    assert await shown.refresh(c)
+    assert chat.deleted_files == [] and c.timeline_stale == ["F-old1", "F-old2"] and not c.charts_fallback
+    monkeypatch.setattr(chat, "create_channel_canvas", real)
+    await shown.refresh(c)
+    assert chat.deleted_files == ["F-old1", "F-old2"] and c.timeline_stale == []
+
+
+@pytest.mark.usefixtures("incident")
+async def test_a_file_held_during_a_write_waits_for_the_next_one(monkeypatch):
+    chat, c = FakeChat(), conv(timeline_link=TIMELINE, timeline_stale=["F-old1"])
+    shown = view(chat)
+    real = chat.create_channel_canvas
+
+    async def slow(channel, markdown, title):
+        c.timeline_stale.append("F-during")  # a timeline redraw lands while the write is in flight
+        return await real(channel, markdown, title)
+
+    monkeypatch.setattr(chat, "create_channel_canvas", slow)
+    await shown.refresh(c)
+    assert chat.deleted_files == ["F-old1"] and c.timeline_stale == ["F-during"]
+
+
+@pytest.mark.usefixtures("incident")
+async def test_falling_back_releases_the_held_files():
+    drawn(b"1")
+    chat, c = FakeChat(refuse_canvas="missing_scope"), conv(timeline_link=TIMELINE, timeline_stale=["F-old"])
+    await view(chat).refresh(c)
+    assert c.charts_fallback and chat.deleted_files == ["F-old"] and c.timeline_stale == []
+
+
+def test_whether_the_canvas_shows_the_timeline():
+    shown = view(FakeChat())
+    assert shown.shows_timeline(conv())
+    assert not shown.shows_timeline(conv(charts_fallback=True))
+    assert not view(FakeChat(), on=False).shows_timeline(conv())
+    assert not shown.shows_timeline(Conversation(key="H:1", channel="H", thread="1.0", incident=INCIDENT))
 
 
 # --- the fallback -------------------------------------------------------------------------------
@@ -443,6 +538,30 @@ async def test_a_note_refreshes_the_view_and_a_failed_call_does_not(state):
     await gateway.on_message(Incoming(session.conv.channel, OWNER, "again", "51.0"))
     await drained(gateway)
     assert "later" not in chat.canvases[session.conv.charts_canvas]
+    await gateway.shutdown()
+
+
+async def test_the_canvas_shows_the_timeline_from_open_and_swaps_it_on_a_phase_change(state, monkeypatch):
+    monkeypatch.setattr(harness.timeline, "fetch", lambda _state, _responders=None: [])
+    incident = incident_file(state)
+    phase = "uv run /opt/plugin/scripts/incident.py set --phase Diagnosing --incident incidents-7"
+    script = [open_events(incident), [ToolCall("t-p", "Bash", {"command": phase}), ToolOutput("t-p", "ok", False)]]
+    gateway, chat, _t, _r = make(state, script, {}, charts=True, timeline=True, draw_timeline=Drawn())
+    await start_incident(gateway)
+    await drained(gateway)
+    session = next(iter(gateway.sessions.values()))
+    conv_ = session.conv
+    first = conv_.timeline_file
+    assert session.last_problem is None
+    assert (
+        f"/{first}/image.png" in chat.canvases[conv_.charts_canvas]
+        and "No charts yet." in chat.canvases[conv_.charts_canvas]
+    )
+    await gateway.on_message(Incoming(conv_.channel, OWNER, "diagnose", "50.0"))
+    await drained(gateway)
+    text = chat.canvases[conv_.charts_canvas]
+    assert conv_.timeline_file != first and f"/{conv_.timeline_file}/image.png" in text and f"/{first}/" not in text
+    assert first in chat.deleted_files and conv_.timeline_stale == []
     await gateway.shutdown()
 
 

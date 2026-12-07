@@ -180,6 +180,9 @@ class FakeChat:  # pylint: disable=too-many-instance-attributes,too-many-public-
         self.images[file_id] = data
         return file_id
 
+    async def image_link(self, file_id: str) -> str | None:
+        return f"https://chat.example.com/files/{file_id}/image.png" if file_id in self.images else None
+
     async def post_image(self, place: Place, file_id: str, title: str) -> Posted:
         if self.refuse_image:
             raise ImageRefused("refused")

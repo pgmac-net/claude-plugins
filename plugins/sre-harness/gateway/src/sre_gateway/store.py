@@ -42,6 +42,10 @@ class Conversation:  # pylint: disable=too-many-instance-attributes  # a persist
     timeline_ts: str = ""
     timeline_file: str = ""
     timeline_repost: bool = False
+    # The live charts canvas shows the timeline graphic too (homelabia#483): the current file's link, and the
+    # files it replaced, kept until the canvas has shown the new one (a deleted file shows as a 'deleted' card).
+    timeline_link: str = ""
+    timeline_stale: list[str] = field(default_factory=list)
     # The live charts view (homelabia#477, ADR 0032): the channel canvas the gateway made, or, once the platform
     # refused a canvas, the pinned message used instead; and where each image posted here can be seen.
     charts_canvas: str = ""
