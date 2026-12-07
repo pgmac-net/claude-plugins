@@ -369,6 +369,9 @@ QUESTION_WITHHELD = (
     "autonomy.py run",
     "audit.py commit",
     "incident.py gc",
+    # Writes to an incident's chart records (ADR 0031). Drawing stays: with --incident the script refuses it
+    # under SRE_HARNESS_READONLY, which the gateway sets for every session under these rules.
+    "chart.py note",
 )
 
 

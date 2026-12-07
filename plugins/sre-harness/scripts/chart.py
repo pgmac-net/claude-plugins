@@ -10,18 +10,31 @@ Commands:
           same read token and no-redirect rule as slo.py), drawn as a line chart
   nagios  the nagiosgraph graph of one host and service, fetched through the
           status page's signed graph proxy (monitoring[type=nagios].graph_proxy)
+  note   what an image of the incident shows and what it concludes; for an
+          image chart.py did not draw, also where it came from
+  list    the incident's charts and shared images, and which are not described
+  page    the incident's charts page, as audit.py commit will write it
 
-Both only read. The output must be a .png under the site's evidence directory
-(incident.evidence_dir) or the system temp directory, so the call cannot write
-anywhere else. Credentials come from files in ~/.config/sre-harness, which the
-chat policy denies to the agent's own reads; they are never printed.
+Both drawing commands only read a monitoring source. The output must be a .png
+under the site's evidence directory (incident.evidence_dir) or the system temp
+directory, so the call cannot write anywhere else. Credentials come from files
+in ~/.config/sre-harness, which the chat policy denies to the agent's own reads;
+they are never printed.
+
+With an incident (--incident, or outside chat the current one) a drawn chart is
+also kept in the harness state with how it was drawn, and goes on the incident's
+charts page at audit.py commit (homelabia#451, ADR 0031). A read-only chat
+session keeps nothing for an incident.
 
 Usage:
-  chart.py prom '<promql>' --since 6h [--until now] [--step 60] --title "..." -o <file.png>
-  chart.py nagios <host> '<service>' [--period day] [--at now] -o <file.png>
+  chart.py prom '<promql>' --since 6h [--until now] [--step 60] --title "..." -o <file.png> [--incident <id>]
+  chart.py nagios <host> '<service>' [--period day] [--at now] -o <file.png> [--incident <id>]
+  chart.py note <sha256> --shows "..." [--conclusion "..."] [--source "..."] [--incident <id>]
+  chart.py list [--incident <id>]
+  chart.py page [--incident <id>]       (prints the charts page as Markdown, not JSON)
 
-Prints one JSON line with the file written. Exit codes: 0 drawn, 2 refused or
-failed, 3 no data (an empty query, or nagiosgraph's "No data available").
+Prints one JSON line. Exit codes: 0 done, 2 refused or failed, 3 no data (an
+empty query, or nagiosgraph's "No data available").
 """
 
 from __future__ import annotations
@@ -32,6 +45,7 @@ import hmac
 import json
 import math
 import re
+import shlex
 import stat
 import sys
 import tempfile
@@ -43,6 +57,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import chart_records
 import share
 import slo
 import sre_common
@@ -64,6 +79,7 @@ UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 MAX_KEY_FILE = 4096
 NO_DATA = 3
+INCIDENT_HELP = "keep the chart for this incident's charts page (default outside chat: the current incident)"
 
 
 class NoData(SiteError):
@@ -181,10 +197,30 @@ def draw_series(series: list[dict], title: str, out: Path, timezone: str) -> Non
     plt.close(figure)
 
 
+def iso(moment: float) -> str:
+    return sre_common.iso_utc(datetime.fromtimestamp(moment, UTC))
+
+
+def keep(state: dict[str, Any] | None, out: Path, provenance: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    """Keep the chart for its incident with how it was drawn (ADR 0031), and say so in the result."""
+    data = out.read_bytes()
+    result["sha256"] = hashlib.sha256(data).hexdigest()
+    if state is None:
+        result["kept_for"] = None
+        if sre_common.from_chat() and not sre_common.read_only():
+            result["note"] = "not kept for an incident; pass --incident <id> to put it on the incident's charts page"
+        return result
+    provenance = {**provenance, "drawn_at": sre_common.iso_utc(sre_common.utc_now()), "file": str(out)}
+    chart_records.keep_drawn(state["id"], data, provenance)
+    result["kept_for"] = state["id"]
+    return result
+
+
 def cmd_prom(args: argparse.Namespace, doc: dict[str, Any]) -> dict[str, Any]:
     settings = doc.get("slo") or {}
     if not settings.get("url"):
         raise SiteError("the site has no metrics backend (slo.url in site.yaml)")
+    state = chart_records.incident_for_writing(args.incident)
     out = output_path(args.output, doc)
     window = span(args.since, args.until, args.step)
     series = range_query(settings, args.query, slo.read_token(settings), window)
@@ -193,7 +229,17 @@ def cmd_prom(args: argparse.Namespace, doc: dict[str, Any]) -> dict[str, Any]:
     timezone = (doc.get("incident") or {}).get("timezone") or "UTC"
     title = share.clean_title(args.title or args.query)
     draw_series(series, title, out, timezone)
-    return {"file": str(out), "series": len(series), "drawn": min(len(series), MAX_SERIES), "step": window[2]}
+    start, end, step = window
+    provenance = {
+        "kind": "prom",
+        "title": title,
+        "query": args.query,
+        "how": f"chart.py prom {shlex.quote(args.query)} --since {iso(start)} --until {iso(end)} --step {step}",
+        "source": f"PromQL range query against the site's metrics backend ({settings['url']})",
+        "window": {"start": iso(start), "end": iso(end), "step": step},
+    }
+    result = {"file": str(out), "series": len(series), "drawn": min(len(series), MAX_SERIES), "step": step}
+    return keep(state, out, provenance, result)
 
 
 # --- nagiosgraph ----------------------------------------------------------------------------
@@ -266,6 +312,7 @@ def cmd_nagios(args: argparse.Namespace, doc: dict[str, Any]) -> dict[str, Any]:
     if not args.service.strip() or len(args.service) > 128 or not args.service.isprintable():
         raise SiteError("the service name must be printable text of at most 128 characters")
     proxy = graph_proxy(doc)
+    state = chart_records.incident_for_writing(args.incident)
     out = output_path(args.output, doc)
     now = int(time.time())
     timet = int(min(moment(args.at, now), now))
@@ -277,7 +324,50 @@ def cmd_nagios(args: argparse.Namespace, doc: dict[str, Any]) -> dict[str, Any]:
     if height < EMPTY_GRAPH_HEIGHT:
         raise NoData(f"no graph data for {args.host}/{args.service}: check the service name, case and spaces exact")
     out.write_bytes(data)
-    return {"file": str(out), "host": args.host, "service": args.service, "period": args.period, "timet": timet}
+    how = (
+        f"chart.py nagios {shlex.quote(args.host)} {shlex.quote(args.service)} --period {args.period} --at {iso(timet)}"
+    )
+    provenance = {
+        "kind": "nagios",
+        "title": share.clean_title(f"{args.host} {args.service} ({args.period})"),
+        "how": how,
+        "source": f"nagiosgraph, through the status page's signed graph proxy ({proxy['url']})",
+        "window": {"period": args.period, "at": iso(timet)},
+    }
+    result = {"file": str(out), "host": args.host, "service": args.service, "period": args.period, "timet": timet}
+    return keep(state, out, provenance, result)
+
+
+def cmd_note(args: argparse.Namespace, doc: dict[str, Any]) -> dict[str, Any]:
+    state = chart_records.incident_for_writing(args.incident)
+    if state is None:
+        raise SiteError("no open incident to note the image for; pass --incident <id>")
+    record = chart_records.note(
+        state["id"], args.image, doc, shows=args.shows, conclusion=args.conclusion, source=args.source, title=args.title
+    )
+    return {
+        "incident": state["id"],
+        "sha256": record["sha256"],
+        "described": bool(record.get("shows")),
+        "concluded": bool(record.get("conclusion")),
+    }
+
+
+def cmd_list(args: argparse.Namespace, _doc: dict[str, Any]) -> dict[str, Any]:
+    state = chart_records.incident_for_reading(args.incident)
+    found = chart_records.listing(state["id"])
+    return {
+        "incident": state["id"],
+        "images": found,
+        "not_described": [item["sha256"] for item in found if not item["described"]],
+    }
+
+
+def cmd_page(args: argparse.Namespace, doc: dict[str, Any]) -> str:
+    """The charts page as audit.py commit will write it, to read before then (the review works from it)."""
+    state = chart_records.incident_for_reading(args.incident)
+    timezone = (doc.get("incident") or {}).get("timezone") or "UTC"
+    return chart_records.render_page(state["id"], timezone) or f"No charts or shared images for {state['id']}.\n"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -291,6 +381,7 @@ def build_parser() -> argparse.ArgumentParser:
     prom.add_argument("--step", type=int, help="seconds between points (default: fits the range)")
     prom.add_argument("--title", help="chart title (default: the query)")
     prom.add_argument("-o", "--output", required=True, help=".png under the evidence or temp directory")
+    prom.add_argument("--incident", help=INCIDENT_HELP)
     prom.set_defaults(func=cmd_prom)
     nagios = sub.add_parser("nagios", help="the nagiosgraph graph of one service", allow_abbrev=False)
     nagios.add_argument("host")
@@ -298,7 +389,24 @@ def build_parser() -> argparse.ArgumentParser:
     nagios.add_argument("--period", choices=PERIODS, default="day")
     nagios.add_argument("--at", default="now", help="window end: now, a Unix time, ISO 8601, or a duration ago")
     nagios.add_argument("-o", "--output", required=True, help=".png under the evidence or temp directory")
+    nagios.add_argument("--incident", help=INCIDENT_HELP)
     nagios.set_defaults(func=cmd_nagios)
+    noted = sub.add_parser("note", help="what an image of the incident shows and concludes", allow_abbrev=False)
+    noted.add_argument("image", help="its sha256, or at least the first 8 hex characters")
+    noted.add_argument("--shows", help="what the image shows, in a sentence or two")
+    noted.add_argument("--conclusion", help="what you conclude from it, if anything")
+    noted.add_argument("--source", help="for an image chart.py did not draw: how and from what it was made")
+    noted.add_argument("--title", help="for an image chart.py did not draw: a title for the charts page")
+    noted.add_argument("--incident", help="<repo-alias>-<number> (default outside chat: the current incident)")
+    noted.set_defaults(func=cmd_note)
+    listed = sub.add_parser("list", help="the incident's charts and shared images", allow_abbrev=False)
+    listed.add_argument("--incident", help="<repo-alias>-<number> (default outside chat: the current incident)")
+    listed.set_defaults(func=cmd_list)
+    page = sub.add_parser(
+        "page", help="the incident's charts page, as audit.py commit will write it", allow_abbrev=False
+    )
+    page.add_argument("--incident", help="<repo-alias>-<number> (default outside chat: the current incident)")
+    page.set_defaults(func=cmd_page)
     return parser
 
 
@@ -306,7 +414,11 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         _root, doc = sre_common.load_site(args.site)
-        print(json.dumps(args.func(args, doc), sort_keys=True))
+        result = args.func(args, doc)
+        if isinstance(result, str):
+            print(result, end="")
+        else:
+            print(json.dumps(result, sort_keys=True))
     except NoData as exc:
         print(f"NO DATA {exc}", file=sys.stderr)
         return NO_DATA

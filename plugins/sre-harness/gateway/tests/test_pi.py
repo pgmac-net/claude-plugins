@@ -65,6 +65,14 @@ async def started(setup, ask=None, triage=None, resume=None):
     return driver
 
 
+@pytest.mark.parametrize("read_only", [False, True])
+async def test_a_question_runs_pi_read_only(setup, read_only):
+    driver = pi.PiDriver(setup, policy(), Asker(), system_append="extra", read_only=read_only)
+    await driver.start(None)
+    await driver.stop()
+    assert starts(setup)[0]["read_only"] == ("1" if read_only else None)
+
+
 async def test_a_reply_becomes_text_and_a_turn_end(setup):
     driver = await started(setup)
     try:

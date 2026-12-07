@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any
 
 import audit_hook
+import chart_records
 import image_files
 import redact
 import shell_mutations
@@ -683,7 +684,8 @@ def cmd_commit(args: argparse.Namespace, state: dict[str, Any], doc: dict[str, A
         _git(checkout, "branch", "-D", branch)
     amend = args.amend and _git_show(checkout, f"origin/{branch}", target) is not None
     base = f"origin/{branch}" if amend else remote_head
-    _push_log(checkout, (base, branch, target), (state, earlier), result, amend)
+    timezone = (doc.get("incident") or {}).get("timezone") or "UTC"
+    _push_log(checkout, (base, branch, target), (state, earlier), result, (amend, timezone))
 
     url = ""
     if amend:
@@ -717,11 +719,15 @@ def _push_log(
     where: tuple[str, str, Path],
     states: tuple[dict[str, Any], dict[str, Any] | None],
     result: dict[str, Any],
-    amend: bool,
+    how: tuple[bool, str],
 ) -> None:
-    """Commit the spool (and a promoted triage's beside it) on the audit branch, from base, and push it."""
+    """Commit the spool (and a promoted triage's beside it) on the audit branch, from base, and push it.
+
+    Each log goes with its images and, when it has any, its charts page (ADR 0031). 'how' is (amend, time zone).
+    """
     base, branch, target = where
     state, earlier = states
+    amend, timezone = how
     with tempfile.TemporaryDirectory(prefix="sre-harness-audit-") as scratch:
         tree = Path(scratch) / "tree"
         _git(checkout, "worktree", "add", "--quiet", "-B" if amend else "-b", branch, str(tree), base)
@@ -730,15 +736,19 @@ def _push_log(
             shutil.copyfile(audit_hook.spool_path(state["id"]), tree / target)
             _git(tree, "add", str(target))
             images = _add_images(tree, target, state["id"])
+            charts = _add_charts(tree, target, state["id"], timezone)
             message = f"audit: {state['id']} ({result['records']} records{', amended' if amend else ''})"
             message += f"\n\nhead: {result['head']}"
             if images:
                 message += f"\nimages shown in chat: {images} (beside the log, named by sha256)"
+            if charts:
+                message += f"\ncharts page: {charts} image(s) in {state['id']}.charts.md"
             if earlier is not None:
                 before = target.parent / f"{earlier['id']}.jsonl"
                 shutil.copyfile(audit_hook.spool_path(earlier["id"]), tree / before)
                 _git(tree, "add", str(before))
                 _add_images(tree, before, earlier["id"])
+                _add_charts(tree, before, earlier["id"], timezone)
                 message += f"\npromoted from: {earlier['id']} (committed beside it)"
             _git(tree, "commit", "--quiet", "-m", message)
             _git(tree, "push", "--quiet", "-u", "origin", branch)
@@ -766,6 +776,32 @@ def _add_images(tree: Path, target: Path, incident_id: str) -> int:
         _git(tree, "add", str(folder / path.name))
         count += 1
     return count
+
+
+def _add_charts(tree: Path, target: Path, incident_id: str, timezone: str) -> int:
+    """Commit the incident's charts page, <id>.charts.md, and the charts chart.py kept that were never shown.
+
+    Shown images are already in <id>.images/ (_add_images); a chart only drawn joins them there, named by its
+    digest the same way, so the page links every image to one folder (homelabia#451, ADR 0031). The page is
+    rendered again on every commit, --amend included: it is derived from the records, not a record itself.
+    Returns how many images the page lists; 0 when there is no page.
+    """
+    folder = target.parent / f"{incident_id}.images"
+    for path in chart_records.kept_charts(incident_id).values():
+        data = image_files.named_by_content(path)
+        if data is None or (tree / folder / path.name).exists():
+            continue
+        (tree / folder).mkdir(parents=True, exist_ok=True)
+        (tree / folder / path.name).write_bytes(data)
+        _git(tree, "add", str(folder / path.name))
+    found = chart_records.entries(incident_id)
+    page = chart_records.render_page(incident_id, timezone)
+    if page is None:
+        return 0
+    name = target.parent / f"{incident_id}.charts.md"
+    (tree / name).write_text(page, encoding="utf-8")
+    _git(tree, "add", str(name))
+    return len(found)
 
 
 def _already_committed(

@@ -195,6 +195,20 @@ conversation. Any PNG, JPEG, GIF or WebP you made can be posted (a sargraph need
 taken). Images are not redacted: never post an image that shows a secret.
 """
 
+CHARTS_APPEND = """
+Charts of an incident go on its charts page, committed with the audit log (private):
+- Draw with `--incident <id>` once there is a record, so the chart is kept with how it was drawn. The output \
+line gives its `sha256`.
+- Once you have looked at an image of the incident, say what it shows and what you conclude: \
+`uv run {scripts}/chart.py note <sha256> --incident <id> --shows "<what it shows>" --conclusion "<what it means>"`. \
+For an image chart.py did not draw (sargraph, a fetched graph), add `--source "<how and from what it was made>"` \
+and `--title "<title>"`. Leave out `--conclusion` when it settles nothing.
+- When a chart changes what you believe, also add a `discovery` timeline entry in your own words naming the \
+chart's title: the timeline is public and the charts page is not, so never paste the page's text into it.
+- Before `audit.py commit`, run `uv run {scripts}/chart.py list --incident <id>` and note every image it lists \
+under `not_described`.
+"""
+
 QUESTION_MESSAGE = """\
 [chat] {name} asks: {text}
 
@@ -210,7 +224,9 @@ def system_append(  # noqa: PLR0913  pylint: disable=too-many-arguments
     readable: str = "",
     joined: bool = False,
 ) -> str:
-    images = IMAGES_APPEND.format(scripts=scripts)
+    shown = IMAGES_APPEND.format(scripts=scripts)
+    # Incident sessions also keep their charts (ADR 0031); a question is read-only and keeps none.
+    images = shown + CHARTS_APPEND.format(scripts=scripts)
     if joined:
         return SYSTEM_APPEND.format(scripts=scripts) + images + SECURITY_JOINED_APPEND.format(scripts=scripts)
     if security:
@@ -219,7 +235,7 @@ def system_append(  # noqa: PLR0913  pylint: disable=too-many-arguments
             return own + QUIET_APPEND
         return SYSTEM_APPEND.format(scripts=scripts) + own + URGENT_APPEND + TRIAGE_APPEND.format(scripts=scripts)
     if question:
-        return QUESTION_APPEND.format(scripts=scripts) + images
+        return QUESTION_APPEND.format(scripts=scripts) + shown
     text = SYSTEM_APPEND.format(scripts=scripts) + images
     return text + TRIAGE_APPEND.format(scripts=scripts) if triage else text
 

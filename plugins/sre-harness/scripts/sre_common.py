@@ -337,6 +337,16 @@ def from_chat() -> bool:
     return bool(os.environ.get(NO_CURRENT_ENV))
 
 
+# Set by the chat gateway for a session that runs under the question rules (a question, a quiet security triage):
+# read-only for life (ADR 0022). Scripts that write to an incident's state refuse while it is set.
+READONLY_ENV = "SRE_HARNESS_READONLY"
+
+
+def read_only() -> bool:
+    """Whether this process runs in a read-only chat session, which may write to no incident."""
+    return bool(os.environ.get(READONLY_ENV))
+
+
 TRIAGE_TOKEN = re.compile(r"^[0-9a-f]{32}$")
 
 

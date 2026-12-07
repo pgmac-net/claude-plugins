@@ -46,6 +46,8 @@ def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
     from claude_agent_sdk import ClaudeAgentOptions  # noqa: PLC0415  pylint: disable=import-outside-toplevel
 
     joined = private and not triage
+    # The sessions settings_json gives the question rules: read-only for life, so no script writes to an incident.
+    read_only = question or (bool(security) and not triage and not joined)
     options: dict[str, Any] = {
         "cwd": str(config.site_root),
         "add_dirs": [str(path) for path in config.readable_dirs()],
@@ -79,6 +81,7 @@ def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
             **({harness.sre_common.SECURITY_ENV: security} if security else {}),
             # A security triage's conversation, even after a responder joins, writes to private repositories only.
             **({harness.sre_common.PRIVATE_ENV: config.private_repos()} if private or security else {}),
+            **({harness.sre_common.READONLY_ENV: "1"} if read_only else {}),
         },
         "resume": resume,
         "stderr": lambda line: log.debug("agent: %s", line),
@@ -144,6 +147,7 @@ def pi_driver_factory(config: Config) -> Callable[..., pi.PiDriver]:
             ask,
             system_append=prompts.system_append(str(harness.SCRIPTS), triage=bool(triage), question=question),
             triage_token=None if question else triage,
+            read_only=question,
         )
 
     return make

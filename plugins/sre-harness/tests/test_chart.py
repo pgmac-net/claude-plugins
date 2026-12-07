@@ -163,7 +163,9 @@ def test_prom_queries_the_range_and_draws_a_png(tmp_path: Path, monkeypatch: pyt
         tmp_path, slo={"url": "https://prom.example.com/api/prom", "user": "42", "token_env": "METRICS_TOKEN"}
     )
     out = tmp_path / "tmp" / "load.png"
-    args = argparse.Namespace(query="node_load1", since="1h", until="now", step=None, title="load", output=str(out))
+    args = argparse.Namespace(
+        query="node_load1", since="1h", until="now", step=None, title="load", output=str(out), incident=None
+    )
     result = chart.cmd_prom(args, doc)
     assert result["series"] == 2
     assert "/api/v1/query_range?" in seen["url"]
@@ -178,7 +180,13 @@ def test_prom_with_no_data_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("METRICS_TOKEN", "tok_abcdefgh")
     doc = doc_with(tmp_path, slo={"url": "https://prom.example.com", "token_env": "METRICS_TOKEN"})
     args = argparse.Namespace(
-        query="up", since="1h", until="now", step=None, title=None, output=str(tmp_path / "tmp" / "u.png")
+        query="up",
+        since="1h",
+        until="now",
+        step=None,
+        title=None,
+        output=str(tmp_path / "tmp" / "u.png"),
+        incident=None,
     )
     with pytest.raises(chart.NoData):
         chart.cmd_prom(args, doc)
@@ -235,7 +243,7 @@ def test_a_key_file_that_is_a_link_is_refused(isolated: Path, tmp_path: Path):
 
 
 def nagios_args(tmp_path: Path, **overrides: Any) -> argparse.Namespace:
-    values = {"host": "k8s03", "service": "Load Average", "period": "day", "at": "now"}
+    values = {"host": "k8s03", "service": "Load Average", "period": "day", "at": "now", "incident": None}
     values.update(overrides)
     return argparse.Namespace(output=str(tmp_path / "tmp" / "g.png"), **values)
 

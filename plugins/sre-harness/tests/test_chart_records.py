@@ -1,0 +1,333 @@
+"""Tests for chart records and the charts page of an incident (homelabia#451, ADR 0031)."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import struct
+import subprocess  # noqa: S404 - git init in a temp directory
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import audit
+import audit_hook
+import chart
+import chart_records
+import chat_policy
+import image_files
+import pytest
+import sre_common
+import state_gc
+from sre_common import SiteError
+
+INCIDENT = "incidents-7"
+OTHER = "incidents-8"
+TOKEN = "ghp_" + "a" * 36
+PROXY = {"url": "https://status.example.com", "key_file": "nagiosgraph-key"}
+
+
+def png(width: int = 600, height: int = 225, salt: bytes = b"") -> bytes:
+    header = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", width, height)
+    return header + b"\x00" * 16 + salt
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A home, configuration and state of the test's own, with the graph signing key in place."""
+    home = tmp_path / "home"
+    places = {"HOME": home, "XDG_CONFIG_HOME": home / ".config", "XDG_STATE_HOME": tmp_path / "state"}
+    for name, path in places.items():
+        monkeypatch.setenv(name, str(path))
+    (home / ".config" / "sre-harness").mkdir(parents=True)
+    for name in (sre_common.NO_CURRENT_ENV, sre_common.READONLY_ENV, sre_common.TRIAGE_ENV):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    key = home / ".config" / "sre-harness" / "nagiosgraph-key"
+    key.write_text("s3cret-signing-key\n")
+    key.chmod(0o600)
+    return home
+
+
+def open_incident(incident_id: str = INCIDENT, current: bool = True, **extra: Any) -> None:
+    sre_common.write_incident_state({"id": incident_id, "status": "open", **extra}, make_current=current)
+
+
+def doc_with(tmp_path: Path) -> dict[str, Any]:
+    return {
+        "incident": {"evidence_dir": str(tmp_path / "evidence"), "timezone": "Etc/UTC"},
+        "monitoring": [{"name": "alerts", "type": "nagios", "graph_proxy": PROXY}],
+    }
+
+
+def nagios(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incident: str | None, data: bytes | None = None) -> dict:
+    monkeypatch.setattr(chart, "fetch_graph", lambda url: data or png())
+    args = argparse.Namespace(
+        host="web01", service="Load Average", period="day", at="now", incident=incident,
+        output=str(tmp_path / "tmp" / "g.png"),
+    )  # fmt: skip
+    return chart.cmd_nagios(args, doc_with(tmp_path))
+
+
+def posted(incident_id: str, data: bytes) -> str:
+    """An image the gateway posted for the incident, as images.py keeps it."""
+    digest = hashlib.sha256(data).hexdigest()
+    path = image_files.incident_images_dir(incident_id) / f"{digest}.png"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return digest
+
+
+# --- keeping a drawn chart -------------------------------------------------------------------
+
+
+def test_a_chart_drawn_for_an_incident_is_kept_with_how_it_was_drawn(tmp_path, monkeypatch):
+    open_incident()
+    result = nagios(tmp_path, monkeypatch, INCIDENT)
+    assert result["kept_for"] == INCIDENT
+    digest = result["sha256"]
+    kept = chart_records.charts_dir(INCIDENT) / f"{digest}.png"
+    assert kept.read_bytes() == png()
+    assert kept.stat().st_mode & 0o077 == 0
+    record = chart_records.load_records(INCIDENT)[digest]
+    assert record["kind"] == "nagios"
+    assert record["how"].startswith("chart.py nagios web01 'Load Average' --period day --at ")
+    assert "graph proxy (https://status.example.com)" in record["source"]
+    assert record["window"]["period"] == "day" and record["drawn_at"]
+
+
+def test_outside_chat_a_chart_is_kept_for_the_current_incident(tmp_path, monkeypatch):
+    open_incident()
+    assert nagios(tmp_path, monkeypatch, None)["kept_for"] == INCIDENT
+
+
+def test_with_no_incident_nothing_is_kept(tmp_path, monkeypatch):
+    result = nagios(tmp_path, monkeypatch, None)
+    assert result["kept_for"] is None and "note" not in result
+    assert not (tmp_path / "state" / "sre-harness" / "charts").exists()
+
+
+def test_under_the_gateway_the_current_incident_is_never_assumed(tmp_path, monkeypatch):
+    open_incident()
+    monkeypatch.setenv(sre_common.NO_CURRENT_ENV, "1")
+    result = nagios(tmp_path, monkeypatch, None)
+    assert result["kept_for"] is None and "--incident" in result["note"]
+
+
+def test_a_read_only_session_keeps_nothing_for_an_incident(tmp_path, monkeypatch):
+    open_incident()
+    monkeypatch.setenv(sre_common.NO_CURRENT_ENV, "1")
+    monkeypatch.setenv(sre_common.READONLY_ENV, "1")
+    with pytest.raises(SiteError, match="read-only"):
+        nagios(tmp_path, monkeypatch, INCIDENT)
+    result = nagios(tmp_path, monkeypatch, None)
+    assert result["kept_for"] is None and "note" not in result
+    with pytest.raises(SiteError, match="read-only"):
+        chart_records.incident_for_writing(INCIDENT)
+
+
+def test_a_triage_keeps_charts_only_for_the_record_it_opened(tmp_path, monkeypatch):
+    open_incident(triage_token="b" * 32)
+    open_incident(OTHER, current=False)
+    monkeypatch.setenv(sre_common.TRIAGE_ENV, "b" * 32)
+    assert nagios(tmp_path, monkeypatch, INCIDENT)["kept_for"] == INCIDENT
+    with pytest.raises(SiteError, match="unattended triage"):
+        nagios(tmp_path, monkeypatch, OTHER)
+
+
+def test_an_incident_id_that_is_not_one_is_refused_before_it_names_a_path():
+    with pytest.raises(SiteError, match="not an incident id"):
+        chart_records.incident_for_writing("../../etc")
+
+
+def test_once_the_log_is_committed_nothing_more_is_kept(tmp_path, monkeypatch):
+    open_incident()
+    (tmp_path / "state" / "sre-harness" / "audit").mkdir(parents=True)
+    audit.release_capture(INCIDENT)
+    with pytest.raises(SiteError, match="committed"):
+        nagios(tmp_path, monkeypatch, INCIDENT)
+    assert nagios(tmp_path, monkeypatch, None)["kept_for"] is None
+    assert audit_hook.is_closed(INCIDENT)
+
+
+def test_drawing_the_same_chart_again_keeps_the_notes(tmp_path, monkeypatch):
+    open_incident()
+    digest = nagios(tmp_path, monkeypatch, INCIDENT)["sha256"]
+    chart_records.note(INCIDENT, digest[:8], {}, shows="load climbs at 02:00")
+    nagios(tmp_path, monkeypatch, INCIDENT)
+    assert chart_records.load_records(INCIDENT)[digest]["shows"] == "load climbs at 02:00"
+
+
+# --- notes ---------------------------------------------------------------------------------------
+
+
+def test_a_note_is_redacted_flattened_and_capped(tmp_path, monkeypatch):
+    open_incident()
+    digest = nagios(tmp_path, monkeypatch, INCIDENT)["sha256"]
+    record = chart_records.note(INCIDENT, digest[:10], {}, shows=f"load\n\nspike {TOKEN}", conclusion="x" * 5000)
+    assert TOKEN not in record["shows"] and "\n" not in record["shows"]
+    assert len(record["conclusion"]) == chart_records.MAX_TEXT
+
+
+def test_a_drawn_charts_source_cannot_be_restated(tmp_path, monkeypatch):
+    open_incident()
+    digest = nagios(tmp_path, monkeypatch, INCIDENT)["sha256"]
+    with pytest.raises(SiteError, match="recorded its source"):
+        chart_records.note(INCIDENT, digest, {}, source="made up")
+
+
+def test_a_shared_image_gets_its_source_from_the_agent():
+    open_incident()
+    digest = posted(INCIDENT, png(salt=b"sar"))
+    record = chart_records.note(INCIDENT, digest[:8], {}, source="sargraph of sar -q on web01", title="run queue")
+    assert (record["kind"], record["source"], record["title"]) == ("other", "sargraph of sar -q on web01", "run queue")
+
+
+def test_a_full_digest_is_taken_before_the_gateway_has_posted_it():
+    open_incident()
+    digest = hashlib.sha256(b"in flight").hexdigest()
+    assert chart_records.note(INCIDENT, digest, {}, shows="queue")["sha256"] == digest
+
+
+@pytest.mark.parametrize(
+    ("given", "message"), [("abc", "first 8 hex"), ("zzzzzzzz", "first 8 hex"), ("12345678", "no chart")]
+)
+def test_a_prefix_must_name_one_known_image(given, message):
+    open_incident()
+    with pytest.raises(SiteError, match=message):
+        chart_records.note(INCIDENT, given, {}, shows="x")
+
+
+def test_an_ambiguous_prefix_is_refused(monkeypatch):
+    open_incident()
+    monkeypatch.setattr(chart_records, "posted_images", lambda _id: {"ab" * 32: Path("a"), "ab" * 31 + "cd": Path("b")})
+    with pytest.raises(SiteError, match="matches 2"):
+        chart_records.resolve_digest(INCIDENT, "abababab")
+
+
+def test_a_note_says_something():
+    open_incident()
+    with pytest.raises(SiteError, match="--shows"):
+        chart_records.note(INCIDENT, "a" * 64, {})
+    with pytest.raises(SiteError, match="empty"):
+        chart_records.note(INCIDENT, "a" * 64, {}, shows="   ")
+
+
+def test_the_note_command_needs_an_incident_under_the_gateway(site, capsys, monkeypatch):
+    monkeypatch.setenv("SRE_HARNESS_SITE", str(site))
+    monkeypatch.setenv(sre_common.NO_CURRENT_ENV, "1")
+    open_incident()
+    assert chart.main(["note", "a" * 64, "--shows", "x"]) == 2
+    assert "--incident" in capsys.readouterr().err
+    assert chart.main(["note", "a" * 64, "--shows", "x", "--incident", INCIDENT]) == 0
+    assert json.loads(capsys.readouterr().out)["described"] is True
+
+
+# --- listing and the page ------------------------------------------------------------------------
+
+
+def test_list_shows_what_is_not_described(tmp_path, monkeypatch, site, capsys):
+    monkeypatch.setenv("SRE_HARNESS_SITE", str(site))
+    open_incident()
+    drawn = nagios(tmp_path, monkeypatch, INCIDENT)["sha256"]
+    shared = posted(INCIDENT, png(salt=b"other"))
+    chart_records.note(INCIDENT, drawn, {}, shows="load")
+    assert chart.main(["list", "--incident", INCIDENT]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["not_described"] == [shared[:12]]
+    assert {(item["sha256"], item["shown"]) for item in out["images"]} == {(drawn[:12], False), (shared[:12], True)}
+
+
+def test_no_charts_means_no_page():
+    assert chart_records.render_page(INCIDENT) is None
+
+
+def test_the_page_can_be_read_before_the_commit(tmp_path, monkeypatch, site, capsys):
+    monkeypatch.setenv("SRE_HARNESS_SITE", str(site))
+    open_incident()
+    assert chart.main(["page", "--incident", INCIDENT]) == 0
+    assert capsys.readouterr().out == f"No charts or shared images for {INCIDENT}.\n"
+    result = nagios(tmp_path, monkeypatch, INCIDENT)
+    assert chart.main(["page", "--incident", INCIDENT]) == 0
+    assert capsys.readouterr().out.startswith(f"# Charts: {INCIDENT}\n")
+    assert chart.main(["list", "--incident", INCIDENT]) == 0
+    assert json.loads(capsys.readouterr().out)["images"][0]["file"] == result["file"]
+
+
+def test_the_page_tells_each_images_story(tmp_path, monkeypatch):
+    open_incident()
+    drawn = nagios(tmp_path, monkeypatch, INCIDENT)["sha256"]
+    chart_records.note(INCIDENT, drawn, {}, shows="load climbs", conclusion="the backup caused it")
+    shared = posted(INCIDENT, png(salt=b"sar"))
+    page = chart_records.render_page(INCIDENT, "Etc/UTC")
+    assert page.startswith(f"# Charts: {INCIDENT}\n")
+    assert "2 image(s): 1 shown in chat, 1 not shown; 1 not described." in page
+    assert f"![web01 Load Average \\(day\\)](./{INCIDENT}.images/{drawn}.png)" in page
+    assert "**What it shows:** load climbs" in page and "**Conclusion:** the backup caused it" in page
+    assert "`chart.py nagios web01 'Load Average' --period day --at " in page
+    assert f". image {shared[:12]}\n" in page
+    assert "**Where it came from:** _not stated_" in page and "not drawn by chart.py" in page
+    assert "**What it shows:** _not described_" in page
+
+
+def test_agent_text_cannot_link_embed_or_inject_html():
+    open_incident()
+    digest = posted(INCIDENT, png(salt=b"x"))
+    chart_records.note(INCIDENT, digest, {}, title="# [click](https://evil.example)", shows="<img src=x> ![a](b)")
+    page = chart_records.render_page(INCIDENT)
+    for live in (r"(?<!\\)\[click", r"(?<!\\)<img", r"(?<!\\)!\[a"):
+        assert not re.search(live, page), live
+    assert "## 1. \\# \\[click\\]\\(https://evil.example\\)" in page
+    assert "**What it shows:** \\<img src=x\\> \\!\\[a\\]\\(b\\)" in page
+
+
+def test_a_record_file_that_is_not_its_own_is_ignored():
+    open_incident()
+    directory = chart_records.charts_dir(INCIDENT)
+    directory.mkdir(parents=True)
+    (directory / f"{'a' * 64}.json").write_text(json.dumps({"sha256": "b" * 64, "shows": "forged"}))
+    (directory / "notes.json").write_text("{}")
+    assert chart_records.load_records(INCIDENT) == {}
+
+
+# --- the commit, gc and the policy ---------------------------------------------------------------
+
+
+def test_audit_commit_writes_the_page_and_the_charts_never_shown(tmp_path, monkeypatch):
+    open_incident()
+    drawn = nagios(tmp_path, monkeypatch, INCIDENT)["sha256"]
+    shared = posted(INCIDENT, png(salt=b"posted"))
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    subprocess.run(["git", "init", "-q", str(tree)], check=True)  # noqa: S607
+    target = Path("audit") / f"{INCIDENT}.jsonl"
+    assert audit._add_images(tree, target, INCIDENT) == 1  # pylint: disable=protected-access
+    assert audit._add_charts(tree, target, INCIDENT, "Etc/UTC") == 2  # pylint: disable=protected-access
+    folder = tree / "audit" / f"{INCIDENT}.images"
+    assert sorted(path.name for path in folder.iterdir()) == sorted([f"{drawn}.png", f"{shared}.png"])
+    page = (tree / "audit" / f"{INCIDENT}.charts.md").read_text(encoding="utf-8")
+    assert f"./{INCIDENT}.images/{drawn}.png" in page
+
+
+def test_audit_commit_with_no_charts_writes_no_page(tmp_path):
+    assert audit._add_charts(tmp_path, Path("audit/x-1.jsonl"), "x-1", "UTC") == 0  # pylint: disable=protected-access
+    assert not (tmp_path / "audit").exists()
+
+
+def test_gc_counts_an_incidents_chart_records_as_its_files(tmp_path, monkeypatch):
+    open_incident()
+    digest = nagios(tmp_path, monkeypatch, INCIDENT)["sha256"]
+    files = state_gc.files_of(tmp_path / "state" / "sre-harness", INCIDENT)
+    assert chart_records.charts_dir(INCIDENT) / f"{digest}.json" in files
+    assert chart_records.charts_dir(INCIDENT) / f"{digest}.png" in files
+
+
+def test_a_question_may_draw_but_not_note():
+    rules = chat_policy.question_rules({})
+    note_rule = f"Bash(uv run {chat_policy.SCRIPTS / 'chart.py'} note *)"
+    assert note_rule in rules["deny"]
+    assert f"Bash(uv run {chat_policy.SCRIPTS / 'chart.py'} *)" in rules["allow"]
+    assert note_rule not in chat_policy.rules({})["deny"]

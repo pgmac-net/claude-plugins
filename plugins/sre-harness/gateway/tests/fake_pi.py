@@ -10,8 +10,8 @@ Prompts:
 - "crash": exits in the middle of the turn.
 Anything else is echoed back.
 
-FAKE_PI_LOG names a file that gets one JSON line per start: argv, cwd, and the
-triage token if set.
+FAKE_PI_LOG names a file that gets one JSON line per start: argv, cwd, the
+triage token and the read-only flag if set.
 """
 
 from __future__ import annotations
@@ -188,6 +188,7 @@ def main() -> None:
                 "argv": argv,
                 "cwd": os.getcwd(),
                 "triage": os.environ.get("SRE_HARNESS_TRIAGE"),
+                "read_only": os.environ.get("SRE_HARNESS_READONLY"),
                 "home": os.environ.get("PI_CODING_AGENT_DIR"),
             }
             handle.write(json.dumps(entry) + "\n")
