@@ -206,7 +206,8 @@ and `--title "<title>"`. Leave out `--conclusion` when it settles nothing.
 - To withdraw something already written, remove it with `--clear conclusion` (or `shows`; repeatable), never \
 by overwriting it with filler.
 - When a chart changes what you believe, also add a `discovery` timeline entry in your own words naming the \
-chart's title: the timeline is public and the charts page is not, so never paste the page's text into it.
+chart by the title `chart.py` printed (add the first 8 characters of its sha256 if in doubt): the timeline is \
+public and the charts page is not, so never paste the page's text into it.
 - Before `audit.py commit`, run `uv run {scripts}/chart.py list --incident <id>` and note every image it lists \
 under `not_described`.
 """

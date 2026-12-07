@@ -243,7 +243,7 @@ def test_a_key_file_that_is_a_link_is_refused(isolated: Path, tmp_path: Path):
 
 
 def nagios_args(tmp_path: Path, **overrides: Any) -> argparse.Namespace:
-    values = {"host": "k8s03", "service": "Load Average", "period": "day", "at": "now", "incident": None}
+    values = {"host": "k8s03", "service": "Load Average", "period": "day", "at": "now", "incident": None, "title": None}
     values.update(overrides)
     return argparse.Namespace(output=str(tmp_path / "tmp" / "g.png"), **values)
 

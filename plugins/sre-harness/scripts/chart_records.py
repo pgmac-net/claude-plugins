@@ -185,12 +185,23 @@ def redacted(value: Any, env_values: dict[str, str]) -> Any:
     return value
 
 
+def unique_title(incident_id: str, title: str, digest: str) -> str:
+    """'title', numbered when another image of the incident already has it, so the timeline can name one chart."""
+    taken = {record.get("title") for other, record in load_records(incident_id).items() if other != digest}
+    candidate, number = title, 1
+    while candidate in taken:
+        number += 1
+        suffix = f" ({number})"
+        candidate = title[: MAX_TITLE - len(suffix)] + suffix
+    return candidate
+
+
 def keep_drawn(incident_id: str, data: bytes, provenance: dict[str, Any], doc: dict[str, Any]) -> str:
     """Keep a chart chart.py drew, with its provenance. Returns its sha256.
 
     The provenance holds what was typed (a query, a host, a title) and site URLs; every string in it is
     redacted before it is stored, so a secret pasted into a query never reaches the page. Drawing the same
-    image again keeps what the agent already wrote about it, and the first time it was drawn.
+    image again keeps what the agent already wrote about it, its title and the first time it was drawn.
     """
     digest = hashlib.sha256(data).hexdigest()
     if image_files.sniff(data[:16]) != "png":
@@ -202,6 +213,10 @@ def keep_drawn(incident_id: str, data: bytes, provenance: dict[str, Any], doc: d
     for field in ("drawn_at", "shows", "conclusion", "noted_at"):
         if earlier.get(field):
             record[field] = earlier[field]
+    if earlier.get("kind") in DRAWN_KINDS and earlier.get("title"):
+        record["title"] = earlier["title"]
+    elif record.get("title"):
+        record["title"] = unique_title(incident_id, record["title"], digest)
     _write_record(incident_id, record)
     return digest
 
@@ -267,6 +282,8 @@ def note(  # noqa: PLR0913  pylint: disable=too-many-arguments
     for field, value in given_values.items():
         if value is not None:
             record[field] = clean_text(value, doc, NOTE_FIELDS[field])
+    if title is not None:
+        record["title"] = unique_title(incident_id, record["title"], digest)
     record["noted_at"] = sre_common.iso_utc(sre_common.utc_now())
     _write_record(incident_id, record)
     return record
@@ -364,7 +381,9 @@ def _window(record: dict[str, Any], timezone: str) -> str | None:
 
 def _entry(number: int, record: dict[str, Any], incident_id: str, timezone: str) -> list[str]:
     title = record.get("title") or f"image {record['sha256'][:12]}"
-    lines = [f"## {number}. {md(title)}", ""]
+    # An untitled image is already named by its digest; a titled one gets it too, to cite without doubt.
+    suffix = f" · {code(record['sha256'][:8])}" if record.get("title") else ""
+    lines = [f"## {number}. {md(title)}{suffix}", ""]
     if record["image"]:
         lines += [f"![{md(title)}](./{incident_id}.images/{record['image']})", ""]
     else:
