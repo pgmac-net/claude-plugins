@@ -46,7 +46,7 @@ Charts produced during an incident should be collected on a page, each with text
 pickup-ticket: grilling (5 questions), plan posted to the ticket and approved. Implemented on Opus in a worktree on branch `451-incident-charts`.
 
 Checks:
-- Plugin: pytest 1264 passed, 13 skipped. ruff check, ruff format and pylint each exit 0.
+- Plugin: pytest 1268 passed, 13 skipped. ruff check, ruff format and pylint each exit 0.
 - Gateway: pytest 433 passed; pylint exit 0.
 - `validate_site` on the template passes. `check_identifiers` is clean.
 - Against the private denylist, hits in touched files are `homelabia#NNN` references (the existing convention) and pre-existing test lines only.
@@ -59,6 +59,7 @@ Checks:
 - **Small gateway behaviour change, not prompt text only.** Question-rule sessions now get `SRE_HARNESS_READONLY=1`. Without it, a read-only question could have written to an incident's records with `--incident`, because `chart.py` is allowed wholesale.
 - **Added `chart.py page`.** `create-pir` gathers evidence (step 1) before the audit commit writes the page (step 11), so the review needs to read it earlier.
 - **Writes are refused once the log is committed.** A note written after the commit would never reach the page.
+- **Provenance is redacted too** (automated security review on the first push). Every string the script records (query, command, title, source) is redacted with the site's credential variables, and the backend and proxy URLs are stored without user info.
 - **Records keep the output file path,** so the review can copy a chart that was never shown; the agent cannot read the harness state.
 
 ## Rollout (owner)
