@@ -59,6 +59,8 @@ OTHER_COLOUR = "#999999"
 MAX_LABEL = 40
 MAX_MILESTONES = 40
 REDACTED = "[redacted]"
+# Under this long a duration is shown to the second.
+SECONDS_BELOW = 600
 # 1600 x 500 points, written at twice the resolution so it stays sharp when Slack scales it.
 FIGURE_SIZE = (16, 5)
 DPI = 100
@@ -88,9 +90,16 @@ def safe_label(text: str, scrub: Scrub) -> str:
     return line if len(line) <= MAX_LABEL else line[: MAX_LABEL - 1].rstrip() + "…"
 
 
-def span(minutes: float) -> str:
-    """A duration people read at a glance: '42m', '3h05m', '2d4h'."""
-    total = max(int(round(minutes)), 0)
+def _in_seconds(minutes: float) -> bool:
+    return round(minutes * 60) < SECONDS_BELOW
+
+
+def _seconds_text(total: int) -> str:
+    mins, secs = divmod(total, 60)
+    return f"{mins}m{secs:02d}s" if mins else f"{secs}s"
+
+
+def _minutes_text(total: int) -> str:
     days, rest = divmod(total, 1440)
     hours, mins = divmod(rest, 60)
     if days:
@@ -98,6 +107,14 @@ def span(minutes: float) -> str:
     if hours:
         return f"{hours}h{mins:02d}m"
     return f"{mins}m"
+
+
+def span(minutes: float) -> str:
+    """A duration people read at a glance: '35s', '4m05s', '42m', '3h05m', '2d4h'."""
+    minutes = max(minutes, 0.0)
+    if _in_seconds(minutes):
+        return _seconds_text(round(minutes * 60))
+    return _minutes_text(round(minutes))
 
 
 def _minutes(later: datetime, earlier: datetime) -> float:
@@ -138,12 +155,20 @@ def _bands(start: datetime, end: datetime, changes: list[tuple[datetime, str, st
     return bands
 
 
-def _phase_totals(bands: list[dict[str, Any]]) -> dict[str, str]:
-    totals: dict[str, float] = {}
+def _phase_totals(bands: list[dict[str, Any]], zero: datetime, end: datetime) -> dict[str, str]:
+    """Time spent in each phase, adding up exactly to the incident's duration.
+
+    Each band edge is rounded as a time from Detected, and a band is the difference of its edges, so no
+    rounding is lost between bands. The unit follows the whole incident: seconds only while it is short.
+    """
+    short = _in_seconds(_minutes(end, zero))
+    scale = 60 if short else 1
+    totals: dict[str, int] = {}
     for band in bands:
-        minutes = _minutes(parse_utc(band["end"]), parse_utc(band["start"]))
-        totals[band["phase"]] = totals.get(band["phase"], 0.0) + minutes
-    return {phase: span(minutes) for phase, minutes in totals.items()}
+        first, last = (round(_minutes(parse_utc(band[edge]), zero) * scale) for edge in ("start", "end"))
+        totals[band["phase"]] = totals.get(band["phase"], 0) + last - first
+    text = _seconds_text if short else _minutes_text
+    return {phase: text(total) for phase, total in totals.items()}
 
 
 def build_model(  # pylint: disable=too-many-locals
@@ -203,7 +228,7 @@ def build_model(  # pylint: disable=too-many-locals
         "start": iso_utc(zero),
         "end": iso_utc(end),
         "bands": bands,
-        "totals": _phase_totals(bands),
+        "totals": _phase_totals(bands, zero, end),
         "milestones": milestones,
     }
 
@@ -259,10 +284,14 @@ def draw(model: dict[str, Any], out: Path) -> None:  # pylint: disable=too-many-
     axes.yaxis.set_visible(False)
     for side in ("left", "right", "top"):
         axes.spines[side].set_visible(False)
-    long_run = end - start > timedelta(hours=20)
-    axes.xaxis.set_major_formatter(mdates.DateFormatter("%d %b %H:%M" if long_run else "%H:%M", tz=zone))
+    # Tick spacing follows the time shown, down to seconds; the date is written once, beside the axis.
+    locator = mdates.AutoDateLocator(tz=zone)
+    formats = ["%Y", "%b", "%d %b", "%H:%M", "%H:%M", ":%S"]
+    axes.xaxis.set_major_locator(locator)
+    axes.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator, tz=zone, formats=formats))
     axes.set_xlabel(f"time ({zone.key})", fontsize=8)
     axes.tick_params(axis="x", labelsize=8)
+    axes.xaxis.get_offset_text().set_fontsize(8)
     axes.grid(True, axis="x", alpha=0.2)
 
     header = " · ".join(

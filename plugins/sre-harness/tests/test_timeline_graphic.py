@@ -9,6 +9,7 @@ from pathlib import Path
 
 import incident
 import matplotlib.axes
+import matplotlib.figure
 import pytest
 import redact
 import timeline
@@ -72,7 +73,7 @@ def test_milestones_carry_offsets_deltas_and_phase_severity():
     built = model([phase("Diagnosing", 10, "P1"), entry("milestone", "Cause found", 42), entry("action", "x", 50)])
     rows = [(m["kind"], m["label"], m["t_plus"], m["delta"], m["severity"]) for m in built["milestones"]]
     assert rows == [
-        ("detected", "Detected", "T+0m", "", None),
+        ("detected", "Detected", "T+0s", "", None),
         ("phase", "Phase → Diagnosing", "T+10m", "+10m", "P1"),
         ("milestone", "Cause found", "T+42m", "+32m", None),
     ]
@@ -96,7 +97,7 @@ def test_no_phase_entries_is_one_band():
 def test_out_of_order_and_backdated_entries():
     built = model([phase("Mitigating", 60), phase("Diagnosing", 20), entry("milestone", "Seen earlier", -5)])
     assert [band["phase"] for band in built["bands"]] == ["Establishing picture", "Diagnosing", "Mitigating"]
-    assert built["milestones"][0]["t_plus"] == "T-5m"
+    assert built["milestones"][0]["t_plus"] == "T-5m00s"
 
 
 def test_repeated_phase_does_not_split_a_band():
@@ -112,7 +113,51 @@ def test_too_many_milestones_keeps_first_and_latest():
 
 
 def test_span_formats():
-    assert [tg.span(m) for m in (0, 42, 125, 1500)] == ["0m", "42m", "2h05m", "1d1h"]
+    assert [tg.span(m) for m in (0, 42, 125, 1500)] == ["0s", "42m", "2h05m", "1d1h"]
+    seconds = (35, 59, 60, 65, 599, 599.6, 600)
+    assert [tg.span(s / 60) for s in seconds] == ["35s", "59s", "1m00s", "1m05s", "9m59s", "10m", "10m"]
+
+
+def seconds(value: str) -> int:
+    """'4m05s' or '35s' back to seconds."""
+    mins, _, rest = value.rpartition("m")
+    return int(mins or 0) * 60 + int(rest.rstrip("s") or 0)
+
+
+def test_short_phases_and_gaps_show_seconds():
+    built = model([phase("Diagnosing", 0.5), entry("milestone", "Seen", 0.7)], now_minutes=2)
+    assert built["totals"]["Establishing picture"] == "30s"
+    assert built["milestones"][2]["delta"] == "+12s"
+
+
+def test_short_incident_totals_add_up_to_the_duration():
+    # The drill that found it: three short phases and a long one showed 1m + 0m + 0m + 5m against "5m".
+    changes = [phase("Diagnosing", 27.4 / 60), phase("Mitigating", 37.4 / 60), phase("Verifying", 45.4 / 60)]
+    built = model(changes, resolved_at=at(324.4 / 60))
+    assert built["duration"] == "5m24s"
+    assert sum(seconds(total) for total in built["totals"].values()) == seconds(built["duration"])
+
+
+def test_long_incident_totals_add_up_to_the_duration():
+    # Rounded one at a time, three phases of 20m30s would not add up to the whole.
+    built = model([phase("Diagnosing", 20.5), phase("Mitigating", 41)], now_minutes=61.5)
+    assert built["duration"] == "1h02m"
+    assert sum(int(total.rstrip("m")) for total in built["totals"].values()) == 62
+
+
+@pytest.mark.parametrize("minutes", [0.5, 3, 8, 45, 300, 3000])
+def test_axis_tick_labels_differ(tmp_path, monkeypatch, minutes):
+    labels: list[str] = []
+    original = matplotlib.figure.Figure.savefig
+
+    def spy(figure, *args, **kwargs):
+        original(figure, *args, **kwargs)
+        labels.extend(tick.get_text() for tick in figure.axes[0].get_xticklabels() if tick.get_text())
+
+    monkeypatch.setattr(matplotlib.figure.Figure, "savefig", spy)
+    tg.draw(model([], now_minutes=minutes), tmp_path / "axis.png")
+    # Clock times may come round again (each minute, each day), but never on neighbouring ticks.
+    assert len(labels) > 1 and all(left != right for left, right in zip(labels, labels[1:], strict=False)), labels
 
 
 def test_label_is_one_short_line():
