@@ -233,6 +233,11 @@ def keep(
     return result
 
 
+def title_option(given: str | None) -> str:
+    """' --title <title>' for the redraw command when one was given; a default title the command already makes."""
+    return f" --title {shlex.quote(share.clean_title(given))}" if given else ""
+
+
 def nagios_title(args: argparse.Namespace, timet: int, doc: dict[str, Any]) -> str:
     """'<host> <service> (<period> to <window end>)' in the site's time zone, so two draws differ by name."""
     from zoneinfo import ZoneInfo  # noqa: PLC0415  pylint: disable=import-outside-toplevel
@@ -261,7 +266,8 @@ def cmd_prom(args: argparse.Namespace, doc: dict[str, Any]) -> dict[str, Any]:
         "kind": "prom",
         "title": title,
         "query": args.query,
-        "how": f"chart.py prom {shlex.quote(args.query)} --since {iso(start)} --until {iso(end)} --step {step}",
+        "how": f"chart.py prom {shlex.quote(args.query)} --since {iso(start)} --until {iso(end)} --step {step}"
+        + title_option(args.title),
         "source": f"PromQL range query against the site's metrics backend ({without_userinfo(settings['url'])})",
         "window": {"start": iso(start), "end": iso(end), "step": step},
     }
@@ -357,7 +363,7 @@ def cmd_nagios(args: argparse.Namespace, doc: dict[str, Any]) -> dict[str, Any]:
     provenance = {
         "kind": "nagios",
         "title": share.clean_title(args.title) if args.title else nagios_title(args, timet, doc),
-        "how": how,
+        "how": how + title_option(args.title),
         "source": f"nagiosgraph, through the status page's signed graph proxy ({without_userinfo(proxy['url'])})",
         "window": {"period": args.period, "at": iso(timet)},
     }
