@@ -99,6 +99,35 @@ def test_a_chart_drawn_for_an_incident_is_kept_with_how_it_was_drawn(tmp_path, m
     assert record["window"]["period"] == "day" and record["drawn_at"]
 
 
+def test_every_provenance_string_is_redacted_before_it_is_kept(monkeypatch):
+    open_incident()
+    monkeypatch.setenv("METRICS_TOKEN", "metrics-secret-value-123")
+    doc = {"slo": {"token_env": "METRICS_TOKEN"}}
+    provenance = {
+        "kind": "prom",
+        "title": f"load {TOKEN}",
+        "query": 'up{job="metrics-secret-value-123"}',
+        "how": f"chart.py prom 'up' --title {TOKEN}",
+        "window": {"start": "2026-12-07T00:00:00Z", "step": 60, "note": TOKEN},
+    }
+    digest = chart_records.keep_drawn(INCIDENT, png(), provenance, doc)
+    stored = (chart_records.charts_dir(INCIDENT) / f"{digest}.json").read_text(encoding="utf-8")
+    assert TOKEN not in stored and "metrics-secret-value-123" not in stored
+    assert json.loads(stored)["window"]["step"] == 60
+
+
+@pytest.mark.parametrize(
+    ("url", "recorded"),
+    [
+        ("https://" + ":".join(("user", "pass")) + "@prom.example.com:9090/api", "https://prom.example.com:9090/api"),
+        ("https://token@prom.example.com/", "https://prom.example.com/"),
+        ("https://prom.example.com/prometheus", "https://prom.example.com/prometheus"),
+    ],
+)
+def test_a_url_is_recorded_without_its_userinfo(url, recorded):
+    assert chart.without_userinfo(url) == recorded
+
+
 def test_outside_chat_a_chart_is_kept_for_the_current_incident(tmp_path, monkeypatch):
     open_incident()
     assert nagios(tmp_path, monkeypatch, None)["kept_for"] == INCIDENT

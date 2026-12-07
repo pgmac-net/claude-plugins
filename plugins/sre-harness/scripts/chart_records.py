@@ -174,17 +174,29 @@ def clean_text(text: str, doc: dict[str, Any], limit: int = MAX_TEXT) -> str:
     return redact.redact_text(flat, env_values, limit=limit, digest=False)
 
 
-def keep_drawn(incident_id: str, data: bytes, provenance: dict[str, Any]) -> str:
+def redacted(value: Any, env_values: dict[str, str]) -> Any:
+    """Every string in a provenance value redacted, nested dicts included; other values as they are."""
+    if isinstance(value, str):
+        return redact.redact_text(value, env_values, limit=None)
+    if isinstance(value, dict):
+        return {key: redacted(item, env_values) for key, item in value.items()}
+    return value
+
+
+def keep_drawn(incident_id: str, data: bytes, provenance: dict[str, Any], doc: dict[str, Any]) -> str:
     """Keep a chart chart.py drew, with its provenance. Returns its sha256.
 
-    Drawing the same image again keeps what the agent already wrote about it, and the first time it was drawn.
+    The provenance holds what was typed (a query, a host, a title) and site URLs; every string in it is
+    redacted before it is stored, so a secret pasted into a query never reaches the page. Drawing the same
+    image again keeps what the agent already wrote about it, and the first time it was drawn.
     """
     digest = hashlib.sha256(data).hexdigest()
     if image_files.sniff(data[:16]) != "png":
         raise SiteError("chart.py keeps only the PNGs it drew")
+    env_values = redact.env_secrets(extra_names=sre_common.credential_names(doc))
     _write_private(charts_dir(incident_id) / f"{digest}.png", data)
     earlier = load_records(incident_id).get(digest) or {}
-    record = {**provenance, "sha256": digest, "type": "png", "incident": incident_id}
+    record = {**redacted(provenance, env_values), "sha256": digest, "type": "png", "incident": incident_id}
     for field in ("drawn_at", "shows", "conclusion", "noted_at"):
         if earlier.get(field):
             record[field] = earlier[field]

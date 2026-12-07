@@ -201,7 +201,21 @@ def iso(moment: float) -> str:
     return sre_common.iso_utc(datetime.fromtimestamp(moment, UTC))
 
 
-def keep(state: dict[str, Any] | None, out: Path, provenance: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+def without_userinfo(url: str) -> str:
+    """A URL as it may be recorded: any user name or password in it removed."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.username is None and parts.password is None:
+        return url
+    host = parts.hostname or ""
+    netloc = f"[{host}]" if ":" in host else host
+    if parts.port is not None:
+        netloc += f":{parts.port}"
+    return urllib.parse.urlunsplit(parts._replace(netloc=netloc))
+
+
+def keep(
+    state: dict[str, Any] | None, out: Path, provenance: dict[str, Any], result: dict[str, Any], doc: dict[str, Any]
+) -> dict[str, Any]:
     """Keep the chart for its incident with how it was drawn (ADR 0031), and say so in the result."""
     data = out.read_bytes()
     result["sha256"] = hashlib.sha256(data).hexdigest()
@@ -211,7 +225,7 @@ def keep(state: dict[str, Any] | None, out: Path, provenance: dict[str, Any], re
             result["note"] = "not kept for an incident; pass --incident <id> to put it on the incident's charts page"
         return result
     provenance = {**provenance, "drawn_at": sre_common.iso_utc(sre_common.utc_now()), "file": str(out)}
-    chart_records.keep_drawn(state["id"], data, provenance)
+    chart_records.keep_drawn(state["id"], data, provenance, doc)
     result["kept_for"] = state["id"]
     return result
 
@@ -235,11 +249,11 @@ def cmd_prom(args: argparse.Namespace, doc: dict[str, Any]) -> dict[str, Any]:
         "title": title,
         "query": args.query,
         "how": f"chart.py prom {shlex.quote(args.query)} --since {iso(start)} --until {iso(end)} --step {step}",
-        "source": f"PromQL range query against the site's metrics backend ({settings['url']})",
+        "source": f"PromQL range query against the site's metrics backend ({without_userinfo(settings['url'])})",
         "window": {"start": iso(start), "end": iso(end), "step": step},
     }
     result = {"file": str(out), "series": len(series), "drawn": min(len(series), MAX_SERIES), "step": step}
-    return keep(state, out, provenance, result)
+    return keep(state, out, provenance, result, doc)
 
 
 # --- nagiosgraph ----------------------------------------------------------------------------
@@ -331,11 +345,11 @@ def cmd_nagios(args: argparse.Namespace, doc: dict[str, Any]) -> dict[str, Any]:
         "kind": "nagios",
         "title": share.clean_title(f"{args.host} {args.service} ({args.period})"),
         "how": how,
-        "source": f"nagiosgraph, through the status page's signed graph proxy ({proxy['url']})",
+        "source": f"nagiosgraph, through the status page's signed graph proxy ({without_userinfo(proxy['url'])})",
         "window": {"period": args.period, "at": iso(timet)},
     }
     result = {"file": str(out), "host": args.host, "service": args.service, "period": args.period, "timet": timet}
-    return keep(state, out, provenance, result)
+    return keep(state, out, provenance, result, doc)
 
 
 def cmd_note(args: argparse.Namespace, doc: dict[str, Any]) -> dict[str, Any]:
