@@ -148,6 +148,18 @@ async def test_agent_text_cannot_mention_link_or_format():
 
 
 @pytest.mark.usefixtures("incident")
+async def test_a_bare_url_in_agent_text_is_shown_as_code_not_linked():
+    drawn(b"1", title="see https://evil.example/x now", shows="www.evil.example/y and http://a.b", conclusion="ok")
+    chat = FakeChat(refuse_canvas="missing_scope")
+    c = conv()
+    await view(chat).refresh(c)
+    text = chat.views[c.charts_ts]
+    assert "`https://evil.example/x`" in text and "`www.evil.example/y`" in text and "`http://a.b`" in text
+    for bare in (" https://evil", " www.evil", " http://a"):
+        assert bare not in text, bare
+
+
+@pytest.mark.usefixtures("incident")
 async def test_a_link_that_is_not_https_is_not_linked():
     digest = posted(b"4")
     chat = FakeChat()

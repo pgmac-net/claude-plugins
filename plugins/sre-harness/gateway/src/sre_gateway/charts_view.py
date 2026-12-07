@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -37,6 +38,8 @@ MESSAGE_LIMIT = 11_000
 REDACTED = "[redacted]"
 SOURCE_KINDS = {"prom": "Prometheus", "nagios": "nagiosgraph"}
 MAX_LINKS = 500
+# What Slack would turn into a link on its own: a scheme URL, or a www. address.
+URL_LIKE = re.compile(r"((?:[a-z][a-z0-9+.-]*://|www\.)\S+)", re.IGNORECASE)
 
 
 def enabled(env: dict[str, str]) -> bool:
@@ -45,9 +48,22 @@ def enabled(env: dict[str, str]) -> bool:
 
 
 def _shown(text: str, scrub: Callable[[str], str]) -> str:
-    """Agent or site text as the view shows it: inert, and whole or not at all."""
+    """Agent or site text as the view shows it: inert, and whole or not at all.
+
+    Slack links a bare URL by itself, in a canvas and in a markdown block, past the gateway's link allowlist;
+    so any URL-like run is shown as code, which Slack leaves as text. The only link in the view is the
+    gateway's own, to a posted image.
+    """
     flat = " ".join(str(text).split())
-    return harness.chart_records.md(flat if scrub(flat) == flat else REDACTED)
+    if scrub(flat) != flat:
+        return harness.chart_records.md(REDACTED)
+    parts = URL_LIKE.split(flat)
+    # split() with one group alternates text, URL, text, ...
+    return "".join(
+        harness.chart_records.code(part) if odd else harness.chart_records.md(part)
+        for odd, part in ((index % 2 == 1, part) for index, part in enumerate(parts))
+        if part
+    )
 
 
 def _code(text: str, scrub: Callable[[str], str]) -> str:
