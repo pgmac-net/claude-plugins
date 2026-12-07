@@ -292,6 +292,7 @@ class CommandsMixin:
             return None
         running = [s.conv.project for s in self.sessions.values() if s.conv.triage_token in desk.running]
         busy = self._security_busy()
+        paused = desk.paused_text()
         room = None if self._question_room() else NO_ROOM
         return Security(
             enabled=bool(desk.config["enabled"]),
@@ -299,8 +300,10 @@ class CommandsMixin:
             used=desk.used_today(),
             running=running + self._quiet_projects(),
             gave_up=list(desk.state.gave_up),
-            block=busy[0] if busy else room,
-            paused=desk.paused_text(),
+            block=f"paused until {paused}, after an error before it read its issues"
+            if paused
+            else (busy[0] if busy else room),
+            paused=paused,
             held=(
                 f"{desk.held.by} (for {duration(desk.now() - desk.held.since)})"
                 if desk.held.since is not None

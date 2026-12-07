@@ -206,6 +206,8 @@ class FakeDriver:
                 await item[1].wait()
                 continue
             yield item
+            if isinstance(item, TurnEnd):  # a turn ends once, as the real driver's does
+                return
         yield TurnEnd(self.session_id)
 
     async def stop(self) -> None:

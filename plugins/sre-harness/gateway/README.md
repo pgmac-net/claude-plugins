@@ -128,7 +128,7 @@ The agent can't comment by itself. `security_triage.py submit` refuses any issue
 **Limits.**
 - It is the lowest priority: one session at a time, only with no outage being worked and a slot left over. While one runs, `/sre` may be told to ask later.
 - An open outage holds it back only while worked: a turn running or waiting, or activity within `outage_quiet_minutes` (default 30). If waiting work is held for 6 hours in a row, the hub is told once; `/sre status` shows "Held back" with the outage.
-- `daily_sessions` a day in the site's time zone and `cooldown_minutes` per project (an urgent issue skips the cooldown, not the cap). Three sessions without a comment on an issue, and it is left to a person, with one hub notice.
+- `daily_sessions` a day in the site's time zone and `cooldown_minutes` per project (an urgent issue skips the cooldown, not the cap). Three sessions without a comment on an issue, and it is left to a person, with one hub notice; it is tried again 7 days after its last attempt. A session that ends in an error before its agent called a tool (a usage limit, say) is not counted: its attempts, daily count and cooldown are given back, and security triage pauses 1 h, then 2 h, then 4 h until a session gets as far as a tool call. The hub is told, and `/sre status` shows "Paused until".
 - Outage alerts are never relayed into a security incident, and an open one never stops an outage triage.
 - Claude Code only: under Pi the gateway refuses to start with the section set.
 - Each quiet session keeps a log under the state directory for 30 days, as a question does.

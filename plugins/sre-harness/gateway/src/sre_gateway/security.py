@@ -142,7 +142,7 @@ class Hold:
     told: bool = False
 
 
-class SecurityDesk:
+class SecurityDesk:  # pylint: disable=too-many-instance-attributes
     """Decides, each poll, which batch starts. Holds no chat or agent logic."""
 
     def __init__(  # noqa: PLR0913  pylint: disable=too-many-arguments
@@ -467,6 +467,7 @@ class SecurityMixin:
                 desk.task = asyncio.create_task(self._run_quiet(batch))
         except Exception:
             desk.running.discard(batch.token)
+            desk.spent.pop(batch.token, None)
             harness.security_triage.remove_batch(batch.token)
             raise
 
@@ -589,6 +590,8 @@ class SecurityMixin:
         assert desk is not None  # noqa: S101
         read = token in desk.tools
         desk.tools.discard(token)
+        if token not in desk.spent:  # a drill uses no attempt, so it neither gives one back nor pauses the source
+            return None
         if read:
             desk.read_batch(token)
             return None
