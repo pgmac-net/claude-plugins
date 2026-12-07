@@ -203,6 +203,8 @@ line gives its `sha256`.
 `uv run {scripts}/chart.py note <sha256> --incident <id> --shows "<what it shows>" --conclusion "<what it means>"`. \
 For an image chart.py did not draw (sargraph, a fetched graph), add `--source "<how and from what it was made>"` \
 and `--title "<title>"`. Leave out `--conclusion` when it settles nothing.
+- To withdraw something already written, remove it with `--clear conclusion` (or `shows`; repeatable), never \
+by overwriting it with filler.
 - When a chart changes what you believe, also add a `discovery` timeline entry in your own words naming the \
 chart's title: the timeline is public and the charts page is not, so never paste the page's text into it.
 - Before `audit.py commit`, run `uv run {scripts}/chart.py list --incident <id>` and note every image it lists \

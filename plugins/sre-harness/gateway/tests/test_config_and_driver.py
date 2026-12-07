@@ -202,6 +202,7 @@ def test_incident_sessions_are_told_to_keep_their_charts_and_questions_are_not()
     assert "chart.py note" in prompts.system_append("/s", joined=True)
     question = prompts.system_append("/s", question=True)
     assert "chart.py note" not in question and "share.py" in question
+    assert "--clear conclusion" in prompts.system_append("/s") and "--clear" not in question
 
 
 def test_pi_is_refused_with_security_triage_configured(site):
