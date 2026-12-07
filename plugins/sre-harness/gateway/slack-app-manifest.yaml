@@ -34,6 +34,7 @@ oauth_config:
       - files:read          # read a snippet or text file a responder attaches (chat.attachments in site.yaml)
       - files:write         # post an image the agent shares with share.py (chat.images in site.yaml), and the timeline graphic
       - pins:write          # pin the timeline graphic in each incident channel (ADR 0030)
+      - canvases:write      # the live charts view in each incident channel's canvas (ADR 0032)
 settings:
   event_subscriptions:
     bot_events:

@@ -282,6 +282,10 @@ _Avoid_: Chart metadata, caption (the caption is the shared image's title, poste
 `<incident id>.charts.md`, written by `audit.py commit` beside the audit log and its images: every chart drawn for the incident and every image shown in its chat, in order, each with how it was made, where it came from, whether it was shown, what it shows and the conclusion. Private like the log; the review takes from it what it needs, restated for a public reader (ADR 0031).
 _Avoid_: Evidence page, gallery, chart report
 
+**Live charts view**:
+The charts page's story while the incident runs, in the incident channel's canvas (or, where Slack refuses a canvas, one pinned message edited in place), rewritten by the gateway on chart events. Redacted whole field by field, with the source kind but no URL; the charts page stays the record (ADR 0032).
+_Avoid_: Live page, charts canvas, dashboard
+
 **Timeline graphic**:
 One PNG of an incident's phases as coloured bands on a time axis, with its milestones marked on it (each with T+ from Detected, the time since the milestone before, and the severity at a phase change). The gateway keeps it pinned in the incident's own channel and edits that one message as the incident moves on; `timeline_graphic.py render` draws it on demand. Its labels are cut to one short line and redacted, whole or not at all (ADR 0030).
 _Avoid_: Gantt, status board, dashboard

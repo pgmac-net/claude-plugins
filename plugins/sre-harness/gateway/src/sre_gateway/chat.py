@@ -167,6 +167,21 @@ class ChatAdapter(Protocol):  # pylint: disable=too-many-public-methods
     async def delete_file(self, file_id: str) -> None:
         """Delete an uploaded file the gateway owns."""
 
+    # The live charts view (homelabia#477, ADR 0032). Its Markdown is the gateway's own, already made inert.
+
+    async def create_channel_canvas(self, channel: str, markdown: str) -> str:
+        """The channel's canvas, made with this content; its id. Raises CanvasRefused when the platform says no."""
+
+    async def edit_canvas(self, canvas_id: str, markdown: str) -> None:
+        """Replace a canvas's whole content. Raises CanvasGone when it no longer exists, CanvasRefused when the
+        platform no longer lets the gateway write it."""
+
+    async def post_view(self, place: Place, markdown: str) -> Posted:
+        """The fallback: a message showing the gateway's own Markdown."""
+
+    async def update_view(self, posted: Posted, markdown: str) -> None:
+        """Replace that message's content, in place."""
+
 
 @dataclass(frozen=True)
 class SharedImage:
@@ -178,6 +193,14 @@ class SharedImage:
 
 class ImageRefused(Exception):
     """The platform would not show an uploaded image in a message the gateway posts or edits."""
+
+
+class CanvasRefused(Exception):
+    """The platform will not let the gateway make or write a channel canvas; the message is its reason."""
+
+
+class CanvasGone(Exception):
+    """The canvas the gateway made no longer exists (a person deleted it)."""
 
 
 class UploadRefused(Exception):

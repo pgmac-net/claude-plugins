@@ -42,6 +42,12 @@ class Conversation:  # pylint: disable=too-many-instance-attributes  # a persist
     timeline_ts: str = ""
     timeline_file: str = ""
     timeline_repost: bool = False
+    # The live charts view (homelabia#477, ADR 0032): the channel canvas the gateway made, or, once the platform
+    # refused a canvas, the pinned message used instead; and where each image posted here can be seen.
+    charts_canvas: str = ""
+    charts_ts: str = ""
+    charts_fallback: bool = False
+    image_links: dict[str, str] = field(default_factory=dict)
 
 
 class Store:

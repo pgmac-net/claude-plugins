@@ -105,6 +105,16 @@ Each incident (or drill) with a channel of its own gets one pinned message showi
 - **Slack scope.** Pinning needs `pins:write` (in the manifest; reinstall the app after adding it). Without it the message is posted unpinned and the gateway logs it once.
 - **Turning it off.** `SRE_GATEWAY_TIMELINE=off` in the gateway's environment. Any failure is logged and shown in `status`, never interrupts the incident, and is retried at the next event.
 
+## Live charts view
+
+Each incident (or drill) with a channel of its own gets, from its first kept chart, a live view of every chart drawn and image posted so far, in the channel's canvas. Design: [ADR 0032](../docs/adr/0032-the-live-charts-view-is-the-channel-canvas-rewritten-on-chart-events.md) (homelabia#477).
+
+- **What it shows.** Per chart: title and short sha, when it was drawn, whether it was posted here (with a link to the image when it was), the command that redraws it, the source kind (Prometheus or nagiosgraph, never a URL), what it shows and the conclusion. A chart drawn but not posted is listed, not uploaded. Every field goes through the gateway's scrub; a field the scrub would change is shown as `[redacted]`. The full page, unredacted, is still committed with the audit log (ADR 0031).
+- **When it is rewritten.** After a successful `chart.py prom|nagios … --incident`, `chart.py note`, a posted shared image, and when the incident is opened, attached, promoted or closed. A burst costs at most two writes. No timer.
+- **The fallback.** If Slack will not make or write the canvas (no `canvases:write`, a canvas someone else made, a plan limit), that channel gets one pinned message edited in place instead, for good; it shows the newest charts that fit and says how many are left out.
+- **Slack scope.** `canvases:write` (in the manifest; reinstall the app after adding it). Without it the fallback is used and the gateway logs it once.
+- **Turning it off.** `SRE_GATEWAY_CHARTS=off`. Any failure is logged and shown in `status`, never interrupts the incident, and is retried at the next event.
+
 ## Unattended triage
 
 With a `runner` section in `site.yaml` and `enabled: true`, the gateway also starts incidents itself. Design: [ADR 0018](../docs/adr/0018-unattended-triage-runs-in-the-gateway-triage-only-until-a-responder-speaks.md) and [ADR 0019](../docs/adr/0019-unattended-triage-is-private-until-a-responder-promotes-it.md).
@@ -165,7 +175,7 @@ The allow-list is not a sandbox. Claude Code itself lets a fixed set of read-onl
 
 Needs `uv`, the `gh` CLI signed in, `kubectl` if the agent should read a cluster, and a checkout of the site repository. The Claude Code CLI comes bundled with the Agent SDK.
 
-1. **The Slack app.** Create it from [`slack-app-manifest.yaml`](slack-app-manifest.yaml) and install it to the workspace. Create an app-level token with `connections:write`. The manifest includes the `files:read`, `files:write` and `pins:write` scopes, which an app installed before they existed lacks: add them under OAuth & Permissions and reinstall. Upload [`../assets/icon-1024.png`](../assets/icon-1024.png) as the app icon (Basic Information > Display Information; a manifest cannot carry an icon). Invite the bot to the hub channel.
+1. **The Slack app.** Create it from [`slack-app-manifest.yaml`](slack-app-manifest.yaml) and install it to the workspace. Create an app-level token with `connections:write`. The manifest includes the `files:read`, `files:write`, `pins:write` and `canvases:write` scopes, which an app installed before they existed lacks: add them under OAuth & Permissions and reinstall. Upload [`../assets/icon-1024.png`](../assets/icon-1024.png) as the app icon (Basic Information > Display Information; a manifest cannot carry an icon). Invite the bot to the hub channel.
 2. **The Claude token.** Run `claude setup-token` on a machine where you are signed in to Claude.
 3. **Site configuration.** Fill in `chat` in `site.yaml` (schema v4) with the hub channel ID and the responder and approver user IDs, and run `validate_site.py`.
 4. **Environment file.** Create `~/.config/sre-harness/gateway.env`, mode 0600:
@@ -178,6 +188,7 @@ Needs `uv`, the `gh` CLI signed in, `kubectl` if the agent should read a cluster
    # optional: SRE_GATEWAY_MCP_CONFIG=/path/to/mcp.json   (monitoring MCP servers for the agent)
    # optional: SRE_GATEWAY_MODEL=<model>
    # optional: SRE_GATEWAY_TIMELINE=off   (no pinned timeline graphic in incident channels)
+   # optional: SRE_GATEWAY_CHARTS=off     (no live charts view in incident channels)
    # with a runner: the variables named by runner.user_env and runner.password_env
    # (a read-only Nagios login; removed from the environment before any agent starts)
    ```

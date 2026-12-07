@@ -25,6 +25,7 @@ sys.path.insert(0, str(SCRIPTS))
 import alerts  # noqa: E402
 import audit  # noqa: E402
 import audit_hook  # noqa: E402
+import chart_records  # noqa: E402
 import chat_policy  # noqa: E402
 import incident_summary  # noqa: E402
 import redact  # noqa: E402
@@ -42,6 +43,7 @@ __all__ = [
     "alerts",
     "audit",
     "audit_hook",
+    "chart_records",
     "chat_policy",
     "incident_summary",
     "redact",
@@ -58,6 +60,10 @@ INCIDENT_CALL = re.compile(r"(?:^|\s)\S*/scripts/incident\.py\s+(open|attach|clo
 PHASE_CALL = re.compile(r"(?:^|\s)\S*/scripts/incident\.py\s[^\n]*\bset\b[^\n]*\s--phase(?:[\s=]|$)")
 MILESTONE_CALL = re.compile(r"(?:^|\s)\S*/scripts/timeline\.py\s[^\n]*\badd\b[^\n]*\s--type[\s=]+milestone\b")
 RESULT_LINE = re.compile(r'^\{"id":.*\}$', re.MULTILINE)
+# A chart kept for an incident, or a note on one (homelabia#477): either may change the live charts view.
+CHART_CALL = re.compile(
+    r"(?:^|\s)\S*/scripts/chart\.py\s(?:[^\n]*\s)?(?:note\s|(?:prom|nagios)\s[^\n]*\s--incident(?:[\s=]|$))"
+)
 SHARE_CALL = re.compile(r"(?:^|\s)\S*/scripts/share\.py\s")
 SHARE_LINE = re.compile(r'^\{.*"shared": "([0-9a-f]{64})".*\}$', re.MULTILINE)
 
@@ -83,6 +89,14 @@ def changes_timeline_graphic(command: str) -> bool:
     A false match costs one redraw, so this is a plain text match.
     """
     return bool(PHASE_CALL.search(command) or MILESTONE_CALL.search(command))
+
+
+def changes_charts_view(command: str) -> bool:
+    """Whether a shell command may change the live charts view: a chart kept for an incident, or a note.
+
+    A false match costs one refresh, so this is a plain text match.
+    """
+    return bool(CHART_CALL.search(command))
 
 
 def opened_incident(output: str) -> dict[str, Any] | None:

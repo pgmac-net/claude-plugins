@@ -62,6 +62,7 @@ def make(state, script, log, **overrides):
         attachments=overrides.pop("attachments", Limits()),
         evidence_dir=overrides.pop("evidence_dir", None),
         timeline=overrides.pop("timeline", False),
+        charts=overrides.pop("charts", False),
     )
     chat, tracker = overrides.pop("chat", FakeChat()), overrides.pop("tracker", FakeTracker())
     records = []

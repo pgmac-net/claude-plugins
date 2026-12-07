@@ -12,11 +12,15 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from sre_gateway import harness
+from sre_gateway import charts_view, harness
 from sre_gateway.chat import ChatAdapter, Place, UploadRefused
 from sre_gateway.tracker import Tracker
+
+if TYPE_CHECKING:
+    from sre_gateway.agent import ToolOutput
+    from sre_gateway.gateway import Session
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +41,8 @@ class Outcome:
 
     say: str | None = None
     problem: str | None = None
+    # Where the posted image can be seen, as the platform gave it (the live charts view links to it).
+    link: str | None = None
 
 
 async def deliver(  # noqa: PLR0913  pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -80,7 +86,7 @@ async def _deliver(
     except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
         log.exception("could not record a shared image")
         problem = f"recording a shared image failed: {type(exc).__name__}"
-    return Outcome(None, problem)
+    return Outcome(None, problem, link)
 
 
 def copies(image: dict[str, Any], incident: str | None, evidence_dir: Path | None, qlog: Any) -> list[Path]:
@@ -115,3 +121,29 @@ def issue_line(image: dict[str, Any], title: str, link: str | None) -> str:
         f"({image['type']}, {max(1, image['bytes'] // 1024)} KB, sha256 `{image['sha256'][:16]}`)"
     )
     return body + (f"\n\n[image]({link})" if link else "")
+
+
+class SharingMixin:  # pylint: disable=too-few-public-methods
+    """The gateway's side of share.py: post what a run spooled, and tell the live charts view (homelabia#477)."""
+
+    chat: ChatAdapter
+    settings: Any
+    _scrub: Callable[[str], str]
+
+    async def _on_share(self, session: Session, event: ToolOutput) -> None:
+        """Post the images a share.py run spooled, to this conversation and nowhere else."""
+        call = session.calls.get(event.tool_use_id)
+        command = str(call.input.get("command", "")) if call is not None and call.name == "Bash" else ""
+        if event.is_error or not harness.share_call(command):
+            return
+        where = Destination(session.place, session.conv.incident, self.settings.evidence_dir, session.qlog)
+        linked = False
+        for image in harness.shared_images(event.text):
+            outcome = await deliver(self.chat, self._tracker_for(session), self._scrub, image, where)
+            session.last_problem = outcome.problem or session.last_problem
+            linked = charts_view.remember_link(session.conv, image["sha256"], outcome.link) or linked
+            if outcome.say:
+                await self._say(session.place, outcome.say)
+        if linked:
+            self._save()
+            self._refresh_charts(session)

@@ -357,7 +357,7 @@ def code(text: str) -> str:
     return f"`{flat}`"
 
 
-def _when(iso: str | None, timezone: str) -> str:
+def when(iso: str | None, timezone: str) -> str:
     if not iso:
         return "not recorded"
     try:
@@ -383,11 +383,9 @@ def _source(record: dict[str, Any]) -> str:
 def _window(record: dict[str, Any], timezone: str) -> str | None:
     window = record.get("window") or {}
     if record.get("kind") == "prom" and window.get("start"):
-        return (
-            f"{_when(window['start'], timezone)} to {_when(window.get('end'), timezone)}, step {window.get('step')} s"
-        )
+        return f"{when(window['start'], timezone)} to {when(window.get('end'), timezone)}, step {window.get('step')} s"
     if record.get("kind") == "nagios" and window.get("period"):
-        return f"{md(window['period'])} ending {_when(window.get('at'), timezone)}"
+        return f"{md(window['period'])} ending {when(window.get('at'), timezone)}"
     return None
 
 
@@ -402,7 +400,7 @@ def _entry(number: int, record: dict[str, Any], incident_id: str, timezone: str)
         lines += ["_The image itself was not kept._", ""]
     drawn = record.get("drawn_at") or record.get("seen_at")
     lines += [
-        f"- **When:** {_when(drawn, timezone)}" + ("" if record.get("drawn_at") else " (when it was kept)"),
+        f"- **When:** {when(drawn, timezone)}" + ("" if record.get("drawn_at") else " (when it was kept)"),
         f"- **Shown in chat:** {'yes' if record['shown'] else 'no'}",
         f"- **How it was made:** {_how(record)}",
     ]

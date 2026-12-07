@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from sre_gateway import attachments, harness, images, prompts, questions, timeline_image
+from sre_gateway import attachments, charts_view, harness, images, prompts, questions, timeline_image
 from sre_gateway.agent import (
     AgentDriver,
     DriverFactory,
@@ -87,6 +87,7 @@ class Settings:  # pylint: disable=too-many-instance-attributes
     # incident.evidence_dir: a copy of each image posted for an incident goes to <evidence_dir>/<incident id>/.
     evidence_dir: Path | None = None
     timeline: bool = True  # the pinned timeline graphic (homelabia#450)
+    charts: bool = True  # the live charts view (homelabia#477)
     tracker_responders: tuple[str, ...] = ()  # tracker logins trusted as timeline authors
 
 
@@ -127,7 +128,7 @@ class Session:  # pylint: disable=too-many-instance-attributes
         return Place(self.conv.channel, self.conv.thread)
 
 
-class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin):  # pylint: disable=too-many-instance-attributes
+class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin, charts_view.ChartsMixin, images.SharingMixin):  # pylint: disable=too-many-instance-attributes
     def __init__(  # noqa: PLR0913  pylint: disable=too-many-arguments
         self,
         settings: Settings,
@@ -175,6 +176,7 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin):  # pyl
         self._ended_questions: dict[str, None] = {}
         self._env_values = env_values or {}
         self.timeline_graphic = timeline_image.for_gateway(self.chat, scrub, self._save, settings, draw_timeline)
+        self.charts_view = charts_view.for_gateway(self.chat, scrub, self._save, settings)
 
     # --- lifecycle -------------------------------------------------------------
 
@@ -806,21 +808,10 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin):  # pyl
             await self._announce(f"Unattended triage {session.conv.incident} dismissed: not an incident.")
         if kind in ("open", "attach", "promote", "close") or harness.changes_timeline_graphic(command):
             self._redraw(session)
+        if kind in ("open", "attach", "promote", "close") or harness.changes_charts_view(command):
+            self._refresh_charts(session)
 
     # --- shared images (ADR 0027) -------------------------------------------------
-
-    async def _on_share(self, session: Session, event: ToolOutput) -> None:
-        """Post the images a share.py run spooled, to this conversation and nowhere else."""
-        call = session.calls.get(event.tool_use_id)
-        command = str(call.input.get("command", "")) if call is not None and call.name == "Bash" else ""
-        if event.is_error or not harness.share_call(command):
-            return
-        where = images.Destination(session.place, session.conv.incident, self.settings.evidence_dir, session.qlog)
-        for image in harness.shared_images(event.text):
-            outcome = await images.deliver(self.chat, self._tracker_for(session), self._scrub, image, where)
-            session.last_problem = outcome.problem or session.last_problem
-            if outcome.say:
-                await self._say(session.place, outcome.say)
 
     def _end(self, session: Session) -> None:
         """The incident is resolved or dismissed: it takes no more alerts and no triage slot."""

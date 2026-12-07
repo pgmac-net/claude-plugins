@@ -18,6 +18,8 @@ from slack_sdk.errors import SlackApiError
 from sre_gateway.chat import (
     AnswerRefused,
     ApprovalView,
+    CanvasGone,
+    CanvasRefused,
     Click,
     Command,
     FileRef,
@@ -171,6 +173,11 @@ def to_mrkdwn(text: str) -> str:
 # agent prose goes to it nearly as written. What the gateway still decides is what the text
 # may do: it cannot mention anyone, and a link is clickable only on a host the site allows.
 MARKDOWN_BLOCK_LIMIT = 12_000  # Slack's cumulative limit for markdown blocks in one payload.
+# canvases.edit errors: the canvas is gone (a person deleted it), or the gateway may no longer write it.
+CANVAS_GONE = frozenset({"canvas_not_found", "canvas_deleted"})
+CANVAS_REFUSED = frozenset(
+    {"missing_scope", "not_allowed", "access_denied", "canvas_disabled", "canvas_editing_disabled", "restricted_action"}
+)
 ZERO_WIDTH = "\u200b"
 URL_TRAILING = ".,;:!?)"
 
@@ -597,6 +604,55 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods
 
     async def delete_file(self, file_id: str) -> None:
         await self._client.files_delete(file=file_id)
+
+    # --- the live charts view (homelabia#477, ADR 0032) ---
+
+    async def create_channel_canvas(self, channel: str, markdown: str) -> str:
+        """The channel's canvas (conversations.canvases.create; canvases:write). Any refusal is CanvasRefused:
+        a missing scope, a canvas someone already made, or a plan that will not have one."""
+        try:
+            reply = await self._client.conversations_canvases_create(
+                channel_id=channel, document_content={"type": "markdown", "markdown": markdown}
+            )
+        except SlackApiError as exc:
+            raise CanvasRefused(str(exc.response.get("error"))) from exc
+        canvas_id = reply.get("canvas_id")
+        if not canvas_id:
+            raise CanvasRefused("Slack made a canvas but gave no id")
+        return str(canvas_id)
+
+    async def edit_canvas(self, canvas_id: str, markdown: str) -> None:
+        """Replace the canvas's whole content. A passing failure (rate limit, outage) is raised as it is."""
+        change = {"operation": "replace", "document_content": {"type": "markdown", "markdown": markdown}}
+        try:
+            await self._client.canvases_edit(canvas_id=canvas_id, changes=[change])
+        except SlackApiError as exc:
+            reason = str(exc.response.get("error"))
+            if reason in CANVAS_GONE:
+                raise CanvasGone(reason) from exc
+            if reason in CANVAS_REFUSED:
+                raise CanvasRefused(reason) from exc
+            raise
+
+    async def post_view(self, place: Place, markdown: str) -> Posted:
+        """The gateway's own Markdown, already made inert, as one markdown block; the text fallback is escaped."""
+        reply = await self._client.chat_postMessage(
+            channel=place.channel,
+            thread_ts=place.thread,
+            text=escape(markdown[:MARKDOWN_BLOCK_LIMIT]),
+            blocks=[{"type": "markdown", "text": markdown[:MARKDOWN_BLOCK_LIMIT]}],
+            unfurl_links=False,
+            unfurl_media=False,
+        )
+        return Posted(reply["channel"], reply["ts"])
+
+    async def update_view(self, posted: Posted, markdown: str) -> None:
+        await self._client.chat_update(
+            channel=posted.channel,
+            ts=posted.ts,
+            text=escape(markdown[:MARKDOWN_BLOCK_LIMIT]),
+            blocks=[{"type": "markdown", "text": markdown[:MARKDOWN_BLOCK_LIMIT]}],
+        )
 
     async def stop(self) -> None:
         if self._socket is not None:
