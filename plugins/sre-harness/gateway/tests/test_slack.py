@@ -67,6 +67,7 @@ def adapter(hosts=("github.com", "*.grafana.net")):
     instance._typing_refused = False  # pylint: disable=protected-access
     instance._link_hosts = frozenset(hosts)  # pylint: disable=protected-access
     instance._block_refused = set()  # pylint: disable=protected-access
+    instance._links = {}  # pylint: disable=protected-access
     return instance
 
 
@@ -542,6 +543,24 @@ async def test_a_failed_canvas_edit_says_whether_it_is_gone_refused_or_passing(e
     chat = canvas_adapter(edit_error=error)
     with pytest.raises(raised):
         await chat.edit_canvas("F0CANVAS", "# Charts")
+
+
+async def test_an_uploaded_images_link_comes_from_the_upload_reply():
+    chat = adapter()
+    file_id = await chat.upload_image(b"\x89PNG", "t.png", "Timeline")
+    assert await chat.image_link(file_id) == "https://x.slack.com/files/F1"
+    assert [call[0] for call in chat._client.calls] == ["upload"]  # pylint: disable=protected-access
+
+
+async def test_an_unknown_images_link_is_looked_up():
+    class InfoClient(RecordingClient):
+        async def files_info(self, **kwargs):
+            self.calls.append(("info", kwargs))
+            return {"ok": True, "file": {"permalink": "https://x.slack.com/files/F9"}}
+
+    chat = adapter()
+    chat._client = InfoClient()  # pylint: disable=protected-access
+    assert await chat.image_link("F9") == "https://x.slack.com/files/F9"
 
 
 async def test_a_canvas_is_renamed_with_a_rename_change():

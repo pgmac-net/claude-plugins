@@ -84,6 +84,9 @@ class TimelineGraphic:  # pylint: disable=too-many-instance-attributes
     responders: list[str] = field(default_factory=list)
     on: bool = True
     drawer: Drawer = draw_with_script
+    # Whether the live charts canvas shows this conversation's graphic (homelabia#483): then a replaced file is
+    # held for the canvas to release once it shows the new one, rather than deleted at once.
+    holds: Callable[[Conversation], bool] = lambda _conv: False
     _locks: dict[str, asyncio.Lock] = field(default_factory=dict)
     # Redraws under way, kept so they are not garbage collected mid-flight.
     tasks: set[asyncio.Task] = field(default_factory=set)
@@ -149,9 +152,7 @@ class TimelineGraphic:  # pylint: disable=too-many-instance-attributes
             self.save()
             raise
         old, conv.timeline_file = conv.timeline_file, file_id
-        self.save()
-        if old and old != file_id:
-            await self._forget_file(old)
+        await self._replaced(conv, old)
 
     async def _repost(self, conv: Conversation, place: Place, data: bytes, filename: str, title: str) -> None:
         """The fallback: post the image as a new message and pin it, then remove the last one."""
@@ -165,8 +166,20 @@ class TimelineGraphic:  # pylint: disable=too-many-instance-attributes
         if old_ts and old_ts != conv.timeline_ts:
             with contextlib.suppress(Exception):
                 await self.chat.delete(Posted(conv.channel, old_ts))
-        if old_file and old_file != shared.file_id:
-            await self._forget_file(old_file)
+        await self._replaced(conv, old_file)
+
+    async def _replaced(self, conv: Conversation, old: str) -> None:
+        """The new file is shown in the message: note its link, and hold or delete the one it replaced."""
+        try:
+            conv.timeline_link = await self.chat.image_link(conv.timeline_file) or ""
+        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
+            conv.timeline_link = ""
+        if old and old != conv.timeline_file:
+            if self.holds(conv):
+                conv.timeline_stale.append(old)
+            else:
+                await self._forget_file(old)
+        self.save()
 
     async def _pin(self, posted: Posted) -> None:
         try:
@@ -212,6 +225,8 @@ class TimelineMixin:  # pylint: disable=too-few-public-methods
             problem = await self.timeline_graphic.refresh(session.conv)
             if problem:
                 session.last_problem = problem
+            # The live charts canvas shows the graphic on top, and releases the file it replaced (homelabia#483).
+            self._refresh_charts(session)
 
         task = asyncio.create_task(run())
         self.timeline_graphic.tasks.add(task)

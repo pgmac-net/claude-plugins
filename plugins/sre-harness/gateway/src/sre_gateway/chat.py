@@ -148,6 +148,9 @@ class ChatAdapter(Protocol):  # pylint: disable=too-many-public-methods
 
     # --- the pinned timeline graphic (homelabia#450, ADR 0030) ---
 
+    async def image_link(self, file_id: str) -> str | None:
+        """Where an uploaded image can be seen (its permalink), for the live charts canvas; None if unknown."""
+
     async def upload_image(self, data: bytes, filename: str, title: str) -> str:
         """Upload an image without posting it anywhere; returns the platform's file id.
         Raises UploadRefused when the platform says no."""

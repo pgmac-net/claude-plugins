@@ -84,10 +84,12 @@ def _posted(record: dict[str, Any], links: dict[str, str]) -> str:
     if not record["shown"]:
         return "no"
     link = links.get(record["sha256"], "")
-    # Only the platform's own https link, and nothing in it that could end the Markdown link early.
-    if link.startswith("https://") and not any(char in link for char in "()<>[] \n"):
-        return f"[yes, see the image]({link})"
-    return "yes"
+    return f"[yes, see the image]({link})" if _linkable(link) else "yes"
+
+
+def _linkable(link: str) -> bool:
+    """Only the platform's own https link, and nothing in it that could end the Markdown link early."""
+    return link.startswith("https://") and not any(char in link for char in "()<>[] \n")
 
 
 def _made(record: dict[str, Any], scrub: Callable[[str], str]) -> str:
@@ -129,6 +131,26 @@ def _entry(number: int, record: dict[str, Any], links: dict[str, str], timezone:
     return "\n".join(lines)
 
 
+def _head(incident_id: str, found: list[dict[str, Any]], drill: bool, timeline: str | None) -> list[str]:
+    shown = sum(1 for record in found if record["shown"])
+    undescribed = sum(1 for record in found if not record.get("shows"))
+    head = [] if timeline is not None else [f"# {_title(incident_id, drill)}", ""]
+    head += [
+        "_Live: updated as charts are drawn, noted and posted. The full page is committed with the audit log._",
+        "",
+    ]
+    if timeline and _linkable(timeline):
+        head += [f"![{harness.chart_records.md(f'Timeline of {incident_id}')}]({timeline})", ""]
+    if found:
+        head.append(
+            f"{len(found)} chart(s): {shown} posted here, {len(found) - shown} not posted; {undescribed} not described."
+        )
+    else:
+        head.append("No charts yet.")
+    head.append("")
+    return head
+
+
 def render(  # noqa: PLR0913  pylint: disable=too-many-arguments
     incident_id: str,
     found: list[dict[str, Any]],
@@ -138,18 +160,14 @@ def render(  # noqa: PLR0913  pylint: disable=too-many-arguments
     *,
     drill: bool = False,
     limit: int | None = None,
+    timeline: str | None = None,
 ) -> str:
-    """The view's Markdown. With a limit, the oldest entries are left out until it fits, and it says so."""
-    shown = sum(1 for record in found if record["shown"])
-    undescribed = sum(1 for record in found if not record.get("shows"))
-    head = [
-        f"# {_title(incident_id, drill)}",
-        "",
-        "_Live: updated as charts are drawn, noted and posted. The full page is committed with the audit log._",
-        "",
-        f"{len(found)} chart(s): {shown} posted here, {len(found) - shown} not posted; {undescribed} not described.",
-        "",
-    ]
+    """The view's Markdown. With a limit, the oldest entries are left out until it fits, and it says so.
+
+    The canvas (timeline given, even empty) has no heading, since its title names it, and starts with the
+    timeline graphic when there is one. The fallback message (timeline None) keeps its heading.
+    """
+    head = _head(incident_id, found, drill, timeline)
     entries = [_entry(number, record, links, timezone, scrub) for number, record in enumerate(found, start=1)]
     text = "\n".join(head) + "\n".join(entries)
     if limit is None or len(text) <= limit:
@@ -184,6 +202,10 @@ class ChartsView:  # pylint: disable=too-many-instance-attributes
         """Only an incident (or drill) in a channel of its own: never a hub thread or a question."""
         return self.on and bool(conv.incident) and bool(conv.channel) and conv.thread is None and not conv.archived
 
+    def shows_timeline(self, conv: Conversation) -> bool:
+        """Whether this conversation's canvas shows the timeline graphic (homelabia#483): not the fallback."""
+        return self.applies(conv) and not conv.charts_fallback
+
     async def refresh(self, conv: Conversation) -> str | None:
         """Rewrite the view. Never raises: returns a problem for the gateway's status, or None.
 
@@ -208,14 +230,30 @@ class ChartsView:  # pylint: disable=too-many-instance-attributes
             # An unattended triage's record is private until it is promoted; promotion makes a new record.
             return
         found = await asyncio.to_thread(harness.chart_records.entries, conv.incident)
-        if not found:
-            return
-        args = (conv.incident, found, conv.image_links, self.timezone, self.scrub)
+        # The canvas is made with the first thing it can show: the timeline graphic, or a chart (homelabia#483).
+        held = list(conv.timeline_stale)
         drill = bool(state.get("drill"))
-        title = _title(conv.incident, drill)
-        if not conv.charts_fallback and await self._canvas(conv, render(*args, drill=drill), title):
+        args = (conv.incident, found, conv.image_links, self.timezone, self.scrub)
+        if not conv.charts_fallback and (found or _linkable(conv.timeline_link)):
+            text = render(*args, drill=drill, timeline=conv.timeline_link)
+            if await self._canvas(conv, text, _title(conv.incident, drill)):
+                await self._release(conv, held)
+                return
+        # No canvas shows the graphic now, so nothing need wait for one: the pinned message is its only place.
+        await self._release(conv, held)
+        if found:
+            await self._message(conv, render(*args, drill=drill, limit=MESSAGE_LIMIT))
+
+    async def _release(self, conv: Conversation, held: list[str]) -> None:
+        """Delete the timeline files the canvas no longer shows: only those held before this write began."""
+        if not held:
             return
-        await self._message(conv, render(*args, drill=drill, limit=MESSAGE_LIMIT))
+        conv.timeline_stale = [file_id for file_id in conv.timeline_stale if file_id not in held]
+        self.save()
+        for file_id in held:
+            gone = await asyncio.gather(self.chat.delete_file(file_id), return_exceptions=True)
+            if isinstance(gone[0], Exception):
+                log.info("could not delete an old timeline graphic file (%s)", type(gone[0]).__name__)
 
     async def _canvas(self, conv: Conversation, text: str, title: str) -> bool:
         """Write the canvas; False when the platform refuses it, and from then on this channel uses a message."""

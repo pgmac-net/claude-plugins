@@ -198,7 +198,8 @@ taken). Images are not redacted: never post an image that shows a secret.
 CHARTS_APPEND = """
 Charts of an incident go on its charts page, committed with the audit log (private):
 - Draw with `--incident <id>` once there is a record, so the chart is kept with how it was drawn. The output \
-line gives its `sha256`.
+line gives its `sha256`, as `share.py`'s does for an image it shares: copy it from there into `chart.py note`, \
+never compute it with `$(sha256sum …)` or any other substitution, which needs an approval.
 - Once you have looked at an image of the incident, say what it shows and what you conclude: \
 `uv run {scripts}/chart.py note <sha256> --incident <id> --shows "<what it shows>" --conclusion "<what it means>"`. \
 For an image chart.py did not draw (sargraph, a fetched graph), also say `--title "<title>"`, \

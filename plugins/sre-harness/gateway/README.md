@@ -107,10 +107,11 @@ Each incident (or drill) with a channel of its own gets one pinned message showi
 
 ## Live charts view
 
-Each incident (or drill) with a channel of its own gets, from its first kept chart, a live view of every chart drawn and image posted so far, in the channel's canvas. Design: [ADR 0032](../docs/adr/0032-the-live-charts-view-is-the-channel-canvas-rewritten-on-chart-events.md) (homelabia#477).
+Each incident (or drill) with a channel of its own gets, from its first timeline graphic (or first kept chart), a live view in the channel's canvas: the timeline graphic on top, then every chart drawn and image posted so far. Design: [ADR 0032](../docs/adr/0032-the-live-charts-view-is-the-channel-canvas-rewritten-on-chart-events.md) (homelabia#477).
 
 - **What it shows.** Per chart: title and short sha, when it was drawn, whether it was posted here (with a link to the image when it was), the command that redraws it, the source kind (Prometheus or nagiosgraph, never a URL), what it shows and the conclusion. An image made another way shows the commands (`chart.py note --how`) and source the agent stated. The canvas is titled `Charts: <id>` (plus `(DRILL)`). A chart drawn but not posted is listed, not uploaded. Every field goes through the gateway's scrub; a field the scrub would change is shown as `[redacted]`. The full page, unredacted, is still committed with the audit log (ADR 0031).
-- **When it is rewritten.** After a successful `chart.py prom|nagios … --incident`, `chart.py note`, a posted shared image, and when the incident is opened, attached, promoted or closed. A burst costs at most two writes. No timer.
+- **The timeline graphic.** Shown by its file's permalink; a redraw swaps it in place. The file it replaces is deleted only once the canvas shows the new one (a deleted file shows as a "deleted" card).
+- **When it is rewritten.** After each timeline redraw, after a successful `chart.py prom|nagios … --incident`, `chart.py note`, a posted shared image, and when the incident is opened, attached, promoted or closed. A burst costs at most two writes. No timer.
 - **The fallback.** If Slack will not make or write the canvas (no `canvases:write`, a canvas someone else made, a plan limit), that channel gets one pinned message edited in place instead, for good; it shows the newest charts that fit and says how many are left out.
 - **Slack scope.** `canvases:write` (in the manifest; reinstall the app after adding it). Without it the fallback is used and the gateway logs it once.
 - **Turning it off.** `SRE_GATEWAY_CHARTS=off`. Any failure is logged and shown in `status`, never interrupts the incident, and is retried at the next event.

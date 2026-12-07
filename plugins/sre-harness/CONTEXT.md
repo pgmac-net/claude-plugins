@@ -283,7 +283,7 @@ _Avoid_: Chart metadata, caption (the caption is the shared image's title, poste
 _Avoid_: Evidence page, gallery, chart report
 
 **Live charts view**:
-The charts page's story while the incident runs, in the incident channel's canvas (or, where Slack refuses a canvas, one pinned message edited in place), rewritten by the gateway on chart events. Redacted whole field by field, with the source kind but no URL; the charts page stays the record (ADR 0032).
+The charts page's story while the incident runs, in the incident channel's canvas (or, where Slack refuses a canvas, one pinned message edited in place), with the timeline graphic on top, rewritten by the gateway on chart and timeline events. Redacted whole field by field, with the source kind but no URL; the charts page stays the record (ADR 0032).
 _Avoid_: Live page, charts canvas, dashboard
 
 **Timeline graphic**:

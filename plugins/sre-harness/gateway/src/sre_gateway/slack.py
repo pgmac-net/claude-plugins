@@ -452,6 +452,8 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods
     def __init__(self, bot_token: str, app_token: str, link_hosts: frozenset[str] = frozenset()):
         self._link_hosts = frozenset(host.lower() for host in link_hosts)
         self._block_refused: set[str] = set()
+        # Permalinks from upload replies, so the live charts canvas needs no files.info call (homelabia#483).
+        self._links: dict[str, str] = {}
         self._app = AsyncApp(token=bot_token)
         self._bot_token = bot_token
         self._app_token = app_token
@@ -529,10 +531,28 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods
         except SlackApiError as exc:
             reason = str(exc.response.get("error"))
             raise UploadRefused(UPLOAD_REFUSALS.get(reason, f"Slack refused the upload ({reason})")) from exc
-        file_id = self._file_of(reply).get("id")
+        found = self._file_of(reply)
+        file_id = found.get("id")
         if not file_id:
             raise UploadRefused("Slack took the upload but gave no file id")
+        self._remember_link(found)
         return str(file_id)
+
+    def _remember_link(self, found: dict[str, Any]) -> None:
+        if found.get("id") and found.get("permalink"):
+            self._links[str(found["id"])] = str(found["permalink"])
+            while len(self._links) > 200:
+                self._links.pop(next(iter(self._links)))
+
+    async def image_link(self, file_id: str) -> str | None:
+        if file_id in self._links:
+            return self._links[file_id]
+        try:
+            info = await self._client.files_info(file=file_id)
+        except SlackApiError:
+            return None
+        link = (info.get("file") or {}).get("permalink")
+        return str(link) if link else None
 
     @staticmethod
     def _image_blocks(file_id: str, title: str) -> list[dict[str, Any]]:
@@ -581,9 +601,11 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods
         except SlackApiError as exc:
             reason = str(exc.response.get("error"))
             raise UploadRefused(UPLOAD_REFUSALS.get(reason, f"Slack refused the upload ({reason})")) from exc
-        file_id = str(self._file_of(reply).get("id") or "")
+        found = self._file_of(reply)
+        file_id = str(found.get("id") or "")
         if not file_id:
             raise UploadRefused("Slack took the upload but gave no file id")
+        self._remember_link(found)
         for wait in SHARE_LOOKUP_SECONDS:
             await asyncio.sleep(wait)
             with contextlib.suppress(SlackApiError):

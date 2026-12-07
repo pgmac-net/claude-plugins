@@ -177,6 +177,7 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin, charts_
         self._env_values = env_values or {}
         self.timeline_graphic = timeline_image.for_gateway(self.chat, scrub, self._save, settings, draw_timeline)
         self.charts_view = charts_view.for_gateway(self.chat, scrub, self._save, settings)
+        self.timeline_graphic.holds = self.charts_view.shows_timeline
 
     # --- lifecycle -------------------------------------------------------------
 
