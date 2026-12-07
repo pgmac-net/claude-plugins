@@ -11,14 +11,24 @@ from typing import Any
 
 from sre_gateway import harness
 from sre_gateway.agent import AskPermission, Event, PermissionAnswer, TurnEnd
-from sre_gateway.chat import ApprovalView, FileRef, FileUnavailable, NameTaken, Place, Posted, UploadRefused
+from sre_gateway.chat import (
+    ApprovalView,
+    FileRef,
+    FileUnavailable,
+    ImageRefused,
+    NameTaken,
+    Place,
+    Posted,
+    SharedImage,
+    UploadRefused,
+)
 from sre_gateway.indicator import NAME
 
 INDICATOR_PREFIX = f"{NAME} is "
 
 
 @dataclass
-class FakeChat:  # pylint: disable=too-many-instance-attributes
+class FakeChat:  # pylint: disable=too-many-instance-attributes,too-many-public-methods
     posts: list[tuple[Place, str]] = field(default_factory=list)
     approvals: list[tuple[Place, ApprovalView, Posted]] = field(default_factory=list)
     closed: dict[str, str] = field(default_factory=dict)
@@ -144,6 +154,61 @@ class FakeChat:  # pylint: disable=too-many-instance-attributes
         self.uploads.append((place, filename, title, data))
         self.timeline.append(("upload", title, place))
         return f"https://chat.example.com/files/{filename}"
+
+    # The pinned timeline graphic: files uploaded unshared (id -> bytes), image messages (ts -> file id), pins,
+    # deleted files; refuse_image makes image blocks refused, fail_pin makes pinning fail, lose_share hides the
+    # message a shared upload made.
+    images: dict[str, bytes] = field(default_factory=dict)
+    image_posts: dict[str, str] = field(default_factory=dict)
+    pins: list[str] = field(default_factory=list)
+    deleted_files: list[str] = field(default_factory=list)
+    refuse_image: bool = False
+    fail_pin: bool = False
+    lose_share: bool = False
+    _file: int = 0
+
+    def _file_id(self) -> str:
+        self._file += 1
+        return f"F{self._file}"
+
+    async def upload_image(self, data: bytes, filename: str, title: str) -> str:
+        if self.refuse_upload:
+            raise UploadRefused(self.refuse_upload)
+        file_id = self._file_id()
+        self.images[file_id] = data
+        return file_id
+
+    async def post_image(self, place: Place, file_id: str, title: str) -> Posted:
+        if self.refuse_image:
+            raise ImageRefused("refused")
+        posted = Posted(place.channel, self._next())
+        self.image_posts[posted.ts] = file_id
+        self.timeline.append(("image", title, place))
+        return posted
+
+    async def update_image(self, posted: Posted, file_id: str, title: str) -> None:
+        if self.refuse_image:
+            raise ImageRefused("refused")
+        if posted.ts not in self.image_posts:
+            raise RuntimeError("message_not_found")
+        self.image_posts[posted.ts] = file_id
+
+    async def share_image(self, place: Place, data: bytes, filename: str, title: str) -> SharedImage:
+        file_id = self._file_id()
+        self.images[file_id] = data
+        posted = Posted(place.channel, self._next())
+        self.image_posts[posted.ts] = file_id
+        self.timeline.append(("image", title, place))
+        return SharedImage(file_id, None if self.lose_share else posted)
+
+    async def pin(self, posted: Posted) -> None:
+        if self.fail_pin:
+            raise RuntimeError("missing_scope")
+        self.pins.append(posted.ts)
+
+    async def delete_file(self, file_id: str) -> None:
+        self.deleted_files.append(file_id)
+        self.images.pop(file_id, None)
 
     def texts(self) -> list[str]:
         return [text for _place, text in self.posts]

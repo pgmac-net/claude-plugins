@@ -446,8 +446,15 @@ def cmd_set(args: argparse.Namespace, doc: dict[str, Any]) -> int:
         )
     if "services" in changes:
         changes["services"] = services_value(changes["services"], known_services(args.site_root, doc))
+    before = state.get("phase")
     apply_changes(state, changes, args.final)
     sre_common.write_incident_state(state, make_current=False)
+    if "phase" in changes and changes["phase"] != before:
+        # A typed milestone, so the timeline graphic draws real phase lengths (homelabia#450).
+        import timeline  # noqa: PLC0415  pylint: disable=import-outside-toplevel
+
+        text = timeline.phase_text(changes["phase"], state.get("severity"))
+        timeline.post(state, "milestone", text, doc["incident"]["timezone"], None)
     print(f"{state['id']}: updated {', '.join(changes)}")
     return 0
 

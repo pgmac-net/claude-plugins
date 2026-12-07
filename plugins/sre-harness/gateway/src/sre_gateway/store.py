@@ -37,6 +37,11 @@ class Conversation:  # pylint: disable=too-many-instance-attributes  # a persist
     # The keys of the alerts an unattended triage with no record was given, so they can be triaged again if it
     # dies (homelabia#403). Never set for a drill.
     alerts: list[str] = field(default_factory=list)
+    # The pinned timeline graphic (homelabia#450): its message, the file it shows, and whether the platform
+    # refused an image block, so each update reposts instead of editing.
+    timeline_ts: str = ""
+    timeline_file: str = ""
+    timeline_repost: bool = False
 
 
 class Store:

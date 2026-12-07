@@ -274,6 +274,14 @@ _Avoid_: Attachment (that comes from a person), upload, screenshot
 A PNG `chart.py` draws read-only from the site's metrics backend or the nagiosgraph proxy, written under the evidence or temp directory; it reaches chat only as a shared image.
 _Avoid_: Graph render, panel, dashboard (those are Grafana's)
 
+**Timeline graphic**:
+One PNG of an incident's phases as coloured bands on a time axis, with its milestones marked on it (each with T+ from Detected, the time since the milestone before, and the severity at a phase change). The gateway keeps it pinned in the incident's own channel and edits that one message as the incident moves on; `timeline_graphic.py render` draws it on demand. Its labels are cut to one short line and redacted, whole or not at all (ADR 0030).
+_Avoid_: Gantt, status board, dashboard
+
+**Phase milestone**:
+The `milestone` timeline entry `incident.py set --phase` writes when the phase changes, `Phase → <phase> (severity <P>)`. It is what gives the timeline graphic real phase lengths: the Phase field in the issue body is edited in place and keeps no history.
+_Avoid_: Phase change event, status change
+
 **Link allowlist**:
 The hosts in `chat.link_hosts` whose links stay clickable in the agent's chat replies; any other link is shown as its address in code, and with no list nothing is clickable.
 _Avoid_: Domain filter, URL whitelist

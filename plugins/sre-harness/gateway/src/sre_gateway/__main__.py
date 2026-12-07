@@ -5,13 +5,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import shutil
 import signal
 import sys
 from collections.abc import Callable
 from typing import Any
 
-from sre_gateway import harness, pi, prompts
+from sre_gateway import harness, pi, prompts, timeline_image
 from sre_gateway.agent import AskPermission, SdkDriver
 from sre_gateway.approvals import Decision
 from sre_gateway.config import MODEL_ENV, PI_ENV, Config, ConfigError, load
@@ -223,6 +224,8 @@ def build(config: Config) -> Gateway:
         attachments=config.attachments,
         evidence_dir=config.evidence_dir,
         timezone=config.doc["incident"]["timezone"],
+        timeline=timeline_image.enabled(dict(os.environ)),
+        tracker_responders=tuple(config.doc["incident"].get("responders") or ()),
     )
     return Gateway(
         settings,

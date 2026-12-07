@@ -94,7 +94,7 @@ class Handler(Protocol):
     async def on_click(self, click: Click) -> None: ...
 
 
-class ChatAdapter(Protocol):
+class ChatAdapter(Protocol):  # pylint: disable=too-many-public-methods
     """A chat platform. Every method may raise; the gateway reports and carries on."""
 
     async def start(self, handler: Handler) -> None:
@@ -145,6 +145,39 @@ class ChatAdapter(Protocol):
     async def upload(self, place: Place, data: bytes, filename: str, title: str) -> str | None:
         """Post an image the agent shared (ADR 0027), captioned with title, escaped as post() escapes text.
         Returns a link to it, if the platform gives one. Raises UploadRefused when the platform says no."""
+
+    # --- the pinned timeline graphic (homelabia#450, ADR 0030) ---
+
+    async def upload_image(self, data: bytes, filename: str, title: str) -> str:
+        """Upload an image without posting it anywhere; returns the platform's file id.
+        Raises UploadRefused when the platform says no."""
+
+    async def post_image(self, place: Place, file_id: str, title: str) -> Posted:
+        """A message showing an uploaded image. Raises ImageRefused when the platform will not show it so."""
+
+    async def update_image(self, posted: Posted, file_id: str, title: str) -> None:
+        """Point an image message at another uploaded image, in place. Raises ImageRefused as post_image does."""
+
+    async def share_image(self, place: Place, data: bytes, filename: str, title: str) -> SharedImage:
+        """The fallback: upload an image straight into the conversation as its own message."""
+
+    async def pin(self, posted: Posted) -> None:
+        """Pin a message in its channel."""
+
+    async def delete_file(self, file_id: str) -> None:
+        """Delete an uploaded file the gateway owns."""
+
+
+@dataclass(frozen=True)
+class SharedImage:
+    """An image uploaded into a conversation: its file id, and its message when the platform says which it is."""
+
+    file_id: str
+    posted: Posted | None = None
+
+
+class ImageRefused(Exception):
+    """The platform would not show an uploaded image in a message the gateway posts or edits."""
 
 
 class UploadRefused(Exception):

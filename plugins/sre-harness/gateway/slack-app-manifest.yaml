@@ -32,7 +32,8 @@ oauth_config:
       - channels:history    # read the hub channel, if it is public
       - users:read          # show approvers' names
       - files:read          # read a snippet or text file a responder attaches (chat.attachments in site.yaml)
-      - files:write         # post an image the agent shares with share.py (chat.images in site.yaml)
+      - files:write         # post an image the agent shares with share.py (chat.images in site.yaml), and the timeline graphic
+      - pins:write          # pin the timeline graphic in each incident channel (ADR 0030)
 settings:
   event_subscriptions:
     bot_events:

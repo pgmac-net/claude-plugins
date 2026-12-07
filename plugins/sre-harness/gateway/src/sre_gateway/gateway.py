@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from sre_gateway import attachments, harness, images, prompts, questions
+from sre_gateway import attachments, harness, images, prompts, questions, timeline_image
 from sre_gateway.agent import (
     AgentDriver,
     DriverFactory,
@@ -50,6 +50,7 @@ from sre_gateway.runner import Alert, Runner
 from sre_gateway.security import NO_CONVERSATION, SECURITY, SecurityDesk, SecurityMixin
 from sre_gateway.stalled import StalledMixin
 from sre_gateway.store import Conversation, Store
+from sre_gateway.timeline_image import TimelineMixin
 from sre_gateway.tracker import Tracker
 
 log = logging.getLogger(__name__)
@@ -72,7 +73,7 @@ PolicyRecorder = Callable[[PolicyChange], None]
 
 
 @dataclass(frozen=True)
-class Settings:
+class Settings:  # pylint: disable=too-many-instance-attributes
     hub: str
     responders: frozenset[str]
     approvers: frozenset[str]
@@ -85,6 +86,8 @@ class Settings:
     attachments: Limits = Limits()
     # incident.evidence_dir: a copy of each image posted for an incident goes to <evidence_dir>/<incident id>/.
     evidence_dir: Path | None = None
+    timeline: bool = True  # the pinned timeline graphic (homelabia#450)
+    tracker_responders: tuple[str, ...] = ()  # tracker logins trusted as timeline authors
 
 
 @dataclass
@@ -124,7 +127,7 @@ class Session:  # pylint: disable=too-many-instance-attributes
         return Place(self.conv.channel, self.conv.thread)
 
 
-class Gateway(CommandsMixin, SecurityMixin, StalledMixin):  # pylint: disable=too-many-instance-attributes
+class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin):  # pylint: disable=too-many-instance-attributes
     def __init__(  # noqa: PLR0913  pylint: disable=too-many-arguments
         self,
         settings: Settings,
@@ -139,6 +142,7 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin):  # pylint: disable=to
         record_policy: PolicyRecorder | None = None,
         env_values: dict[str, str] | None = None,
         audit_closed: Callable[[str], bool] | None = None,
+        draw_timeline: timeline_image.Drawer | None = None,
     ):
         self.settings = settings
         # Every post goes through the indicators, so the working line stays last and typing clears first.
@@ -170,6 +174,7 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin):  # pylint: disable=to
         self._waiting = 0
         self._ended_questions: dict[str, None] = {}
         self._env_values = env_values or {}
+        self.timeline_graphic = timeline_image.for_gateway(self.chat, scrub, self._save, settings, draw_timeline)
 
     # --- lifecycle -------------------------------------------------------------
 
@@ -783,7 +788,7 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin):  # pylint: disable=to
         call = session.calls.pop(event.tool_use_id, None)
         if call is None or call.name != "Bash" or event.is_error:
             return
-        kind = harness.incident_call(str(call.input.get("command", "")))
+        kind = harness.incident_call(command := str(call.input.get("command", "")))
         if kind in ("open", "attach", "promote"):
             state = harness.opened_incident(event.text)
             if state and not await self._refuses_record(session, state):
@@ -799,6 +804,8 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin):  # pylint: disable=to
         elif kind == "dismiss" and session.conv.incident:
             self._end(session)
             await self._announce(f"Unattended triage {session.conv.incident} dismissed: not an incident.")
+        if kind in ("open", "attach", "promote", "close") or harness.changes_timeline_graphic(command):
+            self._redraw(session)
 
     # --- shared images (ADR 0027) -------------------------------------------------
 
