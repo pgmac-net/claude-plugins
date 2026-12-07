@@ -33,6 +33,8 @@ from sre_common import SiteError
 
 MAX_TEXT = 1000
 MAX_TITLE = 200
+# What 'chart.py note' writes or clears, with the most characters each may hold.
+NOTE_FIELDS = {"shows": MAX_TEXT, "conclusion": MAX_TEXT, "source": MAX_TEXT, "title": MAX_TITLE}
 FULL_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 PREFIX = re.compile(r"^[0-9a-f]{8,64}$")
 RECORD_NAME = re.compile(r"^([0-9a-f]{64})\.json$")
@@ -233,27 +235,38 @@ def note(  # noqa: PLR0913  pylint: disable=too-many-arguments
     conclusion: str | None = None,
     source: str | None = None,
     title: str | None = None,
+    clear: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Write what an image shows, what it concludes and, for an image chart.py did not draw, where it came from.
 
-    Each field given replaces the one before; one not given is kept. A chart chart.py drew keeps the
-    provenance the script recorded: the agent cannot restate it.
+    Each field given replaces the one before and each named in 'clear' is removed; the rest are kept. A field
+    cannot be both. A chart chart.py drew keeps the provenance the script recorded: the agent can neither
+    restate it nor remove it. Clearing needs an existing record, so a wrong digest never makes an empty one.
     """
-    if all(value is None for value in (shows, conclusion, source, title)):
+    given_values = {"shows": shows, "conclusion": conclusion, "source": source, "title": title}
+    setting = {field for field, value in given_values.items() if value is not None}
+    if not setting and not clear:
         raise SiteError("say what the image shows (--shows), what it concludes (--conclusion) or where it came from")
+    unknown = sorted(set(clear) - set(NOTE_FIELDS))
+    if unknown:
+        raise SiteError(f"cannot clear {', '.join(unknown)}; only {', '.join(NOTE_FIELDS)}")
+    both = sorted(setting & set(clear))
+    if both:
+        raise SiteError(f"{', '.join(both)} is both set and cleared; setting a field already replaces it")
     digest = resolve_digest(incident_id, given)
-    record = load_records(incident_id).get(digest) or {"sha256": digest, "incident": incident_id, "kind": "other"}
+    record = load_records(incident_id).get(digest)
+    if record is None:
+        if clear:
+            raise SiteError(f"nothing to clear: no record for {digest[:12]} in {incident_id}")
+        record = {"sha256": digest, "incident": incident_id, "kind": "other"}
     drawn = record.get("kind") in DRAWN_KINDS
-    if drawn and (source is not None or title is not None):
+    if drawn and (setting | set(clear)) & {"source", "title"}:
         raise SiteError("chart.py drew this chart and recorded its source and title; only --shows and --conclusion")
-    for field, value, limit in (
-        ("shows", shows, MAX_TEXT),
-        ("conclusion", conclusion, MAX_TEXT),
-        ("source", source, MAX_TEXT),
-        ("title", title, MAX_TITLE),
-    ):
+    for field in clear:
+        record.pop(field, None)
+    for field, value in given_values.items():
         if value is not None:
-            record[field] = clean_text(value, doc, limit)
+            record[field] = clean_text(value, doc, NOTE_FIELDS[field])
     record["noted_at"] = sre_common.iso_utc(sre_common.utc_now())
     _write_record(incident_id, record)
     return record

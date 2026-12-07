@@ -29,7 +29,7 @@ session keeps nothing for an incident.
 Usage:
   chart.py prom '<promql>' --since 6h [--until now] [--step 60] --title "..." -o <file.png> [--incident <id>]
   chart.py nagios <host> '<service>' [--period day] [--at now] -o <file.png> [--incident <id>]
-  chart.py note <sha256> --shows "..." [--conclusion "..."] [--source "..."] [--incident <id>]
+  chart.py note <sha256> --shows "..." [--conclusion "..."] [--source "..."] [--clear <field>] [--incident <id>]
   chart.py list [--incident <id>]
   chart.py page [--incident <id>]       (prints the charts page as Markdown, not JSON)
 
@@ -356,14 +356,15 @@ def cmd_note(args: argparse.Namespace, doc: dict[str, Any]) -> dict[str, Any]:
     state = chart_records.incident_for_writing(args.incident)
     if state is None:
         raise SiteError("no open incident to note the image for; pass --incident <id>")
-    record = chart_records.note(
-        state["id"], args.image, doc, shows=args.shows, conclusion=args.conclusion, source=args.source, title=args.title
-    )
+    clear = tuple(dict.fromkeys(args.clear or ()))
+    fields = {"shows": args.shows, "conclusion": args.conclusion, "source": args.source, "title": args.title}
+    record = chart_records.note(state["id"], args.image, doc, clear=clear, **fields)
     return {
         "incident": state["id"],
         "sha256": record["sha256"],
         "described": bool(record.get("shows")),
         "concluded": bool(record.get("conclusion")),
+        "cleared": list(clear),
     }
 
 
@@ -411,6 +412,12 @@ def build_parser() -> argparse.ArgumentParser:
     noted.add_argument("--conclusion", help="what you conclude from it, if anything")
     noted.add_argument("--source", help="for an image chart.py did not draw: how and from what it was made")
     noted.add_argument("--title", help="for an image chart.py did not draw: a title for the charts page")
+    noted.add_argument(
+        "--clear",
+        action="append",
+        choices=tuple(chart_records.NOTE_FIELDS),
+        help="remove what was written for a field (repeatable); source and title only for images not drawn here",
+    )
     noted.add_argument("--incident", help="<repo-alias>-<number> (default outside chat: the current incident)")
     noted.set_defaults(func=cmd_note)
     listed = sub.add_parser("list", help="the incident's charts and shared images", allow_abbrev=False)

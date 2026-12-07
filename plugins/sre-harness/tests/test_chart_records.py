@@ -245,6 +245,99 @@ def test_a_note_says_something():
         chart_records.note(INCIDENT, "a" * 64, {}, shows="   ")
 
 
+# --- clearing (homelabia#478) --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["shows", "conclusion", "source", "title"])
+def test_a_field_of_a_shared_image_can_be_cleared(field):
+    open_incident()
+    digest = posted(INCIDENT, png(salt=b"clear"))
+    chart_records.note(INCIDENT, digest, {}, shows="s", conclusion="c", source="src", title="t")
+    record = chart_records.note(INCIDENT, digest, {}, clear=(field,))
+    assert field not in record
+    assert field not in chart_records.load_records(INCIDENT)[digest]
+    assert {"shows", "conclusion", "source", "title"} - {field} <= set(record)
+
+
+def test_one_field_can_be_cleared_while_another_is_set(tmp_path, monkeypatch):
+    open_incident()
+    digest = nagios(tmp_path, monkeypatch, INCIDENT)["sha256"]
+    chart_records.note(INCIDENT, digest, {}, shows="old", conclusion="stale")
+    record = chart_records.note(INCIDENT, digest, {}, shows="new", clear=("conclusion",))
+    assert record["shows"] == "new" and "conclusion" not in record
+
+
+def test_clearing_and_setting_the_same_field_is_refused():
+    open_incident()
+    digest = posted(INCIDENT, png(salt=b"same"))
+    chart_records.note(INCIDENT, digest, {}, conclusion="c")
+    with pytest.raises(SiteError, match="both set and cleared"):
+        chart_records.note(INCIDENT, digest, {}, conclusion="x", clear=("conclusion",))
+    assert chart_records.load_records(INCIDENT)[digest]["conclusion"] == "c"
+
+
+@pytest.mark.parametrize("field", ["source", "title"])
+def test_a_drawn_charts_provenance_cannot_be_cleared(tmp_path, monkeypatch, field):
+    open_incident()
+    digest = nagios(tmp_path, monkeypatch, INCIDENT)["sha256"]
+    before = chart_records.load_records(INCIDENT)[digest][field]
+    with pytest.raises(SiteError, match="recorded its source"):
+        chart_records.note(INCIDENT, digest, {}, clear=(field,))
+    assert chart_records.load_records(INCIDENT)[digest][field] == before
+
+
+def test_clearing_an_image_with_no_record_is_refused_and_makes_none():
+    open_incident()
+    digest = posted(INCIDENT, png(salt=b"norecord"))
+    for given in (digest, "f" * 64):
+        with pytest.raises(SiteError, match="nothing to clear"):
+            chart_records.note(INCIDENT, given, {}, clear=("conclusion",))
+    assert chart_records.load_records(INCIDENT) == {}
+
+
+def test_an_unknown_field_cannot_be_cleared():
+    open_incident()
+    digest = posted(INCIDENT, png(salt=b"unknown"))
+    chart_records.note(INCIDENT, digest, {}, shows="s")
+    with pytest.raises(SiteError, match="cannot clear"):
+        chart_records.note(INCIDENT, digest, {}, clear=("sha256",))
+
+
+def test_clearing_what_is_already_empty_changes_nothing_else():
+    open_incident()
+    digest = posted(INCIDENT, png(salt=b"twice"))
+    chart_records.note(INCIDENT, digest, {}, shows="s", conclusion="c")
+    first = chart_records.note(INCIDENT, digest, {}, clear=("conclusion",))
+    second = chart_records.note(INCIDENT, digest, {}, clear=("conclusion",))
+    assert {k: v for k, v in second.items() if k != "noted_at"} == {k: v for k, v in first.items() if k != "noted_at"}
+
+
+def test_the_list_and_page_show_a_cleared_field_as_never_written():
+    open_incident()
+    digest = posted(INCIDENT, png(salt=b"page"))
+    chart_records.note(INCIDENT, digest, {}, shows="queue grows", conclusion="disk")
+    chart_records.note(INCIDENT, digest, {}, clear=("shows", "conclusion"))
+    (item,) = chart_records.listing(INCIDENT)
+    assert (item["described"], item["concluded"]) == (False, False)
+    page = chart_records.render_page(INCIDENT)
+    assert "queue grows" not in page and "disk" not in page
+    assert "**What it shows:** _not described_" in page and "**Conclusion:** _none recorded_" in page
+
+
+def test_the_command_clears_and_reports_it(site, capsys, monkeypatch):
+    monkeypatch.setenv("SRE_HARNESS_SITE", str(site))
+    open_incident()
+    digest = posted(INCIDENT, png(salt=b"cli"))
+    chart_records.note(INCIDENT, digest, {}, shows="s", conclusion="c")
+    args = ["note", digest, "--incident", INCIDENT, "--clear", "conclusion", "--clear", "shows"]
+    assert chart.main(args) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["cleared"] == ["conclusion", "shows"]
+    assert (out["described"], out["concluded"]) == (False, False)
+    with pytest.raises(SystemExit):
+        chart.main(["note", digest, "--incident", INCIDENT, "--clear", "everything"])
+
+
 def test_the_note_command_needs_an_incident_under_the_gateway(site, capsys, monkeypatch):
     monkeypatch.setenv("SRE_HARNESS_SITE", str(site))
     monkeypatch.setenv(sre_common.NO_CURRENT_ENV, "1")
