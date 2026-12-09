@@ -66,6 +66,8 @@ any fix pull request or alert. With several issues each is cut short; `context -
 - For each issue, find out whether the vulnerable code is present here and whether an attacker can reach it. Read what \
 runs: the cluster (kube_read.py), the monitoring tools, and the directories you may read ({readable}). Never test or \
 exploit the flaw.
+- An issue for one package version can list several advisories (context says so). They share one fix: submit one \
+triage for the issue that covers all of them, with the worst case as its priority.
 - One plain command per call. Anything with a pipe, `;`, `&&`, a redirect, a variable or `cd` is refused, and so is a \
 path outside those directories. After a refusal, use a different read rather than the same one reworded.
 - Exposure is what the checker recorded (untagged counts as public): take it as given. public means the internet may \
