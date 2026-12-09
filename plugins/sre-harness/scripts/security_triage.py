@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -66,7 +67,13 @@ EXPOSURES = ("public", "internal")
 
 # The finding's marker is the issue body's last line; the triage comment's is its own last line.
 FINDING_MARKER = re.compile(r"<!-- (dt:[A-Za-z0-9._:/@+-]+:[A-Za-z0-9._/@+-]+) -->")
-TRIAGE_MARKER = re.compile(r"<!-- sre-triage:(dt:[A-Za-z0-9._:/@+-]+) -->")
+TRIAGE_MARKER = re.compile(r"<!-- sre-triage:(dt(?:-pkg)?:[A-Za-z0-9._:/@+-]+) -->")
+# A package issue (homelabia#575): one per project, package and version. Its last line is the package key, and its
+# advisory line sits directly above it, with at most an absent-since line between. Must match sre-security-probe,
+# sbom-scanner and the n8n CVE checker.
+PACKAGE_MARKER = re.compile(r"<!-- (dt-pkg:[A-Za-z0-9._:/@+-]+) -->")
+ADVISORIES_MARKER = re.compile(r"<!-- dt-advisories:((?: dt:[A-Za-z0-9._:/@+-]+:[A-Za-z0-9._/@+-]+)+) -->")
+ABSENT_MARKER = re.compile(r"<!-- dt-absent-since:\d{4}-\d{2}-\d{2} -->")
 REF = re.compile(r"([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+)#([1-9][0-9]*)")
 ROW = re.compile(r"^\|\s*([^|]*?)\s*\|\s*(.*?)\s*\|\s*$")
 
@@ -129,6 +136,9 @@ class Issue:  # pylint: disable=too-many-instance-attributes
     created: str
     triaged: bool = False
     exposure: str = "public"
+    # A package issue's advisory fingerprints (homelabia#575); empty for a per-advisory issue, whose fingerprint is
+    # its one advisory. For a package issue ``fingerprint`` is the triage key: package key and advisory hash.
+    advisories: list[str] = field(default_factory=list)
 
     @property
     def ref(self) -> str:
@@ -140,11 +150,18 @@ class Issue:  # pylint: disable=too-many-instance-attributes
 
     @property
     def project(self) -> str:
-        return self.fingerprint[len("dt:") :].rpartition(":")[0]
+        first = self.advisories[0] if self.advisories else self.fingerprint
+        return first[len("dt:") :].rpartition(":")[0]
 
     @property
     def vuln(self) -> str:
-        return self.fingerprint.rpartition(":")[2]
+        """The first advisory's id (a per-advisory issue has only one)."""
+        return self.vulns[0]
+
+    @property
+    def vulns(self) -> list[str]:
+        """Every advisory id the issue covers."""
+        return [fp.rpartition(":")[2] for fp in self.advisories] or [self.fingerprint.rpartition(":")[2]]
 
     @property
     def urgent(self) -> bool:
@@ -197,6 +214,35 @@ def finding_fingerprint(body: str) -> str | None:
     return match.group(1) if match else None
 
 
+def advisory_hash(fingerprints: list[str]) -> str:
+    """12 hex characters of sha1 over the sorted fingerprints joined by spaces (homelabia#575)."""
+    return hashlib.sha1(" ".join(sorted(fingerprints)).encode(), usedforsecurity=False).hexdigest()[:12]
+
+
+def finding_key(body: str) -> tuple[str, list[str]] | None:
+    """(triage key, advisory fingerprints) of a finding issue, or None.
+
+    A per-advisory issue's key is its fingerprint and it lists no advisories. A package issue's key is its package key
+    and the hash of its advisory line, so a triage of an older list no longer counts. Only the last line names the
+    issue, and the advisory line counts only directly above it, so markers quoted in advisory text cannot count.
+    """
+    fingerprint = finding_fingerprint(body)
+    if fingerprint:
+        return fingerprint, []
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    package = PACKAGE_MARKER.fullmatch(lines[-1]) if lines else None
+    if not package:
+        return None
+    above = lines[-3:-1][::-1]  # nearest first
+    if above and ABSENT_MARKER.fullmatch(above[0]):
+        above = above[1:]
+    listed = ADVISORIES_MARKER.fullmatch(above[0]) if above else None
+    if not listed:
+        return None
+    fingerprints = sorted(set(listed.group(1).split()))
+    return f"{package.group(1)}:{advisory_hash(fingerprints)}", fingerprints
+
+
 def is_triage_comment(body: str, fingerprint: str) -> bool:
     """Whether a comment is the triage of that finding: only a marker on its last line counts."""
     match = TRIAGE_MARKER.fullmatch(_last_line(body))
@@ -234,7 +280,7 @@ def parse_one(node: dict[str, Any], viewer: str, config: dict[str, Any], drill: 
     repo = str(repository.get("nameWithOwner") or "")
     labels = {label["name"] for label in (node.get("labels") or {}).get("nodes") or []}
     body = str(node.get("body") or "")
-    fingerprint = finding_fingerprint(body)
+    found = finding_key(body)
     wanted = (
         bool(repository.get("isPrivate")),  # a triage comment in a public repository would disclose exposure
         repo.partition("/")[0].lower() == config["owner"].lower(),
@@ -243,8 +289,9 @@ def parse_one(node: dict[str, Any], viewer: str, config: dict[str, Any], drill: 
         not labels & set(config["skip_labels"]),
         (DRILL_LABEL in labels) == drill,
     )
-    if fingerprint is None or not all(wanted):
+    if found is None or not all(wanted):
         return None
+    fingerprint, advisories = found
     table = facts(body)
     severity = table.get("severity", "").lower()
     exposure = table.get("exposure", "").lower()
@@ -262,6 +309,7 @@ def parse_one(node: dict[str, Any], viewer: str, config: dict[str, Any], drill: 
         epss=_number(table.get("epss", "")),
         kev="yes" in table.get("known exploited (kev)", "").lower(),
         created=str(node.get("createdAt") or ""),
+        advisories=advisories,
         triaged=any(
             _login(comment.get("author")) == viewer and is_triage_comment(str(comment.get("body") or ""), fingerprint)
             for comment in comments
@@ -430,7 +478,7 @@ def find_links(issue: Issue, config: dict[str, Any]) -> list[dict[str, str]]:
         with contextlib.suppress(SiteError):
             for alert in _pages(f"repos/{repo}/dependabot/alerts?state=open&per_page=100"):
                 advisory = alert.get("security_advisory") or {}
-                if issue.vuln in (advisory.get("ghsa_id"), advisory.get("cve_id")):
+                if {advisory.get("ghsa_id"), advisory.get("cve_id")} & set(issue.vulns):
                     links.append({"label": "Dependabot alert", "url": str(alert["html_url"])})
     return [link for link in links if link["url"].startswith("https://github.com/")][:5]
 
@@ -786,6 +834,11 @@ def cmd_context(args: argparse.Namespace, doc: dict[str, Any]) -> int:
             f"\n=== {issue.ref} severity {issue.severity}, label priority {issue.priority}, "
             f"exposure {issue.exposure}, {issue.url}"
         )
+        if issue.advisories:
+            print(
+                f"One package version, {len(issue.advisories)} advisories (one triage covers all): "
+                + ", ".join(issue.vulns)
+            )
         for link in links:
             print(f"{link['label']}: {link['url']}")
         print(f"BEGIN {fence}\n{str(raw.get('body') or '')[:each]}\nEND {fence}")

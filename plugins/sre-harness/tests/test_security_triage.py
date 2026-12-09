@@ -847,3 +847,69 @@ def test_it_can_write_to_a_private_one_and_read_anything(monkeypatch):
         sre_common.check_private_write(PUBLIC)
     monkeypatch.delenv(sre_common.PRIVATE_ENV)
     sre_common.check_private_write(PUBLIC)
+
+
+# --- package issues (homelabia#575) ---------------------------------------------------
+
+
+def package_text(fps, key="dt-pkg:host-a:tar@7.5.22", absent=False):
+    lines = [
+        "## tar 7.5.22 on host-a: 2 advisories",
+        "",
+        "| | |",
+        "|---|---|",
+        "| Project | `host-a` |",
+        "| Exposure | public |",
+        "| Component | `tar` `7.5.22` |",
+        "| Severity | HIGH |",
+        "| EPSS | 0.3000 (percentile 0.9) |",
+        "| Known exploited (KEV) | no |",
+        "",
+        f"<!-- dt-advisories: {' '.join(fps)} -->",
+    ]
+    if absent:
+        lines.append("<!-- dt-absent-since:2026-12-01 -->")
+    lines.append(f"<!-- {key} -->")
+    return "\n".join(lines)
+
+
+PKG_FPS = ["dt:host-a:GHSA-2222-2222-2222", "dt:host-a:GHSA-1111-1111-1111"]
+
+
+def test_advisory_hash_vector_shared_with_the_other_implementations():
+    # The same vector is asserted in sre-security-probe and sbom-scanner.
+    assert st.advisory_hash(["dt:p:CVE-2", "dt:p:CVE-1"]) == "839a826b768e"
+
+
+def test_a_package_issue_is_read_with_all_its_advisories():
+    (issue,) = issues(node(9, text=package_text(PKG_FPS)))
+    assert issue.advisories == sorted(PKG_FPS)
+    assert issue.fingerprint == f"dt-pkg:host-a:tar@7.5.22:{st.advisory_hash(PKG_FPS)}"
+    assert issue.project == "host-a"
+    assert issue.vulns == ["GHSA-1111-1111-1111", "GHSA-2222-2222-2222"]
+    assert (issue.component, issue.severity, issue.epss) == ("tar", "high", 0.3)
+
+
+def test_a_package_issue_may_have_an_absent_line_above_its_key():
+    (issue,) = issues(node(9, text=package_text(PKG_FPS, absent=True)))
+    assert issue.advisories == sorted(PKG_FPS)
+
+
+def test_an_advisory_line_counts_only_directly_above_the_key():
+    text = package_text(PKG_FPS).replace("<!-- dt-pkg", "trailing text\n<!-- dt-pkg")
+    assert not issues(node(9, text=text))
+
+
+def test_a_package_triage_counts_only_for_the_current_advisory_list():
+    key = f"dt-pkg:host-a:tar@7.5.22:{st.advisory_hash(PKG_FPS)}"
+    old = f"dt-pkg:host-a:tar@7.5.22:{st.advisory_hash(PKG_FPS[:1])}"
+    done = node(9, text=package_text(PKG_FPS), comments=[("bot-owner", f"t\n<!-- sre-triage:{key} -->")])
+    stale = node(10, text=package_text(PKG_FPS), comments=[("bot-owner", f"t\n<!-- sre-triage:{old} -->")])
+    assert [i.triaged for i in issues(done, stale)] == [True, False]
+
+
+def test_a_batch_file_without_advisories_still_loads():
+    (issue,) = issues(node(7))
+    data = st.asdict(issue)
+    data.pop("advisories")
+    assert st.Issue(**data).advisories == []
