@@ -41,7 +41,7 @@ jobs:
           uvx ruff format --check .
 
       - name: Pylint
-        run: uv run --no-project $TEST_DEPS --with pylint pylint scripts tests
+        run: uv run --no-project $TEST_DEPS --with pylint pylint scripts probes tests
 
       # promtool evaluates the generated SLO recording rules in tests/test_slo_rules_promtool.py
       # (claude-plugins#67). Pinned and checksum-verified, as sre-catalog does for mimirtool.

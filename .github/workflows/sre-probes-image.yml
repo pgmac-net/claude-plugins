@@ -1,0 +1,77 @@
+name: sre-probes image
+
+# The probe stack's image (plugins/sre-harness/probes, pgmac-net/homelabia#504). Pull requests
+# build it; a merge to main pushes it as <sre-harness version> and sha-<short>. Sites pin the
+# pushed image by digest.
+
+on:
+  pull_request:
+    paths:
+      - "plugins/sre-harness/probes/**"
+      - "plugins/sre-harness/.claude-plugin/plugin.json"
+      - ".github/workflows/sre-probes-image.yml"
+  push:
+    branches: ["main"]
+    paths:
+      - "plugins/sre-harness/probes/**"
+      - "plugins/sre-harness/.claude-plugin/plugin.json"
+      - ".github/workflows/sre-probes-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sre-probes-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Self-hosted: it builds on the site's BuildKit and pushes to the site's registry, neither
+    # reachable from GitHub's runners. Both addresses are repository variables, not written here.
+    runs-on: self-hosted
+    # This repository is public: never run a fork's code on the self-hosted runner. Without the
+    # variables (a fork, or before they are set) there is nowhere to build, so the job skips.
+    if: >-
+      vars.SRE_PROBES_REGISTRY != '' && vars.BUILDKIT_ENDPOINT != '' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: sre-harness version
+        id: version
+        run: |
+          version="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' plugins/sre-harness/.claude-plugin/plugin.json | head -n 1)"
+          if ! printf '%s' "${version}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::unexpected version '${version}' in plugin.json"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx (remote BuildKit)
+        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+        with:
+          driver: remote
+          endpoint: ${{ vars.BUILDKIT_ENDPOINT }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6
+        with:
+          images: ${{ vars.SRE_PROBES_REGISTRY }}/sre-probes
+          tags: |
+            type=raw,value=${{ steps.version.outputs.version }}
+            type=sha
+
+      - name: Build, and push on main
+        uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f # v7
+        with:
+          context: plugins/sre-harness/probes
+          push: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=${{ vars.SRE_PROBES_REGISTRY }}/sre-probes:buildcache
+          # Only main writes the shared cache, so a pull request cannot poison it.
+          cache-to: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') && format('type=registry,ref={0}/sre-probes:buildcache,mode=max', vars.SRE_PROBES_REGISTRY) || '' }}

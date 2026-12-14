@@ -1,0 +1,157 @@
+# The probe stack (homelabia#504, ADR 0033): Alloy plus the sre-harness probes, run by Docker
+# Compose under the service identity, with no dependency on any person's login or home.
+#
+# This file is site-independent. A site supplies, beside it:
+#   .env               image references, the service identity and host paths (see .env.example)
+#   compose.site.yaml  each probe's command: its targets, hostnames and limits
+#   ${SRE_CONFIG_DIR}  config.alloy, nfs-fstab, vm-known-hosts
+#   ${SRE_SECRETS_DIR} one file per secret below, owned by the service identity, mode 0400
+#
+#   docker compose -f compose.yaml -f compose.site.yaml up -d
+#
+# Every probe listens on the compose network only; Alloy scrapes them by service name. The one
+# published port is Alloy's UI, on the host's loopback.
+
+name: sre-probes
+
+x-probe: &probe
+  image: ${SRE_PROBES_IMAGE:?set SRE_PROBES_IMAGE in .env}
+  user: "${SRE_UID:-950}:${SRE_GID:-950}"
+  restart: unless-stopped
+  read_only: true
+  # ssh wants a writable home even with every file named on its command line.
+  tmpfs: [/tmp, "/home/sre-harness:uid=${SRE_UID:-950},gid=${SRE_GID:-950},mode=0700"]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: journald
+    options:
+      tag: "{{.Name}}"
+
+services:
+  alloy:
+    image: ${SRE_ALLOY_IMAGE:?set SRE_ALLOY_IMAGE in .env}
+    user: "${SRE_UID:-950}:${SRE_GID:-950}"
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [probes]
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --storage.path=/var/lib/alloy/data
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --disable-reporting
+    volumes:
+      - ${SRE_CONFIG_DIR:?}/config.alloy:/etc/alloy/config.alloy:ro
+      - ${SRE_STATE_DIR:?}/alloy:/var/lib/alloy/data
+    secrets: [grafana-remote-write-token]
+    ports:
+      - "127.0.0.1:${SRE_ALLOY_UI_PORT:-12346}:12345"
+    logging:
+      driver: journald
+      options:
+        tag: "{{.Name}}"
+
+  # The one privileged service (ADR 0033). The fresh-mount step mounts the export through
+  # setuid mount.nfs and the `user,noauto` line in a container-local fstab, so the probe itself
+  # and its file I/O run as the service identity. That needs CAP_SYS_ADMIN in the bounding set,
+  # setuid allowed (no no-new-privileges) and AppArmor's mount rule lifted. The fresh mount stays
+  # in this container's mount namespace. The held mount is the host's own long-lived mount,
+  # bound rslave so a remount on the host (after boot, or after a recovery) reaches the probe.
+  nfs-probe:
+    <<: *probe
+    networks: [probes]
+    cap_drop: []
+    cap_add: [SYS_ADMIN]
+    security_opt: [apparmor:unconfined]
+    # /run: libmount records the user mount in /run/mount/utab, and umount reads it to allow
+    # the same user to unmount. The fresh-mount point is its own tmpfs on the read-only root.
+    tmpfs:
+      - /tmp
+      - /run
+      - "/home/sre-harness:uid=${SRE_UID:-950},gid=${SRE_GID:-950},mode=0700"
+      - "/var/lib/sre-probe/fresh:uid=${SRE_UID:-950},gid=${SRE_GID:-950},mode=0755"
+    volumes:
+      - ${SRE_CONFIG_DIR:?}/nfs-fstab:/etc/fstab:ro
+      - type: bind
+        source: ${SRE_NFS_HELD_MOUNT:?}
+        target: /mnt/held
+        bind:
+          propagation: rslave
+    healthcheck:
+      test: ["CMD", "python3", "/opt/sre-probes/healthcheck.py", "http://127.0.0.1:9469/metrics"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  vm-write-probe:
+    <<: *probe
+    networks: [probes]
+    volumes:
+      - ${SRE_CONFIG_DIR:?}/vm-known-hosts:/etc/sre-probes/vm-known-hosts:ro
+    secrets:
+      - source: vm-probe-key
+        target: vm-probe-key
+    healthcheck:
+      test: ["CMD", "python3", "/opt/sre-probes/healthcheck.py", "http://127.0.0.1:9471/healthz"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  security-probe:
+    <<: *probe
+    networks: [probes]
+    volumes:
+      - ${SRE_STATE_DIR:?}/security:/var/lib/sre-probes
+    secrets: [dtrack-key, github-app-key]
+    healthcheck:
+      test: ["CMD", "python3", "/opt/sre-probes/healthcheck.py", "http://127.0.0.1:9472/probe?target=coverage"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # Reads the Nagios status file and the canary delivery records; writes nothing.
+  alerting-probe:
+    <<: *probe
+    networks: [probes]
+    volumes:
+      - ${SRE_NAGIOS_STATUS_FILE:?}:/nagios/status.dat:ro
+      - ${SRE_NAGIOS_RECORD_DIR:?}:/nagios/sre-canary:ro
+    healthcheck:
+      test: ["CMD", "python3", "/opt/sre-probes/healthcheck.py", "http://127.0.0.1:9470/metrics"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # Writes one external command an hour to the Nagios command pipe. The directory is mounted,
+  # not the pipe: Nagios recreates the pipe when it restarts, which would leave a file bind
+  # pointing at the old one. SRE_NAGIOS_CMD_GID is the pipe's group (ADR 0033; homelabia#621).
+  alerting-canary:
+    <<: *probe
+    group_add: ["${SRE_NAGIOS_CMD_GID:?}"]
+    network_mode: none
+    volumes:
+      - ${SRE_NAGIOS_RW_DIR:?}:/nagios/rw
+    healthcheck:
+      disable: true
+
+networks:
+  probes:
+    name: sre-probes
+
+secrets:
+  grafana-remote-write-token:
+    file: ${SRE_SECRETS_DIR:?}/grafana-remote-write-token
+  vm-probe-key:
+    file: ${SRE_SECRETS_DIR:?}/vm-probe-key
+  dtrack-key:
+    file: ${SRE_SECRETS_DIR:?}/dtrack-key
+  github-app-key:
+    file: ${SRE_SECRETS_DIR:?}/github-app-key

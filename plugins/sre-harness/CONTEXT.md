@@ -475,3 +475,17 @@ _Avoid_: Trend, pattern (a pattern is a deployment pattern)
 **Recommendations backlog**:
 The open action items (issues labelled `incident` or `design-review`), ranked by rules from PIR trends, with the design reviews that are due. Shown in the reliability report.
 _Avoid_: Wishlist, roadmap
+
+### Deployment
+
+**Probe stack**:
+Alloy and the harness's probes, run together as one compose project under the service identity, shipping `probe_*` series for the SLOs. Its code is the plugin's; its targets and settings are the site's.
+_Avoid_: Prober (that is the host), exporters
+
+**Service identity**:
+The system user and group (`sre-harness`, UID/GID 950 by default) that owns the harness's files on a host and that its containers run as. Never a person's account.
+_Avoid_: Service account (that is the cluster's word), bot user
+
+**Secrets contract**:
+The list of secret file names a site delivers to the secrets directory, each owned by the service identity with mode 0400. The containers read them at `/run/secrets/<name>`. It is all a second environment must supply, whatever its secret store.
+_Avoid_: Vault, env file
