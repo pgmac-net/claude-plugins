@@ -28,7 +28,9 @@ jobs:
   build:
     # Self-hosted: it builds on the site's BuildKit and pushes to the site's registry, neither
     # reachable from GitHub's runners. Both addresses are repository variables, not written here.
-    runs-on: self-hosted
+    # This is a public repository, so it uses the site's public-repo runners: isolated, with no
+    # docker daemon, building on their own rootless BuildKit (pgmac-net/homelabia#629).
+    runs-on: public-self-hosted
     # Only main's code reaches the self-hosted runner (a dispatch from another branch skips).
     # Without the variables (a fork, or before they are set) there is nowhere to build.
     if: >-
