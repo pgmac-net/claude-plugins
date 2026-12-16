@@ -1,0 +1,59 @@
+# Example site override for the probe stack (homelabia#504). A site writes its own
+# compose.site.yaml beside compose.yaml with each probe's command: its targets and limits.
+# Every probe listens on 0.0.0.0 inside its container; config.alloy scrapes <service>:<port>.
+# Secrets are at /run/secrets/<name>.
+
+services:
+  nfs-probe:
+    command:
+      - python3
+      - /opt/sre-probes/nfs_probe.py
+      - --listen=0.0.0.0
+      - --port=9469
+      - --server=nfs.example
+      - --export=/export
+      - --fresh-mount=/var/lib/sre-probe/fresh
+      - --held-mount=/mnt/held
+      - --interval=60
+      - --stale-after=150
+
+  vm-write-probe:
+    command:
+      - python3
+      - /opt/sre-probes/vm_write_probe.py
+      - --listen=0.0.0.0
+      - --port=9471
+      - --user=sre-probe
+      - --key=/run/secrets/vm-probe-key
+      - --known-hosts=/etc/sre-probes/vm-known-hosts
+      - --deadline=10
+      - --guest=guest01=guest01.example
+
+  security-probe:
+    command:
+      - python3
+      - /opt/sre-probes/security_probe.py
+      - --listen=0.0.0.0
+      - --port=9472
+      - --dt-url=https://dt.example
+      - --dt-key-file=/run/secrets/dtrack-key
+      - --github-app-id=123456
+      - --github-key-file=/run/secrets/github-app-key
+      - --state-file=/var/lib/sre-probes/security-seen.json
+      - --owner=example-org
+      - --trusted-authors=owner-login
+      - --triage-authors=owner-login
+
+  alerting-probe:
+    command:
+      - python3
+      - /opt/sre-probes/alerting_probe.py
+      - --listen=0.0.0.0
+      - --port=9470
+      - --status-file=/nagios/status.dat
+      - --record-dir=/nagios/sre-canary
+      - --host=prober
+      - --service=alerting-canary
+
+  alerting-canary:
+    command: ["sh", "/opt/sre-probes/send_alerting_canary.sh", "-e", "3600", "-d", "120", "/nagios/rw/nagios.cmd", "prober"]

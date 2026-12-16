@@ -170,6 +170,8 @@ Ask the agent to "define a journey" (`define-journey`) for a service. It writes 
 | Synthetic Monitoring | 100k API test runs a month |
 | Rule groups / rules per group | 35 / 20 by default (not stated per tier) |
 
+**Probes.** The SLIs a site cannot get from its own metrics come from the probe stack, `probes/`: Alloy's blackbox prober plus probes for NFS, VM writes, security scanning and alerting delivery, run as containers under a service identity so they survive an unattended reboot. Deployment: [docs/deployment.md](docs/deployment.md), ADR 0033.
+
 So use 7-day windows on it, and keep SLI series few: filter at the scraper so only what the SLIs need is shipped. If usage approaches the series cap, in order: tighten the scraper filters; drop request-ratio SLIs and keep the probes; move SLIs to a separate stack. A Tier 1 service with no journey is a warning in `validate_site.py`; a broken journey or SLO file is an error.
 
 ## Error budgets and the reliability report
@@ -261,6 +263,8 @@ Everything after the group (and, for `catalog` and `site`, the verb) goes to the
 | `scripts/redact.py` | Secret detection and redaction, shared by the validator and the audit log |
 | `scripts/check_identifiers.py` | Scans for site identifiers that must not ship in the plugin |
 | `gateway/` | The chat-ops gateway: Slack Socket Mode, approval requests, sessions per incident, unattended triage ([gateway/README.md](gateway/README.md)) |
+| `probes/` | The synthetic probes, their image and the probe stack's compose file: run as containers under a service identity ([probes/README.md](probes/README.md), [docs/deployment.md](docs/deployment.md), ADR 0033) |
+| `docs/deployment.md` | How the long-running parts are deployed: what each reaches and with which credential, the service identity, the secrets contract, a second environment |
 | `AGENTS.md` | How an agent other than Claude Code uses the harness: where things are, the rules that always hold, self-reported audit |
 | `adapters/pi/sre-audit.ts` | Pi extension: feeds Pi's tool calls to the audit hook, recording `agent: pi` and the model |
 | `docs/supported-agents.md` | Which agents and models have run the alert drill, step by step: the supported floor |

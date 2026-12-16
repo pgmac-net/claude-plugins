@@ -1,0 +1,4 @@
+# Runner labels actionlint can't know: the public repos' isolated ARC runners (pgmac-net/homelabia#629).
+self-hosted-runner:
+  labels:
+    - public-self-hosted

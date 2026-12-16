@@ -11,6 +11,9 @@ ignore = ["PLR2004"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S105", "S108", "S603", "S607", "PLR0911", "PLR0912"]
+# The probes run fixed argument lists (mount, umount, showmount, ssh, openssl) found on the
+# image's PATH; nothing in an argv comes from a request.
+"probes/*" = ["S603", "S607"]
 
 [tool.pylint.format]
 max-line-length = 120
