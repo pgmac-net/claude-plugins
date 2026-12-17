@@ -41,12 +41,14 @@ services:
     command:
       - run
       - /etc/alloy/config.alloy
-      - --storage.path=/var/lib/alloy/data
+      # Not under /var/lib/alloy: the image makes that 0770 for its own UID (473), so the
+      # service identity cannot reach a mount beneath it and Alloy exits on start.
+      - --storage.path=/var/lib/sre-alloy
       - --server.http.listen-addr=0.0.0.0:12345
       - --disable-reporting
     volumes:
       - ${SRE_CONFIG_DIR:?}/config.alloy:/etc/alloy/config.alloy:ro
-      - ${SRE_STATE_DIR:?}/alloy:/var/lib/alloy/data
+      - ${SRE_STATE_DIR:?}/alloy:/var/lib/sre-alloy
     secrets: [grafana-remote-write-token]
     ports:
       - "127.0.0.1:${SRE_ALLOY_UI_PORT:-12346}:12345"
