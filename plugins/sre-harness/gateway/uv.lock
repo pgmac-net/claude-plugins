@@ -1561,12 +1561,13 @@ wheels = [
 
 [[package]]
 name = "sre-gateway"
-version = "0.29.0"
+version = "0.30.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
     { name = "claude-agent-sdk" },
     { name = "jsonschema" },
+    { name = "mcp" },
     { name = "pyyaml" },
     { name = "slack-bolt" },
     { name = "slack-sdk" },
@@ -1584,6 +1585,7 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.10" },
     { name = "claude-agent-sdk", specifier = ">=0.2.182" },
     { name = "jsonschema", specifier = ">=4.21" },
+    { name = "mcp", specifier = ">=2.3,<3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "slack-bolt", specifier = ">=1.21" },
     { name = "slack-sdk", specifier = ">=3.33" },

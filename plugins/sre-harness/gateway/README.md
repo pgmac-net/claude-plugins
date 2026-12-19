@@ -155,7 +155,7 @@ The agent can't comment by itself. `security_triage.py submit` refuses any issue
 - An open outage holds it back only while worked: a turn running or waiting, or activity within `outage_quiet_minutes` (default 30). If waiting work is held for 6 hours in a row, the hub is told once; `/sre status` shows "Held back" with the outage.
 - `daily_sessions` a day in the site's time zone and `cooldown_minutes` per project (an urgent issue skips the cooldown, not the cap). Three sessions without a comment on an issue, and it is left to a person, with one hub notice; it is tried again 7 days after its last attempt. A session that ends in an error before its agent called a tool (a usage limit, say) is not counted: its attempts, daily count and cooldown are given back, and security triage pauses 1 h, then 2 h, then 4 h until a session gets as far as a tool call. The hub is told, and `/sre status` shows "Paused until".
 - Outage alerts are never relayed into a security incident, and an open one never stops an outage triage.
-- Works on either gateway agent, Claude Code or Pi (with any Pi model provider). Under Pi the strict matcher enforces the same security, quiet and joined rules, and carries the same batch token, private-repository list and read-only flag.
+- Works with every gateway agent: Claude Code, Pi (with any Pi model provider), or direct OpenCode Go. Pi and direct OpenCode Go use the strict matcher to enforce the same security, quiet and joined rules, and carry the same batch token, private-repository list and read-only flag.
 - Each quiet session keeps a log under the state directory for 30 days, as a question does.
 
 **Drill it** with `/incident drill security <owner/repo#N>` on an issue labelled `security` and `drill`, whether or not it is enabled. If it can't start, the answer says what is in the way. Polling ignores drill issues. Check what would start now with `uv run <plugin>/scripts/security_triage.py check`.
@@ -245,6 +245,19 @@ The gateway runs Claude Code by default. It can run [Pi](https://pi.dev) instead
 5. Run a drill (`/incident drill alert <host> <text>`), then check `audit.py verify`: records say `agent: pi`.
 
 Switch back by removing `SRE_GATEWAY_AGENT` and restarting. Sessions in progress are not carried across agents: their stored session IDs are dropped and fresh sessions start on next use.
+
+## Running directly with OpenCode Go
+
+The gateway can call OpenCode Go's models itself instead of running a terminal coding agent: set `SRE_GATEWAY_AGENT=opencode-go` (ADR 0034). It uses OpenCode Go's OpenAI-compatible Chat Completions API without needing Pi or another terminal tool. Claude Code remains the default and Pi remains an option.
+
+**Configuration:**
+- `SRE_GATEWAY_MODEL` accepts a bare Go model id (`deepseek-v4.1-flash`) or `opencode-go/deepseek-v4.1-flash`; other provider prefixes are refused by `--check`.
+- `OPENCODE_API_KEY` is the Console API key. It is the only credential source for this agent; there is no fallback to Pi's `auth.json`.
+- `SRE_GATEWAY_OPENCODE_BASE_URL` optionally overrides `https://opencode.ai/inference/go/openai/v1`; `SRE_GATEWAY_OPENCODE_TIMEOUT` defaults to `180` seconds.
+
+Each direct session calls `/chat/completions` with a stable `ses_<uuid>` session ID in `x-opencode-session`, a descriptive `sre-gateway/<version>` User-Agent, and persists its conversation history under `~/.local/state/sre-harness/gateway/opencode-go-sessions/<id>.json` (mode 0600). The driver runs the same built-in tools, `Skill` loader, MCP servers and local Nagios MCP bridge as the other agents, judges every call through the strict matcher and gateway approvals, and feeds PreToolUse/PostToolUse audit payloads naming `agent: opencode-go` and model `opencode-go/<id>`. Free-tier models are not available through the Go API; use paid/Go models.
+
+Switch on with `SRE_GATEWAY_AGENT=opencode-go`, `SRE_GATEWAY_MODEL=opencode-go/<model>` and `OPENCODE_API_KEY`, then run `sre-gateway --check` and a drill. Switching back to `pi` or `claude-code` starts fresh sessions on next use.
 
 ## Operating it
 

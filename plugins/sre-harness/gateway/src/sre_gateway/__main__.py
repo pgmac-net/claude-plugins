@@ -12,10 +12,20 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from sre_gateway import charts_view, harness, pi, prompts, timeline_image
+from sre_gateway import charts_view, direct_tools, harness, opencode, pi, prompts, timeline_image
 from sre_gateway.agent import AskPermission, SdkDriver
 from sre_gateway.approvals import Decision
-from sre_gateway.config import MODEL_ENV, PI_ENV, Config, ConfigError, load
+from sre_gateway.config import (
+    MODEL_ENV,
+    OPENCODE_BASE_URL_ENV,
+    OPENCODE_KEY_ENV,
+    OPENCODE_TIMEOUT_ENV,
+    PI_ENV,
+    Config,
+    ConfigError,
+    load,
+    opencode_model_id,
+)
 from sre_gateway.gateway import Gateway, Settings
 from sre_gateway.runner import NagiosFeed, Runner, RunnerSettings, RunnerState
 from sre_gateway.security import CodeHostFeed, SecurityDesk, SecurityState
@@ -98,6 +108,30 @@ def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
     return ClaudeAgentOptions(**options)
 
 
+def _policies(chat: dict[str, Any]) -> dict[str, Any]:
+    rules = {
+        "chat": harness.chat_policy.rules(chat),
+        "triage": harness.chat_policy.triage_rules(chat),
+        "question": harness.chat_policy.question_rules(chat),
+        "security": harness.chat_policy.security_rules(chat, urgent=False),
+        "security-urgent": harness.chat_policy.security_rules(chat, urgent=True),
+        "joined": harness.chat_policy.joined_rules(chat),
+    }
+    return {name: harness.tool_policy.Policy.from_rules(value) for name, value in rules.items()}
+
+
+def _policy_mode(triage: str | None, question: bool, security: str | None, joined: bool) -> str:
+    if joined:
+        return "joined"
+    if security:
+        return "security-urgent" if triage else "security"
+    if question:
+        return "question"
+    if triage:
+        return "triage"
+    return "chat"
+
+
 def pi_problems(config: Config) -> list[str]:
     """Why the gateway cannot run Pi with this configuration; empty when it can."""
     problems = []
@@ -105,6 +139,22 @@ def pi_problems(config: Config) -> list[str]:
         problems.append(f"{MODEL_ENV} must name the Pi model as provider/id")
     if not pi.find_pi(config.pi):
         problems.append(f"no Pi binary '{config.pi}' ({PI_ENV})")
+    if config.runner and not config.runner_auth:
+        problems.append("the runner has no read-only Nagios login for the agent's Nagios tools")
+    return problems
+
+
+def opencode_go_problems(config: Config) -> list[str]:
+    """Why the gateway cannot run the direct OpenCode Go agent; empty when it can."""
+    problems = []
+    if opencode_model_id(config.model) is None:
+        problems.append(f"{MODEL_ENV} must name a model id or opencode-go/<id> for the opencode-go agent")
+    if not config.opencode_api_key:
+        problems.append(f"environment variable {OPENCODE_KEY_ENV} is not set")
+    if not config.opencode_base_url.startswith(("http://", "https://")):
+        problems.append(f"{OPENCODE_BASE_URL_ENV} must be an http(s) URL")
+    if config.opencode_timeout <= 0:
+        problems.append(f"{OPENCODE_TIMEOUT_ENV} must be positive")
     if config.runner and not config.runner_auth:
         problems.append("the runner has no read-only Nagios login for the agent's Nagios tools")
     return problems
@@ -127,15 +177,7 @@ def pi_driver_factory(config: Config) -> Callable[..., pi.PiDriver]:
         cwd=config.site_root,
         env={"SRE_HARNESS_SITE": str(config.site_root), harness.sre_common.NO_CURRENT_ENV: "1"},
     )
-    rules = {
-        "chat": harness.chat_policy.rules(config.chat),
-        "triage": harness.chat_policy.triage_rules(config.chat),
-        "question": harness.chat_policy.question_rules(config.chat),
-        "security": harness.chat_policy.security_rules(config.chat, urgent=False),
-        "security-urgent": harness.chat_policy.security_rules(config.chat, urgent=True),
-        "joined": harness.chat_policy.joined_rules(config.chat),
-    }
-    policies = {name: harness.tool_policy.Policy.from_rules(value) for name, value in rules.items()}
+    policies = _policies(config.chat)
     private_repos = config.private_repos()
     readable = ", ".join(str(path) for path in (config.site_root, *config.readable_dirs()))
 
@@ -147,17 +189,64 @@ def pi_driver_factory(config: Config) -> Callable[..., pi.PiDriver]:
         private: bool = False,
     ) -> pi.PiDriver:
         joined, read_only = _session_flags(triage=triage, question=question, security=security, private=private)
-        if joined:
-            mode = "joined"
-        elif security:
-            mode = "security-urgent" if triage else "security"
-        elif question:
-            mode = "question"
-        elif triage:
-            mode = "triage"
-        else:
-            mode = "chat"
+        mode = _policy_mode(triage, question, security, joined)
         return pi.PiDriver(
+            setup,
+            policies[mode],
+            ask,
+            system_append=prompts.system_append(
+                str(harness.SCRIPTS),
+                triage=bool(triage),
+                question=question,
+                security=bool(security),
+                joined=joined,
+                readable=readable,
+            ),
+            triage_token=None if question else triage,
+            read_only=read_only,
+            security_token=security or None,
+            private_repos=private_repos if private or security else None,
+        )
+
+    return make
+
+
+def opencode_go_driver_factory(config: Config) -> Callable[..., opencode.OpenCodeDriver]:
+    """Set up the direct OpenCode Go agent and return a factory for its sessions."""
+    nagios = None
+    base = config.nagios_base_url()
+    if config.runner_auth and base:
+        user, password = config.runner_auth
+        nagios = {"nagios_url": base, "nagios_user": user, "nagios_pass": password}
+    servers, warnings = direct_tools.prepare_mcp_servers(
+        config.mcp_servers(), nagios, shutil.which(config.nagios_mcp), config.state_dir / "opencode-go"
+    )
+    for warning in warnings:
+        log.warning("%s", warning)
+    setup = opencode.OpenCodeSetup(
+        api_key=config.opencode_api_key,
+        base_url=config.opencode_base_url,
+        model=opencode_model_id(config.model) or "",
+        cwd=config.site_root,
+        session_dir=config.state_dir / "opencode-go-sessions",
+        timeout=config.opencode_timeout,
+        env={"SRE_HARNESS_SITE": str(config.site_root), harness.sre_common.NO_CURRENT_ENV: "1"},
+        mcp_servers=servers,
+    )
+    policies = _policies(config.chat)
+    private_repos = config.private_repos()
+    readable = ", ".join(str(path) for path in (config.site_root, *config.readable_dirs()))
+
+    def make(
+        ask: AskPermission,
+        triage: str | None,
+        question: bool = False,
+        security: str | None = None,
+        private: bool = False,
+    ) -> opencode.OpenCodeDriver:
+        joined, read_only = _session_flags(triage=triage, question=question, security=security, private=private)
+        mode = _policy_mode(triage, question, security, joined)
+        return opencode.OpenCodeDriver(
             setup,
             policies[mode],
             ask,
@@ -239,7 +328,12 @@ def build(config: Config) -> Gateway:
             ask,
         )
 
-    driver_factory = pi_driver_factory(config) if config.agent == "pi" else sdk_factory
+    if config.agent == "pi":
+        driver_factory = pi_driver_factory(config)
+    elif config.agent == "opencode-go":
+        driver_factory = opencode_go_driver_factory(config)
+    else:
+        driver_factory = sdk_factory
 
     settings = Settings(
         hub=config.hub,
@@ -292,7 +386,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = load()
         harness.chat_policy.rules(config.chat)
-        problems = pi_problems(config) if config.agent == "pi" else []
+        if config.agent == "pi":
+            problems = pi_problems(config)
+        elif config.agent == "opencode-go":
+            problems = opencode_go_problems(config)
+        else:
+            problems = []
         if problems:
             raise ConfigError("; ".join(problems))
     except (ConfigError, ValueError) as exc:
@@ -303,11 +402,16 @@ def main(argv: list[str] | None = None) -> int:
         state = "none" if not runner else f"{'enabled' if runner['enabled'] else 'disabled'}, source {runner['source']}"
         section = config.doc.get("security_triage") or {}
         security = "none" if not section else "enabled" if section["enabled"] else "disabled"
+        model = config.model or "default"
+        detail = ""
+        if config.agent == "opencode-go":
+            model = f"opencode-go/{opencode_model_id(config.model) or config.model}"
+            detail = ", direct OpenCode Go"
         print(
             f"ok: site {config.doc['site']['name']}, {len(config.responders)} responder(s), "
             f"{len(config.approvers)} approver(s), runner {state}, security triage {security}, "
             f"agent {config.agent} "
-            f"(model {config.model or 'default'}), plugin {harness.PLUGIN_ROOT}"
+            f"(model {model}){detail}, plugin {harness.PLUGIN_ROOT}"
         )
         return 0
     asyncio.run(serve(config))

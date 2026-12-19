@@ -26,7 +26,7 @@ from claude_agent_sdk import (
 
 from sre_gateway import config as config_module
 from sre_gateway import harness, prompts
-from sre_gateway.__main__ import agent_options, pi_problems
+from sre_gateway.__main__ import agent_options, opencode_go_problems, pi_problems
 from sre_gateway.agent import Notice, PermissionAnswer, SdkDriver, Text, ToolCall, ToolOutput, TurnEnd
 
 USER = "U" + "0OWNER001"
@@ -210,6 +210,49 @@ def test_pi_accepts_security_triage_configured(site):
     config = config_module.load(env_for(site), take_tokens=False)
     config.doc["security_triage"] = {"enabled": False, "owner": "example", "trusted_authors": ["bot-owner"]}
     assert not any("security triage" in problem for problem in pi_problems(config))
+
+
+def test_opencode_go_load_reads_its_settings_and_takes_the_key_out_of_the_environment(site, monkeypatch):
+    monkeypatch.setenv("OPENCODE_API_KEY", "oc_test_key")
+    env = env_for(
+        site,
+        OPENCODE_API_KEY="oc_test_key",
+        SRE_GATEWAY_AGENT="opencode-go",
+        SRE_GATEWAY_MODEL="opencode-go/deepseek-v4.1-flash",
+        SRE_GATEWAY_OPENCODE_BASE_URL="http://127.0.0.1:9/v1",
+        SRE_GATEWAY_OPENCODE_TIMEOUT="12.5",
+    )
+    config = config_module.load(env)
+    assert config.agent == "opencode-go"
+    assert config.opencode_api_key == "oc_test_key"
+    assert config.opencode_base_url == "http://127.0.0.1:9/v1"
+    assert config.opencode_timeout == 12.5
+    assert config_module.opencode_model_id(config.model) == "deepseek-v4.1-flash"
+    assert "oc_test_key" not in repr(config)
+    assert "OPENCODE_API_KEY" not in os.environ
+
+
+def test_opencode_go_model_parsing_and_problems(site):
+    assert config_module.opencode_model_id("deepseek-v4.1-flash") == "deepseek-v4.1-flash"
+    assert config_module.opencode_model_id("opencode-go/deepseek-v4.1-flash") == "deepseek-v4.1-flash"
+    assert config_module.opencode_model_id("other/model") is None
+    assert config_module.opencode_model_id("opencode-go/") is None
+    assert config_module.opencode_model_id(None) is None
+    config = config_module.load(
+        env_for(site, SRE_GATEWAY_AGENT="opencode-go", SRE_GATEWAY_MODEL="deepseek-v4.1-flash"),
+        take_tokens=False,
+    )
+    assert any("OPENCODE_API_KEY" in problem for problem in opencode_go_problems(config))
+    config.opencode_api_key = "oc_test_key"
+    assert opencode_go_problems(config) == []
+    config.model = "other/model"
+    assert any("model id" in problem for problem in opencode_go_problems(config))
+    config.model = "deepseek-v4.1-flash"
+    config.opencode_base_url = "not-a-url"
+    assert any("SRE_GATEWAY_OPENCODE_BASE_URL" in problem for problem in opencode_go_problems(config))
+    config.opencode_base_url = config_module.OPENCODE_DEFAULT_BASE_URL
+    config.opencode_timeout = 0
+    assert any("SRE_GATEWAY_OPENCODE_TIMEOUT" in problem for problem in opencode_go_problems(config))
 
 
 # --- the harness link -------------------------------------------------------------
