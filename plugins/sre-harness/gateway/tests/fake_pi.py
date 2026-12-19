@@ -214,6 +214,8 @@ def main() -> None:
                 "argv": argv,
                 "cwd": os.getcwd(),
                 "triage": os.environ.get("SRE_HARNESS_TRIAGE"),
+                "security": os.environ.get("SRE_HARNESS_SECURITY"),
+                "private": os.environ.get("SRE_HARNESS_PRIVATE"),
                 "read_only": os.environ.get("SRE_HARNESS_READONLY"),
                 "home": os.environ.get("PI_CODING_AGENT_DIR"),
             }

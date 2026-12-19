@@ -206,10 +206,10 @@ def test_incident_sessions_are_told_to_keep_their_charts_and_questions_are_not()
     assert "by the title `chart.py` printed" in prompts.system_append("/s")
 
 
-def test_pi_is_refused_with_security_triage_configured(site):
+def test_pi_accepts_security_triage_configured(site):
     config = config_module.load(env_for(site), take_tokens=False)
     config.doc["security_triage"] = {"enabled": False, "owner": "example", "trusted_authors": ["bot-owner"]}
-    assert any("security triage needs the claude-code agent" in problem for problem in pi_problems(config))
+    assert not any("security triage" in problem for problem in pi_problems(config))
 
 
 # --- the harness link -------------------------------------------------------------
