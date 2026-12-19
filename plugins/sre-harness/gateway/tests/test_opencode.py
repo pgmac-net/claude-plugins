@@ -378,7 +378,8 @@ async def test_mcp_servers_are_advertised_and_routed(tmp_path, monkeypatch):
     assert any("SSE" in warning for warning in warnings)
     secret = tmp_path / "home" / "nagios-mcp.json"
     assert (secret.stat().st_mode & 0o777) == 0o600
-    assert json.loads(secret.read_text(encoding="utf-8"))["nagios_pass"] == "p"
+    data = json.loads(secret.read_text(encoding="utf-8"))
+    assert data["nagios_pass"] == "p" and data["ca_cert_path"] is None
 
 
 async def test_audit_hook_records_the_direct_agent_and_binds(tmp_path, fake_api, monkeypatch):
