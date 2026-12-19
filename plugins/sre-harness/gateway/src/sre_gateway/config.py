@@ -19,7 +19,24 @@ AGENT_ENV = "SRE_GATEWAY_AGENT"
 PI_ENV = "SRE_GATEWAY_PI"
 PI_HOME_ENV = "SRE_GATEWAY_PI_HOME"
 NAGIOS_MCP_ENV = "SRE_GATEWAY_NAGIOS_MCP"
-AGENTS = ("claude-code", "pi")
+OPENCODE_KEY_ENV = "OPENCODE_API_KEY"
+OPENCODE_BASE_URL_ENV = "SRE_GATEWAY_OPENCODE_BASE_URL"
+OPENCODE_TIMEOUT_ENV = "SRE_GATEWAY_OPENCODE_TIMEOUT"
+OPENCODE_DEFAULT_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
+OPENCODE_DEFAULT_TIMEOUT = 180.0
+AGENTS = ("claude-code", "pi", "opencode-go")
+
+
+def opencode_model_id(model: str | None) -> str | None:
+    """The bare OpenCode Go model id, accepting '<id>' or 'opencode-go/<id>'."""
+    if not model or not model.strip():
+        return None
+    provider, sep, name = model.strip().partition("/")
+    if not sep:
+        return provider
+    if provider != "opencode-go" or not name.strip():
+        return None
+    return name.strip()
 
 
 class ConfigError(Exception):
@@ -27,7 +44,7 @@ class ConfigError(Exception):
 
 
 @dataclass
-class Config:
+class Config:  # pylint: disable=too-many-instance-attributes
     site_root: Path
     doc: dict[str, Any]
     chat: dict[str, Any]
@@ -40,6 +57,9 @@ class Config:
     pi: str = "pi"
     pi_home: Path = field(default_factory=lambda: Path.home() / ".config" / "sre-harness" / "pi")
     nagios_mcp: str = "nagios-mcp"
+    opencode_api_key: str = field(default="", repr=False)
+    opencode_base_url: str = OPENCODE_DEFAULT_BASE_URL
+    opencode_timeout: float = OPENCODE_DEFAULT_TIMEOUT
 
     def nagios_base_url(self) -> str | None:
         """Nagios's base URL, from the runner's status URL: 'http://h/cgi-bin/statusjson.cgi' -> 'http://h/'."""
@@ -145,7 +165,7 @@ def _runner_auth(doc: dict[str, Any], env: dict[str, str], take_tokens: bool) ->
     return auth
 
 
-def load(env: dict[str, str] | None = None, take_tokens: bool = True) -> Config:
+def load(env: dict[str, str] | None = None, take_tokens: bool = True) -> Config:  # noqa: PLR0912, PLR0914  # pylint: disable=too-many-locals,too-many-branches
     """Resolve and validate the site, read the chat section and the tokens.
 
     With take_tokens, the tokens are removed from this process's environment
@@ -179,6 +199,9 @@ def load(env: dict[str, str] | None = None, take_tokens: bool = True) -> Config:
     mcp = env.get(MCP_CONFIG_ENV)
     if mcp and not Path(mcp).expanduser().is_file():
         raise ConfigError(f"{MCP_CONFIG_ENV} names a file that does not exist")
+    agent = env.get(AGENT_ENV) or "claude-code"
+    if agent not in AGENTS:
+        raise ConfigError(f"{AGENT_ENV} must be one of {', '.join(AGENTS)}")
     config = Config(
         site_root=site_root,
         doc=doc,
@@ -187,14 +210,22 @@ def load(env: dict[str, str] | None = None, take_tokens: bool = True) -> Config:
         runner_auth=_runner_auth(doc, env, take_tokens),
         mcp_config=Path(mcp).expanduser() if mcp else None,
         model=env.get(MODEL_ENV) or None,
+        agent=agent,
     )
     if env.get(STATE_ENV):
         config.state_dir = Path(env[STATE_ENV]).expanduser()
-    config.agent = env.get(AGENT_ENV) or "claude-code"
-    if config.agent not in AGENTS:
-        raise ConfigError(f"{AGENT_ENV} must be one of {', '.join(AGENTS)}")
     config.pi = env.get(PI_ENV) or config.pi
     config.nagios_mcp = env.get(NAGIOS_MCP_ENV) or config.nagios_mcp
     if env.get(PI_HOME_ENV):
         config.pi_home = Path(env[PI_HOME_ENV]).expanduser()
+    if agent == "opencode-go":
+        config.opencode_api_key = env.get(OPENCODE_KEY_ENV, "")
+        if take_tokens and config.opencode_api_key:
+            os.environ.pop(OPENCODE_KEY_ENV, None)
+        config.opencode_base_url = env.get(OPENCODE_BASE_URL_ENV) or config.opencode_base_url
+        if env.get(OPENCODE_TIMEOUT_ENV):
+            try:
+                config.opencode_timeout = float(env[OPENCODE_TIMEOUT_ENV])
+            except ValueError as exc:
+                raise ConfigError(f"{OPENCODE_TIMEOUT_ENV} must be a number of seconds") from exc
     return config

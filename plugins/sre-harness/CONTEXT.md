@@ -365,8 +365,12 @@ The tool policy of an unattended triage: read-only, plus opening its own private
 _Avoid_: Read-only mode, safe mode
 
 **Gateway agent**:
-The one agent a chat gateway runs for every session, Claude Code or Pi, set by `SRE_GATEWAY_AGENT`.
+The one agent a chat gateway runs for every session: Claude Code, Pi, or the direct OpenCode Go agent, set by `SRE_GATEWAY_AGENT`.
 _Avoid_: Backend, engine, runtime
+
+**Direct OpenCode Go agent**:
+The gateway's own non-terminal agent: it calls OpenCode Go's OpenAI-compatible Chat Completions API directly, runs the model's tool calls through the strict matcher, approvals and audit hook, and keeps its conversation history in the gateway state directory (ADR 0034).
+_Avoid_: OpenCode CLI (a separate harness), raw model (has no policy, tools or approvals)
 
 **Strict matcher**:
 The gateway's own judge of a tool call against the chat policy's rules, used for an agent with no permission system (Pi): allow, deny, or ask when it cannot be sure.
