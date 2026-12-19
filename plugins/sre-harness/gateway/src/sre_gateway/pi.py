@@ -220,6 +220,8 @@ class PiDriver:  # pylint: disable=too-many-instance-attributes
         system_append: str,
         triage_token: str | None = None,
         read_only: bool = False,
+        security_token: str | None = None,
+        private_repos: str | None = None,
     ):
         self._setup = setup
         self._policy = policy
@@ -227,6 +229,8 @@ class PiDriver:  # pylint: disable=too-many-instance-attributes
         self._system_append = system_append
         self._triage_token = triage_token
         self._read_only = read_only
+        self._security_token = security_token
+        self._private_repos = private_repos
         self._process: asyncio.subprocess.Process | None = None
         self._reader: asyncio.Task | None = None
         self._stderr: asyncio.Task | None = None
@@ -279,6 +283,16 @@ class PiDriver:  # pylint: disable=too-many-instance-attributes
             env[harness.sre_common.TRIAGE_ENV] = self._triage_token
         else:
             env.pop(harness.sre_common.TRIAGE_ENV, None)
+        # A security triage's token names the batch its submit, then its update, may comment on.
+        if self._security_token:
+            env[harness.sre_common.SECURITY_ENV] = self._security_token
+        else:
+            env.pop(harness.sre_common.SECURITY_ENV, None)
+        # A security conversation, even after a responder joins, writes to private repositories only.
+        if self._private_repos is not None:
+            env[harness.sre_common.PRIVATE_ENV] = self._private_repos
+        else:
+            env.pop(harness.sre_common.PRIVATE_ENV, None)
         # A question is read-only for life: the harness scripts then write to no incident (ADR 0031).
         if self._read_only:
             env[harness.sre_common.READONLY_ENV] = "1"

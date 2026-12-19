@@ -24,6 +24,13 @@ from sre_gateway.tracker import GhTracker
 log = logging.getLogger("sre_gateway")
 
 
+def _session_flags(*, triage: str | None, question: bool, security: str | None, private: bool) -> tuple[bool, bool]:
+    """(joined, read_only) for a session's policy flags, shared by both agent drivers."""
+    joined = private and not triage
+    read_only = question or (bool(security) and not triage and not joined)
+    return joined, read_only
+
+
 def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
     config: Config,
     resume: str | None,
@@ -45,9 +52,7 @@ def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
     """
     from claude_agent_sdk import ClaudeAgentOptions  # noqa: PLC0415  pylint: disable=import-outside-toplevel
 
-    joined = private and not triage
-    # The sessions settings_json gives the question rules: read-only for life, so no script writes to an incident.
-    read_only = question or (bool(security) and not triage and not joined)
+    joined, read_only = _session_flags(triage=triage, question=question, security=security, private=private)
     options: dict[str, Any] = {
         "cwd": str(config.site_root),
         "add_dirs": [str(path) for path in config.readable_dirs()],
@@ -100,8 +105,6 @@ def pi_problems(config: Config) -> list[str]:
         problems.append(f"{MODEL_ENV} must name the Pi model as provider/id")
     if not pi.find_pi(config.pi):
         problems.append(f"no Pi binary '{config.pi}' ({PI_ENV})")
-    if config.doc.get("security_triage"):
-        problems.append("security triage needs the claude-code agent; remove security_triage from the site")
     if config.runner and not config.runner_auth:
         problems.append("the runner has no read-only Nagios login for the agent's Nagios tools")
     return problems
@@ -124,11 +127,17 @@ def pi_driver_factory(config: Config) -> Callable[..., pi.PiDriver]:
         cwd=config.site_root,
         env={"SRE_HARNESS_SITE": str(config.site_root), harness.sre_common.NO_CURRENT_ENV: "1"},
     )
-    policies = {
-        "chat": harness.tool_policy.Policy.from_rules(harness.chat_policy.rules(config.chat)),
-        "triage": harness.tool_policy.Policy.from_rules(harness.chat_policy.triage_rules(config.chat)),
-        "question": harness.tool_policy.Policy.from_rules(harness.chat_policy.question_rules(config.chat)),
+    rules = {
+        "chat": harness.chat_policy.rules(config.chat),
+        "triage": harness.chat_policy.triage_rules(config.chat),
+        "question": harness.chat_policy.question_rules(config.chat),
+        "security": harness.chat_policy.security_rules(config.chat, urgent=False),
+        "security-urgent": harness.chat_policy.security_rules(config.chat, urgent=True),
+        "joined": harness.chat_policy.joined_rules(config.chat),
     }
+    policies = {name: harness.tool_policy.Policy.from_rules(value) for name, value in rules.items()}
+    private_repos = config.private_repos()
+    readable = ", ".join(str(path) for path in (config.site_root, *config.readable_dirs()))
 
     def make(
         ask: AskPermission,
@@ -137,17 +146,33 @@ def pi_driver_factory(config: Config) -> Callable[..., pi.PiDriver]:
         security: str | None = None,
         private: bool = False,
     ) -> pi.PiDriver:
-        if security or private:
-            # pi_problems refuses this configuration at start; never run one under another policy.
-            raise ConfigError("security triage needs the claude-code agent")
-        mode = "question" if question else "triage" if triage else "chat"
+        joined, read_only = _session_flags(triage=triage, question=question, security=security, private=private)
+        if joined:
+            mode = "joined"
+        elif security:
+            mode = "security-urgent" if triage else "security"
+        elif question:
+            mode = "question"
+        elif triage:
+            mode = "triage"
+        else:
+            mode = "chat"
         return pi.PiDriver(
             setup,
             policies[mode],
             ask,
-            system_append=prompts.system_append(str(harness.SCRIPTS), triage=bool(triage), question=question),
+            system_append=prompts.system_append(
+                str(harness.SCRIPTS),
+                triage=bool(triage),
+                question=question,
+                security=bool(security),
+                joined=joined,
+                readable=readable,
+            ),
             triage_token=None if question else triage,
-            read_only=question,
+            read_only=read_only,
+            security_token=security or None,
+            private_repos=private_repos if private or security else None,
         )
 
     return make

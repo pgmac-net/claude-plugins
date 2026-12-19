@@ -28,4 +28,4 @@ We rejected a webhook from the issue tracker (an inbound port), a list of reposi
 - An injected instruction can at worst produce a wrong comment on the issue that contained it.
 - Every session spends the shared usage window, so the daily cap holds urgent batches too.
 - While a security session runs, a `/sre` question may be refused for want of a slot.
-- The gateway runs it on Claude Code only, until the strict matcher is given the same rules.
+- The gateway runs it on either configured agent (Claude Code or Pi, with any Pi model provider). Under Pi the strict matcher enforces the same security, quiet and joined rules, and the driver carries the same batch token, private-repository list and read-only flag as Claude Code.

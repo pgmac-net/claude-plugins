@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from sre_gateway import harness, pi
-from sre_gateway.__main__ import pi_problems
+from sre_gateway.__main__ import pi_driver_factory, pi_problems
 from sre_gateway.agent import Notice, PermissionAnswer, Text, ToolCall, ToolOutput, TurnEnd
 from sre_gateway.config import Config
 
@@ -283,6 +283,84 @@ async def test_a_chat_message_is_never_a_pi_command(setup):
     finally:
         await driver.stop()
     assert events[0] == Text("echo: (chat message) /reload")
+
+
+def gateway_config(setup, tmp_path):
+    return Config(
+        site_root=setup.cwd,
+        doc={
+            "incident": {"timezone": "UTC"},
+            "repos": {"cat": {"repo": "example/catalog", "visibility": "private"}},
+        },
+        chat={"allow": []},
+        tokens={},
+        model=setup.model,
+        pi=setup.pi,
+        pi_home=setup.home,
+        state_dir=tmp_path / "state",
+    )
+
+
+def prompt_of(entry):
+    argv = entry["argv"]
+    return argv[argv.index("--append-system-prompt") + 1]
+
+
+async def test_a_quiet_security_triage_runs_pi_with_the_batch_and_read_only(setup, tmp_path):
+    token = "cd" * 16
+    driver = pi_driver_factory(gateway_config(setup, tmp_path))(Asker(), None, security=token)
+    await driver.start(None)
+    try:
+        command = f"uv run {harness.SCRIPTS}/security_triage.py context"
+        events = await run(driver, "tool bash " + json.dumps({"command": command}))
+    finally:
+        await driver.stop()
+    entry = starts(setup)[0]
+    assert entry["security"] == token
+    assert entry["private"] == "example/catalog"
+    assert entry["triage"] is None and entry["read_only"] == "1"
+    assert "SECURITY TRIAGE" in prompt_of(entry) and "Nothing you write is posted" in prompt_of(entry)
+    assert str(setup.cwd) in prompt_of(entry)
+    assert Text("ran") in events
+
+
+async def test_an_urgent_security_triage_uses_triage_rules_and_both_tokens(setup, tmp_path):
+    token = "cd" * 16
+    ask = Asker(allow=True)
+    driver = pi_driver_factory(gateway_config(setup, tmp_path))(ask, token, security=token, private=True)
+    await driver.start(None)
+    scripts = harness.SCRIPTS
+    try:
+        denied = await run(driver, "tool bash " + json.dumps({"command": f"uv run {scripts}/incident.py close"}))
+        allowed = await run(
+            driver, "tool bash " + json.dumps({"command": f"uv run {scripts}/security_triage.py submit --issue x"})
+        )
+    finally:
+        await driver.stop()
+    entry = starts(setup)[0]
+    assert entry["triage"] == token and entry["security"] == token
+    assert entry["read_only"] is None and entry["private"] == "example/catalog"
+    assert "Submit every issue FIRST" in prompt_of(entry)
+    assert any(isinstance(e, Text) and e.text.startswith("blocked: denied") for e in denied)
+    assert Text("ran") in allowed and ask.asked == []
+
+
+async def test_a_joined_security_triage_asks_an_approver_for_an_update(setup, tmp_path):
+    token = "cd" * 16
+    ask = Asker(allow=True)
+    driver = pi_driver_factory(gateway_config(setup, tmp_path))(ask, None, security=token, private=True)
+    await driver.start(None)
+    command = f"uv run {harness.SCRIPTS}/security_triage.py update --issue example/tracker#1 --urgency accept"
+    try:
+        events = await run(driver, "tool bash " + json.dumps({"command": command}))
+    finally:
+        await driver.stop()
+    entry = starts(setup)[0]
+    assert entry["triage"] is None and entry["security"] == token and entry["read_only"] is None
+    assert "security_triage.py update" in prompt_of(entry)
+    assert "UNATTENDED TRIAGE" not in prompt_of(entry)
+    assert ask.asked == [("Bash", {"command": command}, "call-1")]
+    assert Text("ran") in events
 
 
 def test_the_pi_home_gets_direct_mcp_and_a_private_nagios_login(tmp_path):
