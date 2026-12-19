@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import shutil
+from collections import deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +39,9 @@ DIALOGS = frozenset({"select", "confirm", "input", "editor"})
 LINE_LIMIT = 16 * 1024 * 1024
 STOP_SECONDS = 10.0
 COMMAND_SECONDS = 60.0
+STDERR_TAIL_LINES = 20
+STDERR_TAIL_CHARS = 4096
+STDERR_DRAIN_SECONDS = 1.0
 
 
 @dataclass
@@ -151,6 +155,10 @@ def _explain(error: str) -> str:
     return next((text for key, text in ERRORS.items() if key in lowered), error)
 
 
+def _with_stderr(message: str, tail: str) -> str:
+    return f"{message}\nPi stderr:\n{tail}" if tail else message
+
+
 Translated = tuple[list[Event], str | None]
 
 
@@ -222,6 +230,7 @@ class PiDriver:  # pylint: disable=too-many-instance-attributes
         self._process: asyncio.subprocess.Process | None = None
         self._reader: asyncio.Task | None = None
         self._stderr: asyncio.Task | None = None
+        self._stderr_tail: deque[str] = deque(maxlen=STDERR_TAIL_LINES)
         self._events: asyncio.Queue = asyncio.Queue()
         self._pending: dict[str, asyncio.Future] = {}
         self._ids = itertools.count(1)
@@ -232,6 +241,38 @@ class PiDriver:  # pylint: disable=too-many-instance-attributes
     # --- lifecycle -------------------------------------------------------------
 
     async def start(self, resume: str | None) -> None:
+        if not resume:
+            try:
+                await self._start_attempt(None)
+            except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
+                detail = _with_stderr(str(exc), self._stderr_excerpt())
+                log.warning("Pi did not start: %s", detail)
+                raise RuntimeError(f"Pi did not start: {detail}") from exc
+            return
+        try:
+            await self._start_attempt(resume)
+            return
+        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
+            first_detail = _with_stderr(str(exc), self._stderr_excerpt())
+            log.warning("Pi could not resume session %s: %s", resume, first_detail)
+        try:
+            await self._start_attempt(None)
+        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
+            detail = _with_stderr(str(exc), self._stderr_excerpt())
+            log.warning("Pi did not start after resume of %s failed: %s", resume, detail)
+            message = f"Pi did not start: {detail} (resume of {resume} failed: {first_detail})"
+            raise RuntimeError(message) from exc
+        log.warning(
+            "Pi started new session %s after resume of %s failed: %s",
+            self.session_id,
+            resume,
+            first_detail,
+        )
+
+    async def _start_attempt(self, resume: str | None) -> None:
+        self.session_id = None
+        self._stderr_tail.clear()
+        self._events = asyncio.Queue()
         env = {**os.environ, **self._setup.env, "PI_CODING_AGENT_DIR": str(self._setup.home)}
         env.update({"PI_SKIP_VERSION_CHECK": "1", "PI_TELEMETRY": "0"})
         if self._triage_token:
@@ -243,42 +284,65 @@ class PiDriver:  # pylint: disable=too-many-instance-attributes
             env[harness.sre_common.READONLY_ENV] = "1"
         else:
             env.pop(harness.sre_common.READONLY_ENV, None)
-        self._process = await asyncio.create_subprocess_exec(
-            *self._setup.command(self._system_append, resume),
-            cwd=str(self._setup.cwd),
-            env=env,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            limit=LINE_LIMIT,
-        )
-        self._reader = asyncio.create_task(self._read())
-        self._stderr = asyncio.create_task(self._drain_stderr())
-        state = await self._command({"type": "get_state"})
-        if not state.get("success"):
-            raise RuntimeError(f"Pi did not start: {state.get('error', 'no state')}")
-        self.session_id = (state.get("data") or {}).get("sessionId") or resume
+        try:
+            self._process = await asyncio.create_subprocess_exec(
+                *self._setup.command(self._system_append, resume),
+                cwd=str(self._setup.cwd),
+                env=env,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=LINE_LIMIT,
+            )
+            self._reader = asyncio.create_task(self._read())
+            self._stderr = asyncio.create_task(self._drain_stderr())
+            state = await self._command({"type": "get_state"})
+            if not state.get("success"):
+                raise RuntimeError(str(state.get("error", "no state")))
+            self.session_id = (state.get("data") or {}).get("sessionId") or resume
+        except BaseException:  # noqa: BLE001  pylint: disable=broad-exception-caught
+            await self._stop_process(drain_stderr=True)
+            raise
 
     async def stop(self) -> None:
+        await self._stop_process()
+
+    async def _stop_process(self, *, drain_stderr: bool = False) -> None:
         process, self._process = self._process, None
-        if process is None:
-            return
-        for task in list(self._dialogs):
-            task.cancel()
-        with contextlib.suppress(Exception):
-            if process.stdin and not process.stdin.is_closing():
-                process.stdin.close()
-        try:
-            await asyncio.wait_for(process.wait(), STOP_SECONDS)
-        except TimeoutError:
-            process.terminate()
-            try:
-                await asyncio.wait_for(process.wait(), STOP_SECONDS)
-            except TimeoutError:
-                process.kill()
-        for task in (self._reader, self._stderr):
-            if task:
+        if process is not None:
+            for task in list(self._dialogs):
                 task.cancel()
+            self._dialogs.clear()
+            with contextlib.suppress(Exception):
+                if process.stdin and not process.stdin.is_closing():
+                    process.stdin.close()
+            if process.returncode is None:
+                try:
+                    await asyncio.wait_for(process.wait(), STOP_SECONDS)
+                except TimeoutError:
+                    process.terminate()
+                    try:
+                        await asyncio.wait_for(process.wait(), STOP_SECONDS)
+                    except TimeoutError:
+                        process.kill()
+                        with contextlib.suppress(Exception):
+                            await process.wait()
+        stderr = self._stderr
+        if drain_stderr and stderr is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(asyncio.shield(stderr), STDERR_DRAIN_SECONDS)
+        tasks = [task for task in (self._reader, self._stderr) if task is not None]
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        self._reader = None
+        self._stderr = None
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _stderr_excerpt(self) -> str:
+        text = "\n".join(self._stderr_tail).strip()
+        return text[-STDERR_TAIL_CHARS:] if len(text) > STDERR_TAIL_CHARS else text
 
     # --- a turn ------------------------------------------------------------------
 
@@ -404,4 +468,6 @@ class PiDriver:  # pylint: disable=too-many-instance-attributes
         if process is None or process.stderr is None:
             return
         while line := await process.stderr.readline():
-            log.debug("pi: %s", line.decode("utf-8", "replace").rstrip())
+            text = line.decode("utf-8", "replace").rstrip()
+            log.debug("pi: %s", text)
+            self._stderr_tail.append(text[-STDERR_TAIL_CHARS:])
