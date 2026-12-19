@@ -116,7 +116,7 @@ Skills trigger from their descriptions, or explicitly with `/skill:<name> [args]
 /skill:pickup-ticket pgmac-net/homelabia#42
 ```
 
-- `pickup-ticket` asks you to switch models using [pi-claude-bridge](https://github.com/elidickinson/pi-claude-bridge) IDs such as `/model claude-bridge/claude-sonnet-5-5`. Install the bridge with `pi install npm:pi-claude-bridge`, or decline the switch and the skill carries on with the current model.
+- `pickup-ticket` asks you to switch models by tier. Under Pi it supports [pi-claude-bridge](https://github.com/elidickinson/pi-claude-bridge) IDs such as `/model claude-bridge/claude-sonnet-5-5` and OpenCode Go IDs such as `/model opencode-go/deepseek-v4.1-flash`. Install the bridge with `pi install npm:pi-claude-bridge`, or decline the switch and the skill carries on with the current model.
 - Steps that use MCP servers need those servers added to Pi with `pi mcp add`: the Notion page in `pickup-ticket` and the Nagios tools in `start-incident`. Pi doesn't support SSE transport, which the Nagios MCP endpoint uses, so `start-incident` falls back to SSH.
 
 ---
