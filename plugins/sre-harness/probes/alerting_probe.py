@@ -3,6 +3,12 @@
 
 Runs on the prober host as an unprivileged service. Every interval it checks:
 
+0. status   status.dat itself was written under max_status_age seconds ago
+            (its info block's created=). Nagios rewrites it every few seconds, so
+            an older file means a stalled status writer or a stale view of it,
+            such as a bind mount of the file instead of its directory
+            (homelabia#647). When this fails, check 1 is skipped: its last_check
+            comes from the same stale file.
 1. canary   the Nagios service <host>;alerting-canary has a last_check under
             max_check_age seconds old (read from status.dat). This shows the
             scheduler is alive and executing checks (journey steps 1 and 2).
@@ -11,7 +17,7 @@ Runs on the prober host as an unprivileged service. Every interval it checks:
             The notify scripts write these only when Slack or Zulip accepted
             the hourly canary notification (journey step 3).
 
-probe_success is 1 only if all three pass. The result is served on /metrics as
+probe_success is 1 only if every check passes. The result is served on /metrics as
 probe_success and probe_duration_seconds; Alloy scrapes it as
 job="sre-probe", target="alerting". Which check failed goes to the journal,
 one line per failed cycle, never into a series.
@@ -48,6 +54,7 @@ class Config:
     service: str = "alerting-canary"
     channels: str = "slack,zulip"
     max_check_age: float = 180.0
+    max_status_age: float = 60.0
     max_delivery_age: float = 4500.0
     listen: str = "127.0.0.1"
     port: int = 9470
@@ -68,25 +75,50 @@ class CycleResult:
         return not self.failures
 
 
-def service_last_check(status_file: str, host: str, service: str) -> int | None:
-    """Return last_check for host;service from a Nagios status.dat, or None."""
-    in_block = False
+@dataclass
+class StatusRead:
+    """What the probe needs from one read of status.dat; None where it is absent."""
+
+    created: int | None = None
+    last_check: int | None = None
+
+
+def _epoch(value: str | None) -> int | None:
+    return int(value) if value and value.isdigit() else None
+
+
+def read_status(status_file: str, host: str, service: str) -> StatusRead:
+    """Read the info block's created= and host;service's last_check from a Nagios status.dat."""
+    result = StatusRead()
+    block = ""
     fields: dict[str, str] = {}
     with open(status_file, encoding="utf-8", errors="replace") as handle:
         for raw in handle:
             line = raw.strip()
-            if line == "servicestatus {":
-                in_block = True
+            if line in ("info {", "servicestatus {"):
+                block = line.split()[0]
                 fields = {}
-            elif in_block and line == "}":
-                in_block = False
-                if fields.get("host_name") == host and fields.get("service_description") == service:
-                    value = fields.get("last_check", "")
-                    return int(value) if value.isdigit() else None
-            elif in_block and "=" in line:
+            elif block and line == "}":
+                if block == "info":
+                    result.created = _epoch(fields.get("created"))
+                elif fields.get("host_name") == host and fields.get("service_description") == service:
+                    result.last_check = _epoch(fields.get("last_check"))
+                    return result
+                block = ""
+            elif block and "=" in line:
                 key, _, value = line.partition("=")
                 fields[key] = value
-    return None
+    return result
+
+
+def service_last_check(status_file: str, host: str, service: str) -> int | None:
+    """Return last_check for host;service from a Nagios status.dat, or None."""
+    return read_status(status_file, host, service).last_check
+
+
+def status_created(status_file: str) -> int | None:
+    """Return when Nagios wrote status.dat (its info block's created=), or None."""
+    return read_status(status_file, "", "").created
 
 
 def read_epoch(path: str) -> int | None:
@@ -110,11 +142,17 @@ class AlertingProbe:
         self._finished_at = 0.0
 
     def check_canary(self, now: float) -> str | None:
-        """Steps 1-2: the canary check ran recently. None means pass."""
+        """Steps 1-2: status.dat is current and the canary check ran recently. None means pass."""
         try:
-            last = service_last_check(self.config.status_file, self.config.host, self.config.service)
+            status = read_status(self.config.status_file, self.config.host, self.config.service)
         except OSError as exc:
             return f"canary: cannot read {self.config.status_file}: {exc.strerror}"
+        if status.created is None:
+            return "status: no created= in status.dat"
+        written = now - status.created
+        if written > self.config.max_status_age:
+            return f"status: status.dat last written {written:.0f}s ago (max {self.config.max_status_age:.0f}s)"
+        last = status.last_check
         if last is None:
             return f"canary: {self.config.host};{self.config.service} not in status.dat"
         age = now - last

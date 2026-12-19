@@ -18,7 +18,7 @@ How the harness's long-running parts run on a site's hosts, what each reaches an
 | `nfs-probe` | The NFS server (TCP 2049 and 111, `showmount`); a fresh mount of the export; the host's long-lived mount of it | NFS `sec=sys`: writes as the service identity's UID | config `nfs-fstab` (one `user,noauto` line) |
 | `vm-write-probe` | Each guest over SSH, as a probe-only user whose key is forced to run one write-and-read-back command | A probe-only SSH key; pinned host keys | secret `vm-probe-key`; config `vm-known-hosts` |
 | `security-probe` | The dependency tracker's API; the issue host's API | A read-only API key (view portfolio and vulnerabilities); a read-only GitHub App (Issues read, Metadata read), whose installation tokens it mints itself | secrets `dtrack-key`, `github-app-key` |
-| `alerting-probe` | The Nagios status file and the canary delivery records | Read-only bind mounts | none |
+| `alerting-probe` | The Nagios status file and the canary delivery records | A read-only bind mount of the Nagios var directory: never of `status.dat` itself, which Nagios replaces by rename (homelabia#647) | none |
 | `alerting-canary` | The Nagios command pipe | Membership of the pipe's group (`group_add`); no network | none |
 
 ### The chat gateway (moves later)
