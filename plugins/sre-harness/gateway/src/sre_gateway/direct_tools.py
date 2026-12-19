@@ -477,8 +477,9 @@ def prepare_mcp_servers(
         home.mkdir(parents=True, exist_ok=True)
         home.chmod(0o700)
         config = home / "nagios-mcp.json"
+        payload = {"ca_cert_path": None, **nagios}
         temp = config.with_name(f".{config.name}.tmp")
-        temp.write_text(json.dumps(nagios) + "\n", encoding="utf-8")
+        temp.write_text(json.dumps(payload) + "\n", encoding="utf-8")
         temp.chmod(0o600)
         temp.replace(config)
         servers["nagios"] = {

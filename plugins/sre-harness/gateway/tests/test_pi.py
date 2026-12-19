@@ -379,6 +379,7 @@ def test_the_pi_home_gets_direct_mcp_and_a_private_nagios_login(tmp_path):
     assert "pw" not in (home / "mcp.json").read_text(encoding="utf-8")
     secret = home / "nagios-mcp.json"
     assert stat.S_IMODE(secret.stat().st_mode) == 0o600
+    assert json.loads(secret.read_text(encoding="utf-8"))["ca_cert_path"] is None
     assert stat.S_IMODE(home.stat().st_mode) == 0o700
     assert any("wazuh" in w for w in warnings)
 

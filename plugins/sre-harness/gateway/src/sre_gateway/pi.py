@@ -117,7 +117,8 @@ def prepare_home(
             servers[name] = {**{k: v for k, v in spec.items() if k != "type"}, "exposure": "direct"}
     if nagios is not None and nagios_command:
         config = home / "nagios-mcp.json"
-        _write_private(config, json.dumps(nagios) + "\n")
+        payload = {"ca_cert_path": None, **nagios}
+        _write_private(config, json.dumps(payload) + "\n")
         servers["nagios"] = {
             "command": nagios_command,
             "args": ["--transport", "stdio", "--config", str(config)],
