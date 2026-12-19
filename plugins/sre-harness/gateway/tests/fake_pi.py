@@ -12,6 +12,11 @@ Anything else is echoed back.
 
 FAKE_PI_LOG names a file that gets one JSON line per start: argv, cwd, the
 triage token and the read-only flag if set.
+
+Startup failure hooks for the gateway's resume/error tests:
+- FAKE_PI_FAIL_SESSION: exit with `No session found matching` when resuming that ID.
+- FAKE_PI_FAIL_NO_SESSION: exit with this stderr when started without `--session`.
+- FAKE_PI_FAIL_START: exit with this stderr on every start.
 """
 
 from __future__ import annotations
@@ -179,6 +184,27 @@ class Fake:
                 send({"type": "response", "id": command_id, "command": kind, "success": False, "error": "unknown"})
 
 
+def fail_start(argv: list[str]) -> None:
+    """Exit before serving RPC when a test asked for a scripted startup failure."""
+    fail_session = os.environ.get("FAKE_PI_FAIL_SESSION")
+    if fail_session and "--session" in argv:
+        index = argv.index("--session")
+        if index + 1 < len(argv) and argv[index + 1] == fail_session:
+            sys.stderr.write(f"No session found matching '{fail_session}'\n")
+            sys.stderr.flush()
+            sys.exit(1)
+    fail_no_session = os.environ.get("FAKE_PI_FAIL_NO_SESSION")
+    if fail_no_session and "--session" not in argv:
+        sys.stderr.write(f"{fail_no_session}\n")
+        sys.stderr.flush()
+        sys.exit(2)
+    fail_always = os.environ.get("FAKE_PI_FAIL_START")
+    if fail_always:
+        sys.stderr.write(f"{fail_always}\n")
+        sys.stderr.flush()
+        sys.exit(2)
+
+
 def main() -> None:
     argv = sys.argv[1:]
     log = os.environ.get("FAKE_PI_LOG")
@@ -192,6 +218,7 @@ def main() -> None:
                 "home": os.environ.get("PI_CODING_AGENT_DIR"),
             }
             handle.write(json.dumps(entry) + "\n")
+    fail_start(argv)
     Fake(argv).serve()
 
 

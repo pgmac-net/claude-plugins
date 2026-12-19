@@ -224,6 +224,7 @@ def build(config: Config) -> Gateway:
         idle_seconds=config.idle_stop_seconds,
         max_sessions=config.max_sessions,
         state_dir=config.state_dir,
+        agent=config.agent,
         question_idle_seconds=config.question_idle_seconds,
         attachments=config.attachments,
         evidence_dir=config.evidence_dir,

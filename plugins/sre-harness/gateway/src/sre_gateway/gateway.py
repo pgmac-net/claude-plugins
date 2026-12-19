@@ -81,6 +81,7 @@ class Settings:  # pylint: disable=too-many-instance-attributes
     idle_seconds: int
     max_sessions: int
     state_dir: Path
+    agent: str = "claude-code"
     question_idle_seconds: int = 300
     timezone: str = "UTC"
     attachments: Limits = Limits()
@@ -707,6 +708,9 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin, charts_
         finally:
             self._waiting -= 1
             session.waiting = False
+        if session.conv.reset_for_agent(self.settings.agent):
+            log.info("session belonged to another agent; starting a fresh %s session", self.settings.agent)
+            self._save()
         triage = session.conv.triage_token if session.conv.policy == TRIAGE else None
         driver = self._driver_factory(
             lambda tool, data, call_id: self._ask(session, tool, data, call_id),
@@ -725,6 +729,8 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin, charts_
             await self.chat.post(session.place, self._scrub(f"The agent did not start: {type(exc).__name__}: {exc}"))
             return False
         session.driver = driver
+        session.conv.remember_session(driver.session_id, self.settings.agent)
+        self._save()
         session.idle_since = time.monotonic()
         self._live += 1
         return True
@@ -733,7 +739,7 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin, charts_
         driver, session.driver = session.driver, None
         if driver is None:
             return
-        session.conv.session_id = driver.session_id or session.conv.session_id
+        session.conv.remember_session(driver.session_id, self.settings.agent)
         await driver.stop()
         self._live -= 1
         self._slots.release()
@@ -778,7 +784,7 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin, charts_
                 return
             await self._on_tool_output(session, event)
         elif isinstance(event, TurnEnd):
-            session.conv.session_id = event.session_id or session.conv.session_id
+            session.conv.remember_session(event.session_id, self.settings.agent)
             self.note_end(session, event.error)
             if event.error:
                 session.last_problem = event.error

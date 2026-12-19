@@ -31,6 +31,8 @@ Design: [ADR 0008](../docs/adr/0008-chat-ops-with-identity-bound-approvals.md) a
 
 **Sessions.** One resumable session per incident. A session stops after `idle_stop_minutes` and resumes by its ID on the next message. At most `max_sessions` run at once; others wait, and say so. An idle agent that holds a slot without doing work never makes anything wait: when work needs a slot, the gateway **reclaims** one first. It takes a closed or dismissed incident before an idle question, the longest idle first. A reclaimed incident's channel is told "Your next message here resumes it". A busy agent always finishes its turn first. If a closed conversation opens or attaches to an incident that is still open, it counts as working again. The conversation-to-session mapping survives restarts (`~/.local/state/sre-harness/gateway/conversations.json`, mode 0600). Usage limits, crashes and restarts are posted in the channel. If the agent fails to start, the gateway tries 3 times, 30s then 60s apart. After that, the message is kept and goes to the agent ahead of the next one, so an alert is never lost to a failed start.
 
+**Changing agents.** The conversation store records which gateway agent owns each session. Changing `SRE_GATEWAY_AGENT` starts a fresh session for conversations created under the other agent instead of failing to resume; legacy conversations with no recorded owner start fresh once. If a Pi resume fails, the driver starts a fresh session once and logs the original failure. Startup failures include a bounded tail of Pi's stderr in the error and at warning level, so the real cause is visible in `journalctl` without `-v`.
+
 ## Questions
 
 `/sre <question>` asks the agent a reliability question without opening an incident, for example `/sre where does the ingress SLO stand?`. Design: [ADR 0022](../docs/adr/0022-questions-are-read-only-for-life-and-yield-to-incidents.md).
@@ -242,11 +244,11 @@ The gateway runs Claude Code by default. It can run [Pi](https://pi.dev) instead
 4. Run `sre-gateway --check`. It names the agent and model. It refuses Pi without a `provider/id` model, without a `pi` binary, or (with a runner) without the read-only Nagios login.
 5. Run a drill (`/incident drill alert <host> <text>`), then check `audit.py verify`: records say `agent: pi`.
 
-Switch back by removing `SRE_GATEWAY_AGENT` and restarting. Sessions in progress are not carried across agents.
+Switch back by removing `SRE_GATEWAY_AGENT` and restarting. Sessions in progress are not carried across agents: their stored session IDs are dropped and fresh sessions start on next use.
 
 ## Operating it
 
-- **Logs:** `journalctl --user -u sre-gateway`; add `-v` to `ExecStart` for the agent's stderr.
+- **Logs:** `journalctl --user -u sre-gateway`; add `-v` to `ExecStart` for healthy agent stderr at debug. When Pi fails to start, its captured stderr tail is logged at warning and included in the error.
 - **Check config without connecting:** `sre-gateway --check`.
 - **Changing approvers:** edit `chat.approvers` by pull request, then restart. The list is read at start.
 - **Renewing the Claude token:** replace `CLAUDE_CODE_OAUTH_TOKEN` and restart. Sign-in failures are posted in the channel.

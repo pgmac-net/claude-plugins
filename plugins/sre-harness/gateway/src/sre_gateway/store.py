@@ -16,6 +16,8 @@ class Conversation:  # pylint: disable=too-many-instance-attributes  # a persist
     thread: str | None = None
     incident: str | None = None
     session_id: str | None = None
+    # Which gateway agent owns session_id; None for files saved before the field existed.
+    session_agent: str | None = None
     drill: bool = False
     title: str = ""
     started_by: str = ""
@@ -53,6 +55,20 @@ class Conversation:  # pylint: disable=too-many-instance-attributes  # a persist
     charts_fallback: bool = False
     charts_titled: bool = False  # its title was set (homelabia#482): once, so a person's rename stays
     image_links: dict[str, str] = field(default_factory=dict)
+
+    def reset_for_agent(self, agent: str) -> bool:
+        """Drop a session ID that belongs to another agent; return whether one was cleared."""
+        if self.session_id and self.session_agent != agent:
+            self.session_id = None
+            self.session_agent = None
+            return True
+        return False
+
+    def remember_session(self, session_id: str | None, agent: str) -> None:
+        """Record the live session ID and the agent that owns it."""
+        if session_id:
+            self.session_id = session_id
+            self.session_agent = agent
 
 
 class Store:

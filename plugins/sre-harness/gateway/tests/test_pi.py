@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import stat
 import sys
 from pathlib import Path
@@ -229,6 +230,50 @@ async def test_resume_reopens_the_same_session(setup):
     await again.stop()
     assert again.session_id == session
     assert starts(setup)[1]["argv"][-2:] == ["--session", session]
+
+
+async def test_a_failed_resume_retries_once_without_a_session(setup, monkeypatch, caplog):
+    monkeypatch.setenv("FAKE_PI_FAIL_SESSION", "stale-session")
+    caplog.set_level(logging.WARNING)
+    driver = await started(setup, resume="stale-session")
+    try:
+        assert driver.session_id and driver.session_id != "stale-session"
+        events = await run(driver, "hello")
+    finally:
+        await driver.stop()
+    assert events == [Text("Hello from Pi."), TurnEnd(driver.session_id)]
+    entries = starts(setup)
+    assert len(entries) == 2
+    assert entries[0]["argv"][-2:] == ["--session", "stale-session"]
+    assert "--session" not in entries[1]["argv"]
+    assert "No session found matching 'stale-session'" in caplog.text
+    assert "could not resume session stale-session" in caplog.text
+
+
+async def test_a_failed_resume_and_retry_reports_both_errors_and_stderr(setup, monkeypatch, caplog):
+    monkeypatch.setenv("FAKE_PI_FAIL_SESSION", "stale-session")
+    monkeypatch.setenv("FAKE_PI_FAIL_NO_SESSION", "provider unavailable")
+    caplog.set_level(logging.WARNING)
+    driver = pi.PiDriver(setup, policy(), Asker(), system_append="extra")
+    with pytest.raises(RuntimeError) as excinfo:
+        await driver.start("stale-session")
+    message = str(excinfo.value)
+    assert message.startswith("Pi did not start:")
+    assert "provider unavailable" in message
+    assert "No session found matching 'stale-session'" in message
+    assert "resume of stale-session failed" in message
+    assert len(starts(setup)) == 2
+    assert "provider unavailable" in caplog.text
+
+
+async def test_a_start_failure_without_resume_includes_pi_stderr(setup, monkeypatch, caplog):
+    monkeypatch.setenv("FAKE_PI_FAIL_START", "extension failed: broken adapter")
+    caplog.set_level(logging.WARNING)
+    driver = pi.PiDriver(setup, policy(), Asker(), system_append="extra")
+    with pytest.raises(RuntimeError, match="extension failed: broken adapter"):
+        await driver.start(None)
+    assert len(starts(setup)) == 1
+    assert "extension failed: broken adapter" in caplog.text
 
 
 async def test_a_chat_message_is_never_a_pi_command(setup):

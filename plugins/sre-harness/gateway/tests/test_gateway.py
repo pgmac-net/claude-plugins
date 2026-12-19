@@ -63,6 +63,7 @@ def make(state, script, log, **overrides):
         evidence_dir=overrides.pop("evidence_dir", None),
         timeline=overrides.pop("timeline", False),
         charts=overrides.pop("charts", False),
+        agent=overrides.pop("agent", "claude-code"),
     )
     chat, tracker = overrides.pop("chat", FakeChat()), overrides.pop("tracker", FakeTracker())
     records = []
@@ -319,6 +320,7 @@ async def test_close_is_announced_in_the_hub(state):
 
 async def test_idle_session_stops_and_resumes(state):
     gateway, _chat, _t, _r, session, log = await opened(state, [[]], idle=0.05)
+    assert session.conv.session_id == "session-1" and session.conv.session_agent == "claude-code"
     await asyncio.sleep(0.15)
     assert session.driver is None
     assert log["stops"] == 1
@@ -353,7 +355,66 @@ async def test_conversations_survive_a_restart(state):
     conv = next(iter(again.sessions.values())).conv
     assert conv.incident == "incidents-7"
     assert conv.session_id == "session-1"
+    assert conv.session_agent == "claude-code"
     await again.shutdown()
+
+
+@pytest.mark.parametrize(("first_agent", "second_agent"), [("claude-code", "pi"), ("pi", "claude-code")])
+async def test_switching_agent_starts_a_fresh_session(state, first_agent, second_agent):
+    incident = write_incident(state)
+    first, _c, _t, _r = make(state, [open_events(incident)], {}, agent=first_agent)
+    await start_incident(first)
+    session = next(iter(first.sessions.values()))
+    assert session.conv.session_id == "session-1" and session.conv.session_agent == first_agent
+    await first.shutdown()
+    log = {}
+    second, _c2, _t2, _r2 = make(state, [[]], log, agent=second_agent)
+    second.load()
+    loaded = next(iter(second.sessions.values()))
+    await second.on_message(Incoming(loaded.conv.channel, OWNER, "hello again", "5.0"))
+    await settle()
+    assert log["starts"] == [None]
+    assert loaded.conv.session_id == "session-1" and loaded.conv.session_agent == second_agent
+    await second.shutdown()
+
+
+async def test_a_session_saved_without_an_owner_starts_fresh(state):
+    incident = write_incident(state)
+    first, _c, _t, _r = make(state, [open_events(incident)], {})
+    await start_incident(first)
+    session = next(iter(first.sessions.values()))
+    await first.shutdown()
+    path = state / "gateway" / "conversations.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for conv in data["conversations"]:
+        conv.pop("session_agent", None)
+        conv["session_id"] = "stale-claude-session"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    log = {}
+    second, _c2, _t2, _r2 = make(state, [[]], log)
+    second.load()
+    await second.on_message(Incoming(session.conv.channel, OWNER, "hello again", "5.0"))
+    await settle()
+    assert log["starts"] == [None]
+    conv = next(iter(second.sessions.values())).conv
+    assert conv.session_id == "session-1" and conv.session_agent == "claude-code"
+    await second.shutdown()
+
+
+def test_session_agent_round_trips_and_legacy_records_default_to_none(tmp_path):
+    path = tmp_path / "conversations.json"
+    path.write_text(
+        json.dumps(
+            {"v": 1, "conversations": [{"key": "C:1", "channel": "C", "session_id": "s-1", "session_agent": "pi"}]}
+        ),
+        encoding="utf-8",
+    )
+    (conv,) = Store(path).load()
+    assert conv.session_agent == "pi"
+    Store(path).save([conv])
+    assert Store(path).load()[0].session_agent == "pi"
+    path.write_text(json.dumps({"v": 1, "conversations": [{"key": "C:1", "channel": "C"}]}), encoding="utf-8")
+    assert Store(path).load()[0].session_agent is None
 
 
 async def test_closed_issue_archives_the_channel(state):
