@@ -23,7 +23,7 @@ SPEC.loader.exec_module(alerting_probe)  # type: ignore[union-attr]
 NOW = 1795400000
 
 STATUS = """info {
-\tcreated=1795399990
+\tcreated={created}
 \t}
 
 servicestatus {
@@ -47,9 +47,13 @@ servicestatus {
 """
 
 
-def make_probe(tmp_path, last_check=NOW - 30, slack=NOW - 600, zulip=NOW - 600):
+def status_text(last_check=NOW - 30, created=NOW - 10):
+    return STATUS.replace("{last_check}", str(last_check)).replace("{created}", str(created))
+
+
+def make_probe(tmp_path, last_check=NOW - 30, slack=NOW - 600, zulip=NOW - 600, created=NOW - 10):
     status = tmp_path / "status.dat"
-    status.write_text(STATUS.replace("{last_check}", str(last_check)))
+    status.write_text(status_text(last_check, created))
     records = tmp_path / "sre-canary"
     records.mkdir()
     for name, epoch in (("slack", slack), ("zulip", zulip)):
@@ -66,10 +70,42 @@ def test_all_fresh_passes(tmp_path):
 
 def test_reads_the_right_service_block(tmp_path):
     status = tmp_path / "status.dat"
-    status.write_text(STATUS.replace("{last_check}", "1795399970"))
+    status.write_text(status_text(last_check=1795399970))
     assert alerting_probe.service_last_check(str(status), "prober", "alerting-canary") == 1795399970
     assert alerting_probe.service_last_check(str(status), "nas", "alerting-canary") == 1
     assert alerting_probe.service_last_check(str(status), "prober", "nope") is None
+
+
+def test_reads_status_created(tmp_path):
+    status = tmp_path / "status.dat"
+    status.write_text(status_text(created=1795399990))
+    assert alerting_probe.status_created(str(status)) == 1795399990
+
+
+def test_stale_status_file_fails_and_skips_the_canary_check(tmp_path):
+    # A frozen status.dat (homelabia#647: a file bind mount keeps the old inode after Nagios
+    # renames a new copy over it) must say so, not report an old canary check.
+    result = make_probe(tmp_path, created=NOW - 61, last_check=NOW - 999).run_cycle()
+    assert result.failures == ["status: status.dat last written 61s ago (max 60s)"]
+
+
+def test_status_file_at_the_limit_passes(tmp_path):
+    assert make_probe(tmp_path, created=NOW - 60).run_cycle().ok
+
+
+def test_status_file_without_created_fails(tmp_path):
+    probe = make_probe(tmp_path)
+    no_info = status_text().split("\n\n", 1)[1]
+    Path(probe.config.status_file).write_text(no_info, encoding="utf-8")
+    assert probe.run_cycle().failures == ["status: no created= in status.dat"]
+
+
+def test_stale_status_file_still_reports_deliveries(tmp_path):
+    result = make_probe(tmp_path, created=NOW - 600, slack=None).run_cycle()
+    assert result.failures == [
+        "status: status.dat last written 600s ago (max 60s)",
+        f"slack: no delivery recorded ({tmp_path / 'sre-canary' / 'slack.last'})",
+    ]
 
 
 def test_stale_canary_check_fails(tmp_path):
@@ -154,6 +190,7 @@ def test_parse_args_defaults_match_the_plan():
         150.0,
     )
     assert (cfg.port, cfg.interval, cfg.channels) == (9470, 60.0, "slack,zulip")
+    assert cfg.max_status_age == 60.0
     assert cfg.status_file == "/usr/local/nagios/var/status.dat"
 
 

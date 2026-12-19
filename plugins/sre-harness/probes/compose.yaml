@@ -118,13 +118,15 @@ services:
       retries: 3
       start_period: 60s
 
-  # Reads the Nagios status file and the canary delivery records; writes nothing.
+  # Reads the Nagios status file and the canary delivery records; writes nothing. The directory
+  # is mounted, not the files: Nagios writes a new status.dat and renames it over the old one
+  # every few seconds, and a file bind keeps the inode it started with, so the probe would read
+  # a frozen copy (homelabia#647). The canary's pipe is mounted by directory for the same reason.
   alerting-probe:
     <<: *probe
     networks: [probes]
     volumes:
-      - ${SRE_NAGIOS_STATUS_FILE:?}:/nagios/status.dat:ro
-      - ${SRE_NAGIOS_RECORD_DIR:?}:/nagios/sre-canary:ro
+      - ${SRE_NAGIOS_VAR_DIR:?}:/nagios/var:ro
     healthcheck:
       test: ["CMD", "python3", "/opt/sre-probes/healthcheck.py", "http://127.0.0.1:9470/metrics"]
       interval: 60s
