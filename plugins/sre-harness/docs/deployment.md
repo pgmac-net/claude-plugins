@@ -1,13 +1,13 @@
 # Deploying the harness
 
-How the harness's long-running parts run on a site's hosts, what each reaches and with which credential, and what a second environment has to provide. The decision is ADR 0033 (homelabia#504). This page names roles, never a site's hosts: each site keeps the mapping to its own hosts in its site repository.
+How the harness's long-running parts run on a site's hosts, what each reaches and with which credential, and what a second environment has to provide. The decisions are ADR 0033 (homelabia#504) and ADR 0036 (the gateway, homelabia#622). This page names roles, never a site's hosts: each site keeps the mapping to its own hosts in its site repository.
 
 ## Components
 
-| Component | What it is | Runs as (0.41.0) | Target |
+| Component | What it is | Runs as (0.45.0) | Target |
 |---|---|---|---|
 | Probe stack | Alloy and the probes below, shipping `probe_*` series to the metrics backend | **containers** under the service identity (`probes/compose.yaml`) | done |
-| Chat gateway | `gateway/`: chat, agent sessions, unattended triage, the runner | a person's user service | container, child issue of homelabia#504 |
+| Chat gateway | `gateway/`: chat, agent sessions, unattended triage, the runner | **a container** under the service identity (`gateway/container/compose.yaml`); a user service still works | done; interim credentials until homelabia#623 to #625 |
 | Budget check | `scripts/budget.py` under the monitoring agent (NRPE), as the monitoring user | the monitoring user, from a copy of the gateway's checkout | copy from a pinned release, not the gateway's checkout (child issue) |
 
 ### The probe stack
@@ -23,22 +23,24 @@ How the harness's long-running parts run on a site's hosts, what each reaches an
 
 Both logins live in the Nagios htpasswd file, which the site provisions. Plain http carries them only to a host listed in `--allow-http-host`, which a site sets only when Nagios runs on the probes' own host; anywhere else needs https.
 
-### The chat gateway (moves later)
+### The chat gateway
 
-What it reaches today, so its child issues start from the full list. Names only: no value appears here or in any issue.
+One compose service, `gateway`, from the `sre-gateway` image (ADR 0036). Bridge network, no published port, read-only apart from its home and two tmpfs mounts (`/tmp`, and the uv cache root the entrypoint rebuilds at each start; the scripts' environments stay on the image's read-only layer). Names only below: no value appears here or in any issue.
 
-| Reaches | Today | Target identity |
-|---|---|---|
-| Chat (Socket Mode) | Bot and app tokens (`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`) | Unchanged: they are the app's own tokens |
-| The model | `CLAUDE_CODE_OAUTH_TOKEN`, a subscription token | An API key meant for an unattended service, or a cloud provider's IAM role (child issue) |
-| Issue host (`gh`): tracker records, comments, PRs, signed commits | A person's `gh` login | A GitHub App for writes, scoped per repository; commits signed through the API or a machine user (child issue) |
-| The cluster (`kubectl`, read-only triage) | A person's admin kubeconfig | A ServiceAccount with read-only RBAC, kubeconfig from its token (child issue) |
-| Monitoring alerts (the runner) | Nagios CGI basic auth on the host's loopback (`SRE_RUNNER_NAGIOS_USER`, `SRE_RUNNER_NAGIOS_PASS`) | Unchanged while it runs beside Nagios; remotely, the same CGIs over https (ADR 0035) |
-| Monitoring MCP servers | `grafana-mcp-token` (Grafana MCP), the Nagios MCP over HTTPS | Unchanged; files under the service identity |
-| Metrics reads (`slo.py`, charts) | `grafana-read-token` | Unchanged; a file under the service identity |
-| Monitoring graphs | `nagiosgraph-key` (signs proxy URLs) | Unchanged; a file under the service identity |
-| Site and runbook repositories | Clones in a person's home, refreshed by the deployment | Cloned or mounted read-only into the container (child issue) |
-| Hosts over SSH, Ansible | A person's SSH keys, only if a runbook step is approved | Per-purpose keys, or steps left to a person (child issue) |
+| Reaches | How it authenticates (0.45.0) | Secret file | Target identity |
+|---|---|---|---|
+| Chat (Socket Mode) | The app's bot and app tokens | `slack-bot-token`, `slack-app-token` | Unchanged: they are the app's own tokens |
+| The model | `claude-code`: a subscription token; `opencode-go`: an API key. Only the selected agent's is read | `claude-oauth-token`, `opencode-api-key` | An API key meant for an unattended service, or a cloud provider's IAM role (homelabia#625) |
+| Issue host (`gh`, and `git` through gh's credential helper): tracker records, comments, audit PRs | A fine-grained token: contents and pull requests on the site repository, issues on the tracker, read on the context repositories | `github-token` | A GitHub App for writes, scoped per repository; commits signed through the API or a machine user (homelabia#623) |
+| The cluster (`kubectl`, read-only triage) | **Nothing**: no kubeconfig is mounted, so cluster reads are unavailable | none | A ServiceAccount with read-only RBAC, kubeconfig from its token (homelabia#624) |
+| Monitoring alerts (the runner) | Nagios CGI basic auth over plain http to the host's own name, listed in `runner.allow_http_hosts`; no redirects, no proxies | `runner-nagios-user`, `runner-nagios-pass` | Unchanged while it runs beside Nagios; remotely, the same CGIs over https (ADR 0035) |
+| Monitoring MCP servers | The Nagios MCP over HTTPS (no local `nagios-mcp`); Grafana MCP launched in the container with its token | `grafana-mcp-token` | Unchanged |
+| Metrics reads (`slo.py`, charts) | A metrics:read token, read from `SRE_HARNESS_SECRETS_DIR` | `grafana-read-token` (the site's `slo.token_file`) | Unchanged |
+| Monitoring graphs | The graph proxy's signing key | `nagiosgraph-key` (the site's `key_file`) | Unchanged |
+| Site and context repositories | Clones in the gateway home, cloned and fast-forwarded by the deployment; the site's is writable (audit worktrees) | none | Unchanged |
+| Hosts over SSH, Ansible | Nothing: no SSH key is mounted | none | Per-purpose keys, or steps left to a person (child issue) |
+
+Every secret file is mounted, so a site that does not use one (the other agent's key, a runner login) writes it empty. The secrets directory is on the chat policy's deny list, and the gateway scrubs the values of its files from everything it posts.
 
 ## The service identity
 
@@ -50,10 +52,14 @@ A system user and group, `sre-harness`, UID and GID 950 by default (the image's 
 | `/etc/sre-harness/secrets` | 0700 | one file per secret, each 0400 |
 | `/var/lib/sre-harness/probes` | 0750 | `alloy/` (Alloy's WAL), `security/security-seen.json` |
 | `/opt/sre-harness/probes` | 0755 | `compose.yaml`, `compose.site.yaml`, `.env` |
+| `/etc/sre-harness/gateway` | 0750 | `mcp.json` (the agent's MCP servers, no tokens) |
+| `/etc/sre-harness/secrets/gateway` | 0700 | the gateway's secret files, each 0400 |
+| `/var/lib/sre-harness/gateway` | 0700 | the gateway home: `pgmac/<repo>` checkouts, `.local/state/sre-harness`, `.claude`, `incident-evidence` |
+| `/opt/sre-harness/gateway` | 0755 | `compose.yaml`, `compose.site.yaml`, `.env` |
 
 ## The secrets contract
 
-Whatever stores them, a site delivers these files to `SRE_SECRETS_DIR`, owned by the service identity, mode 0400. Compose mounts each at `/run/secrets/<name>`.
+Whatever stores them, a site delivers these files to `SRE_SECRETS_DIR` (the probes) and `SRE_GATEWAY_SECRETS_DIR` (the gateway, listed in the gateway's table above), owned by the service identity, mode 0400. Compose mounts each at `/run/secrets/<name>`.
 
 | File | What it is | Scope | Rotation |
 |---|---|---|---|
@@ -72,6 +78,17 @@ Whatever stores them, a site delivers these files to `SRE_SECRETS_DIR`, owned by
 
 Keep the `job`, `target` and `instance` labels the SLO selectors read.
 
-## Building the image
+### The gateway
+
+1. Create the service identity and the gateway's directories above.
+2. Write the gateway's secret files (empty for any it does not use) and `mcp.json` (from `gateway/container/mcp.example.json`).
+3. Clone the site repository and any context repositories into `<gateway home>/<dir>/<repo>`, matching the paths `site.yaml` names under `~`, owned by the service identity.
+4. In the site: list the Nagios host in `runner.allow_http_hosts` if the runner reaches it over plain http on the same host.
+5. Copy `gateway/container/compose.yaml`; write `.env` from `gateway/container/.env.example`, and a `compose.site.yaml` with any read-only mounts.
+6. `docker compose -f compose.yaml -f compose.site.yaml up -d`, then wait for the service to be healthy (connected to chat).
+
+## Building the images
 
 `.github/workflows/sre-probes-image.yml` builds `probes/` on a merge to main that touches it, and pushes `<registry>/sre-probes:<sre-harness version>` and `sha-<short>`. It runs on the repository's self-hosted runner, so it never runs for pull requests: this repository is public, and a fork's pull request runs the fork's copy of the workflow, which no guard in the file can stop. Pull requests are checked by the plugin's tests on GitHub's runners. It runs only on main, and only when two repository variables are set: `SRE_PROBES_REGISTRY` (registry host and port) and `BUILDKIT_ENDPOINT` (the remote BuildKit's `tcp://` address). Sites pin the pushed image by digest.
+
+`.github/workflows/sre-gateway-image.yml` does the same for the gateway: on a merge to main that touches anything the gateway runs (the gateway, scripts, skills, hooks, schemas, templates, adapters or `plugin.json`), it builds `gateway/container/Dockerfile` with the plugin as its context and pushes `<registry>/sre-gateway:<sre-harness version>` and `sha-<short>` to the same registry, under the same conditions.

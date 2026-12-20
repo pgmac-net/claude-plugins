@@ -145,6 +145,18 @@ def test_the_gateway_service_is_confined():
     assert service["user"].startswith("${SRE_UID:-950}")
 
 
+def test_nothing_the_agent_runs_persists_writable():
+    """The scripts' environments are code allow-listed commands run: never on a persistent writable mount."""
+    service = compose()["services"]["gateway"]
+    assert "volumes" not in compose(), "no named volume: the uv cache root is a tmpfs"
+    assert any(str(entry).startswith("/opt/sre-harness/uv-cache:") for entry in service["tmpfs"])
+    for volume in service["volumes"]:
+        assert "/opt/sre-harness" not in volume.split(":", 2)[1], volume
+    dockerfile = (CONTAINER / "Dockerfile").read_text(encoding="utf-8")
+    assert "mv /opt/sre-harness/uv-cache /opt/sre-harness/uv-seed" in dockerfile
+    assert "archive-v0 | environments-v2) ln -s" in entrypoint()
+
+
 def test_no_mount_comes_from_a_persons_home():
     for volume in compose()["services"]["gateway"]["volumes"]:
         source = volume.split(":", 1)[0]

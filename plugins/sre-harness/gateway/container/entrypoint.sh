@@ -34,6 +34,26 @@ case "${SRE_GATEWAY_AGENT:-claude-code}" in
 esac
 unset value
 
+# The uv cache root is a tmpfs, rebuilt at every start: the small metadata directories are copied
+# in, and the script environments and their archive are linked to the image's read-only seed,
+# so nothing the agent runs with `uv run` can be changed for a later session (ADR 0036).
+cache="${UV_CACHE_DIR:-/opt/sre-harness/uv-cache}"
+seed=/opt/sre-harness/uv-seed
+if [ -d "${seed}" ] && [ ! -e "${cache}/CACHEDIR.TAG" ]; then
+    if [ ! -w "${cache}" ]; then
+        echo "ERROR ${cache} is not writable: mount a tmpfs there (uv locks its cache)" >&2
+        exit 2
+    fi
+    for entry in "${seed}"/* "${seed}"/.[!.]*; do
+        [ -e "${entry}" ] || continue
+        name="$(basename "${entry}")"
+        case "${name}" in
+            archive-v0 | environments-v2) ln -s "${entry}" "${cache}/${name}" ;;
+            *) cp -R "${entry}" "${cache}/${name}" ;;
+        esac
+    done
+fi
+
 if [ ! -d "${HOME}" ] || [ ! -w "${HOME}" ]; then
     echo "ERROR ${HOME} is not a writable directory: mount the gateway home (/var/lib/sre-harness/gateway)" >&2
     exit 2

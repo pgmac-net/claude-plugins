@@ -39,4 +39,4 @@ We rejected:
 - The cutover costs at most one scrape interval of missing data per probe target. The old and new stacks never run together, because two Alloys writing the same series would conflict.
 - The canary's container can write to the Nagios command pipe and talk to the query-handler socket, as the person whose group it borrows could; homelabia#621 is how that ends. (Ended by ADR 0035.)
 - Building the image needs the site's BuildKit and registry, so the image workflow runs only on this repository's self-hosted runner, only for branches of this repository, and only when the site's variables are set.
-- The gateway still depends on a person's login until its child issue moves it.
+- The gateway still depends on a person's login until its child issue moves it. *Moved by ADR 0036 (homelabia#622).*

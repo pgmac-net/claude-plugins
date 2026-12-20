@@ -29,6 +29,7 @@ ARG KUBECTL_SHA256=8f92535a14b567adbda5b48f8192105ad42f53027d9b5f9edb86945180991
 ARG GH_VERSION=2.104.0
 ARG GH_SHA256=98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e
 ARG MCP_GRAFANA_VERSION=2.2.0
+ARG MCP_GRAFANA_SHA256=f93bfbd94cde68cc2e43cf5ba55da4f8e28b1a36b14fb14dadd566fc36b1312b
 
 # hadolint ignore=DL3008 - the base image is pinned by digest; Debian security updates are wanted
 RUN apt-get update \
@@ -47,6 +48,12 @@ ADD --checksum=sha256:${GH_SHA256} \
 RUN tar -xzf /tmp/gh.tar.gz -C /tmp \
     && install -m 0755 "/tmp/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/bin/gh \
     && rm -rf /tmp/gh.tar.gz "/tmp/gh_${GH_VERSION}_linux_amd64"
+ADD --checksum=sha256:${MCP_GRAFANA_SHA256} \
+    https://github.com/grafana/mcp-grafana/releases/download/v${MCP_GRAFANA_VERSION}/mcp-grafana_Linux_x86_64.tar.gz \
+    /tmp/mcp-grafana.tar.gz
+RUN mkdir /tmp/mcp-grafana && tar -xzf /tmp/mcp-grafana.tar.gz -C /tmp/mcp-grafana \
+    && install -m 0755 /tmp/mcp-grafana/mcp-grafana /usr/local/bin/mcp-grafana \
+    && rm -rf /tmp/mcp-grafana.tar.gz /tmp/mcp-grafana
 
 # uv uses the image's Python and never downloads one.
 ENV UV_PYTHON_DOWNLOADS=never \
@@ -62,19 +69,21 @@ COPY . /opt/sre-harness/plugin
 RUN cd /opt/sre-harness/plugin/gateway \
     && UV_PROJECT_ENVIRONMENT=/opt/sre-harness/venv UV_CACHE_DIR=/tmp/uv-build \
         uv sync --frozen --no-dev --no-editable \
-    && UV_TOOL_DIR=/opt/sre-harness/tools UV_TOOL_BIN_DIR=/usr/local/bin UV_CACHE_DIR=/tmp/uv-build \
-        uv tool install "mcp-grafana==${MCP_GRAFANA_VERSION}" \
     && rm -rf /tmp/uv-build
 
 # Every harness script is a PEP 723 script the agent runs with `uv run`. Their environments are
-# synced here, into the cache the container uses, so a session needs no package index (and a
-# fresh boot no network) for them. The cache must stay at this path: uv's environments hold
-# absolute paths. Compose makes it writable with a volume seeded from this layer.
+# synced here, so a session needs no package index (and a fresh boot no network) for them.
+# uv locks its cache, so the cache root must be writable; but the agent must not be able to
+# change code that allow-listed commands run. So the environments and the archive they link to
+# stay on this read-only layer, in uv-seed/, owned by root. At each start the entrypoint builds
+# the cache root on a tmpfs (/opt/sre-harness/uv-cache, the path the environments were built
+# at) from the small metadata directories, and links the two large ones back here.
 ENV UV_CACHE_DIR=/opt/sre-harness/uv-cache
 RUN for script in /opt/sre-harness/plugin/scripts/*.py; do \
         if grep -q '^# /// script' "${script}"; then uv sync --quiet --script "${script}" || exit 1; fi; \
     done \
-    && chown -R "${SRE_UID}:${SRE_GID}" /opt/sre-harness/uv-cache
+    && mv /opt/sre-harness/uv-cache /opt/sre-harness/uv-seed \
+    && mkdir /opt/sre-harness/uv-cache
 
 COPY --chmod=0755 gateway/container/entrypoint.sh /usr/local/bin/sre-gateway-entrypoint
 COPY --chmod=0755 gateway/container/grafana-mcp.sh /usr/local/bin/grafana-mcp

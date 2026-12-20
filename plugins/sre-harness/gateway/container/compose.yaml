@@ -12,7 +12,8 @@
 #
 # The gateway home (${SRE_GATEWAY_HOME}, $HOME inside) holds everything that must outlive the
 # container: the site and repository checkouts under pgmac/, the harness state, Claude Code's
-# config and the incident evidence. Nothing else is writable but /tmp and the uv cache.
+# config and the incident evidence. Nothing else is writable but /tmp and the uv cache root,
+# both tmpfs; the script environments stay on the image's read-only layer.
 #
 # No port is published: the gateway connects out (Slack Socket Mode, GitHub, the model API,
 # MCP over HTTPS). It reaches Nagios's CGIs on the host by the host's name, which the site lists
@@ -26,7 +27,10 @@ services:
     user: "${SRE_UID:-950}:${SRE_GID:-950}"
     restart: unless-stopped
     read_only: true
-    tmpfs: [/tmp]
+    # The uv cache root: rebuilt at each start by the entrypoint, so it never persists (ADR 0036).
+    tmpfs:
+      - /tmp
+      - "/opt/sre-harness/uv-cache:uid=${SRE_UID:-950},gid=${SRE_GID:-950},mode=0700,size=128m"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     networks: [gateway]
@@ -43,9 +47,6 @@ services:
     volumes:
       - ${SRE_GATEWAY_HOME:?}:/var/lib/sre-harness/gateway
       - ${SRE_GATEWAY_CONFIG_DIR:?}/mcp.json:/etc/sre-gateway/mcp.json:ro
-      # Seeded from the image on first use with every harness script's environment; writable,
-      # because uv locks its cache. Remove it after an image change to drop stale environments.
-      - uv-cache:/opt/sre-harness/uv-cache
     secrets:
       - slack-bot-token
       - slack-app-token
@@ -72,9 +73,6 @@ services:
 
 networks:
   gateway: {}
-
-volumes:
-  uv-cache: {}
 
 secrets:
   slack-bot-token:

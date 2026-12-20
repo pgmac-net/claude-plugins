@@ -490,6 +490,14 @@ _Avoid_: Prober (that is the host), exporters
 The system user and group (`sre-harness`, UID/GID 950 by default) that owns the harness's files on a host and that its containers run as. Never a person's account.
 _Avoid_: Service account (that is the cluster's word), bot user
 
+**Gateway container**:
+The chat gateway run as one compose service from the `sre-gateway` image, which carries the whole plugin, under the service identity (ADR 0036). Runs `claude-code` or `opencode-go`, never Pi.
+_Avoid_: Gateway pod, bot container
+
+**Gateway home**:
+The host directory (`/var/lib/sre-harness/gateway`) that is the gateway container's `$HOME`: the site and repository checkouts, the harness state, Claude Code's config and the incident evidence. The only persistent, writable place the gateway has.
+_Avoid_: Data volume, workdir
+
 **Secrets contract**:
 The list of secret file names a site delivers to the secrets directory, each owned by the service identity with mode 0400. The containers read them at `/run/secrets/<name>`. It is all a second environment must supply, whatever its secret store.
 _Avoid_: Vault, env file

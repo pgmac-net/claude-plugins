@@ -81,3 +81,19 @@ async def test_the_adapter_does_not_beat_while_disconnected(tmp_path):
     adapter._stopped.set()  # pylint: disable=protected-access
     await asyncio.wait_for(task, 1)
     assert not path.exists()
+
+
+def test_the_gateway_process_can_be_made_non_dumpable():
+    """Run in a child: the flag would otherwise stick to the test process."""
+    import subprocess  # noqa: PLC0415  pylint: disable=import-outside-toplevel
+    import sys  # noqa: PLC0415  pylint: disable=import-outside-toplevel
+
+    code = (
+        "import ctypes, sys\n"
+        "from sre_gateway import __main__ as m\n"
+        "assert m.not_dumpable() is sys.platform.startswith('linux')\n"
+        "if sys.platform.startswith('linux'):\n"
+        "    libc = ctypes.CDLL(None)\n"
+        "    assert libc.prctl(3, 0, 0, 0, 0) == 0, 'PR_GET_DUMPABLE should be 0'\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)  # noqa: S603  (a fixed argv)
