@@ -35,8 +35,10 @@ esac
 unset value
 
 # The uv cache root is a tmpfs, rebuilt at every start: the small metadata directories are copied
-# in, and the script environments and their archive are linked to the image's read-only seed,
-# so nothing the agent runs with `uv run` can be changed for a later session (ADR 0036).
+# in, and the script environments and their archive are linked to the image's read-only seed.
+# The environments themselves cannot be changed. The links can: the agent runs as this user and
+# the root is writable (uv locks it), so a replaced link lasts until the container restarts, never
+# longer. Closing that needs the agent under its own user, a follow-up (ADR 0036).
 cache="${UV_CACHE_DIR:-/opt/sre-harness/uv-cache}"
 seed=/opt/sre-harness/uv-seed
 if [ -d "${seed}" ] && [ ! -e "${cache}/CACHEDIR.TAG" ]; then
