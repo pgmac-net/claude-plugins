@@ -9,10 +9,12 @@ import os
 import shutil
 import signal
 import sys
+import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
-from sre_gateway import charts_view, direct_tools, harness, opencode, pi, prompts, timeline_image
+from sre_gateway import charts_view, direct_tools, harness, heartbeat, opencode, pi, prompts, timeline_image
 from sre_gateway.agent import AskPermission, SdkDriver
 from sre_gateway.approvals import Decision
 from sre_gateway.config import (
@@ -21,6 +23,7 @@ from sre_gateway.config import (
     OPENCODE_KEY_ENV,
     OPENCODE_TIMEOUT_ENV,
     PI_ENV,
+    STATE_ENV,
     Config,
     ConfigError,
     load,
@@ -354,7 +357,12 @@ def build(config: Config) -> Gateway:
     )
     return Gateway(
         settings,
-        chat=SlackAdapter(config.tokens["bot_token"], config.tokens["app_token"], config.link_hosts),
+        chat=SlackAdapter(
+            config.tokens["bot_token"],
+            config.tokens["app_token"],
+            config.link_hosts,
+            heartbeat_file=config.state_dir / heartbeat.FILE,
+        ),
         tracker=GhTracker(config.doc),
         driver_factory=driver_factory,
         record=record,
@@ -375,11 +383,26 @@ async def serve(config: Config) -> None:
     await gateway.run()
 
 
+def healthcheck(env: dict[str, str]) -> int:
+    """The container healthcheck: the heartbeat in the gateway's state directory is fresh (ADR 0036)."""
+    state = Path(env[STATE_ENV]).expanduser() if env.get(STATE_ENV) else harness.sre_common.state_dir(env) / "gateway"
+    ok, line = heartbeat.healthy(state / heartbeat.FILE, time.time())
+    print(line)
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Chat-ops gateway for the sre-harness plugin.")
     parser.add_argument("--check", action="store_true", help="validate the site and environment, then exit")
     parser.add_argument("-v", "--verbose", action="store_true", help="log debug output, including the agent's stderr")
+    parser.add_argument(
+        "--healthcheck",
+        action="store_true",
+        help="exit 0 if the chat connection beat in the last 120 s, else 1; reads no site and no tokens",
+    )
     args = parser.parse_args(argv)
+    if args.healthcheck:
+        return healthcheck(dict(os.environ))
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
     )

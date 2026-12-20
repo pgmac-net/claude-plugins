@@ -382,9 +382,18 @@ TOKEN_SHAPE = re.compile(r"^[A-Za-z0-9_.:=+/-]{8,2048}$")
 MAX_TOKEN_FILE = 4096
 
 
+SECRETS_DIR_ENV = "SRE_HARNESS_SECRETS_DIR"
+
+
 def token_dir(env: dict[str, str] | None = None) -> Path:
-    """The only directory a token file is read from."""
+    """The only directory a token file is read from.
+
+    SRE_HARNESS_SECRETS_DIR names it outright, as the gateway container does for its
+    compose secrets in /run/secrets (ADR 0036); otherwise it is the harness's config directory.
+    """
     env = dict(os.environ) if env is None else env
+    if env.get(SECRETS_DIR_ENV):
+        return Path(env[SECRETS_DIR_ENV])
     return Path(env.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "sre-harness"
 
 

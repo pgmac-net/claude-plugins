@@ -320,7 +320,7 @@ def check_runner(doc: dict[str, Any]) -> tuple[list[str], dict[str, Any] | None]
         url = runner.get("status_url") or (
             source["endpoint"].rstrip("/") + "/cgi-bin/statusjson.cgi" if source and source.get("endpoint") else ""
         )
-        if url and (problem := alerts.cleartext_login_problem(url)):
+        if url and (problem := alerts.cleartext_login_problem(url, alerts.allow_http_hosts(doc))):
             errors.append(f"runner/status_url: {problem}")
     return errors, {
         "enabled": runner["enabled"],

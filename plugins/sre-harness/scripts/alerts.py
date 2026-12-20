@@ -31,8 +31,10 @@ import ipaddress
 import json
 import os
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -137,6 +139,11 @@ def credentials(doc: dict[str, Any], env: dict[str, str] | None = None) -> tuple
     return user, password
 
 
+def allow_http_hosts(doc: dict[str, Any]) -> tuple[str, ...]:
+    """Hosts the runner may send its login to over plain http: runner.allow_http_hosts, lower-cased."""
+    return tuple(str(host).strip().rstrip(".").lower() for host in settings(doc).get("allow_http_hosts") or ())
+
+
 def is_loopback_url(url: str) -> bool:
     """True when the URL's literal host is loopback: localhost, 127.0.0.0/8 or ::1. Never resolves names."""
     host = (urllib.parse.urlsplit(url).hostname or "").rstrip(".").lower()
@@ -148,31 +155,56 @@ def is_loopback_url(url: str) -> bool:
         return False
 
 
-def cleartext_login_problem(url: str) -> str | None:
-    """Why a login must not be sent to this URL, or None. Call it only when credentials are configured."""
-    if urllib.parse.urlsplit(url).scheme.lower() == "http" and not is_loopback_url(url):
-        return (
-            "the alert-source login would cross the network in clear text; "
-            "use https, or a loopback host (127.0.0.0/8, ::1, localhost)"
-        )
-    return None
+def cleartext_login_problem(url: str, allow_http: Iterable[str] = ()) -> str | None:
+    """Why a login must not be sent to this URL, or None. Call it only when credentials are configured.
+
+    allow_http names hosts whose plain-http traffic never leaves the machine, such as the host's own
+    name when the gateway runs in a container beside Nagios (ADR 0036). Names are matched exactly and
+    never resolved.
+    """
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme.lower() != "http" or is_loopback_url(url):
+        return None
+    host = (parts.hostname or "").rstrip(".").lower()
+    if host and host in {name.strip().rstrip(".").lower() for name in allow_http if name.strip()}:
+        return None
+    return (
+        "the alert-source login would cross the network in clear text; "
+        "use https, a loopback host (127.0.0.0/8, ::1, localhost), or a host in runner.allow_http_hosts"
+    )
 
 
-def fetch(url: str, query: str, auth: tuple[str, str] | None, timeout: float = STATUS_TIMEOUT) -> dict[str, Any]:
-    """One statusjson.cgi query, returning its 'data'."""
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects: the login must reach only the URL cleartext_login_problem approved."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: PLR0913, PLR0917  pylint: disable=too-many-arguments,too-many-positional-arguments
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
+_OPEN = urllib.request.build_opener(_NoRedirect).open
+
+
+def fetch(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    url: str,
+    query: str,
+    auth: tuple[str, str] | None,
+    timeout: float = STATUS_TIMEOUT,
+    allow_http: Iterable[str] = (),
+) -> dict[str, Any]:
+    """One statusjson.cgi query, returning its 'data'. Redirects are refused, so the login goes nowhere else."""
     status = "down+unreachable" if query == "hostlist" else "warning+critical+unknown"
     key = "hoststatus" if query == "hostlist" else "servicestatus"
     params = urllib.parse.urlencode({"query": query, "details": "true", key: status}, safe="+")
     if not url.startswith(("https://", "http://")):
         raise SiteError("the runner's status URL must be http or https")
-    if auth and (problem := cleartext_login_problem(url)):
+    if auth and (problem := cleartext_login_problem(url, allow_http)):
         raise SiteError(problem)
     request = urllib.request.Request(f"{url}?{params}", headers={"Accept": "application/json"})  # noqa: S310
     if auth:
         token = base64.b64encode(f"{auth[0]}:{auth[1]}".encode()).decode()
         request.add_header("Authorization", f"Basic {token}")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+        with _OPEN(request, timeout=timeout) as response:
             body = json.loads(response.read().decode("utf-8"))
     except (OSError, ValueError) as exc:
         # The URL can carry no secret (auth is a header), but keep the message to the type.
@@ -327,7 +359,8 @@ def cmd_check(args: argparse.Namespace, site_root: Path, doc: dict[str, Any]) ->
     runner = settings(doc)
     url = status_url(doc)
     auth = credentials(doc)
-    alerts = parse(fetch(url, "hostlist", auth), fetch(url, "servicelist", auth))
+    allow = allow_http_hosts(doc)
+    alerts = parse(fetch(url, "hostlist", auth, allow_http=allow), fetch(url, "servicelist", auth, allow_http=allow))
     index = host_services(site_root, doc)
     now = sre_common.utc_now().timestamp()
     chosen = select(alerts, index, runner, seen=set(), cooldowns={}, now=now)

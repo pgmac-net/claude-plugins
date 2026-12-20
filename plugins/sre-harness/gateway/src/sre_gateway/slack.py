@@ -6,7 +6,9 @@ import asyncio
 import contextlib
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -15,6 +17,7 @@ from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from slack_bolt.async_app import AsyncApp
 from slack_sdk.errors import SlackApiError
 
+from sre_gateway import heartbeat
 from sre_gateway.chat import (
     AnswerRefused,
     ApprovalView,
@@ -448,8 +451,16 @@ def _request_blocks(view: ApprovalView, footer: str, buttons: bool) -> list[dict
     return blocks
 
 
-class SlackAdapter:  # pylint: disable=too-many-public-methods
-    def __init__(self, bot_token: str, app_token: str, link_hosts: frozenset[str] = frozenset()):
+class SlackAdapter:  # pylint: disable=too-many-public-methods,too-many-instance-attributes
+    def __init__(
+        self,
+        bot_token: str,
+        app_token: str,
+        link_hosts: frozenset[str] = frozenset(),
+        heartbeat_file: Path | None = None,
+    ):
+        self._heartbeat_file = heartbeat_file
+        self._beat_task: asyncio.Task[None] | None = None
         self._link_hosts = frozenset(host.lower() for host in link_hosts)
         self._block_refused: set[str] = set()
         # Permalinks from upload replies, so the live charts canvas needs no files.info call (homelabia#483).
@@ -471,7 +482,30 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods
         self._socket = AsyncSocketModeHandler(self._app, self._app_token)
         await self._socket.connect_async()
         log.info("connected to Slack over Socket Mode")
+        if self._heartbeat_file is not None:
+            self._beat_task = asyncio.create_task(self._beat())
         await self._stopped.wait()
+
+    async def _connected(self) -> bool:
+        socket = self._socket
+        if socket is None:
+            return False
+        try:
+            return bool(await socket.client.is_connected())
+        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
+            return False
+
+    async def _beat(self) -> None:
+        """Write the heartbeat while Socket Mode reports connected; a dropped connection lets it go stale."""
+        assert self._heartbeat_file is not None  # noqa: S101
+        while not self._stopped.is_set():
+            if await self._connected():
+                try:
+                    heartbeat.beat(self._heartbeat_file, time.time())
+                except OSError as exc:
+                    log.warning("heartbeat could not be written: %s", type(exc).__name__)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._stopped.wait(), heartbeat.BEAT_SECONDS)
 
     async def download(self, file: FileRef, max_bytes: int) -> bytes:
         host = urlparse(file.url).hostname or ""
@@ -689,6 +723,10 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods
         if self._socket is not None:
             await self._socket.close_async()
         self._stopped.set()
+        if self._beat_task is not None:
+            self._beat_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._beat_task
 
     def _register(self, handler: Handler) -> None:
         app = self._app

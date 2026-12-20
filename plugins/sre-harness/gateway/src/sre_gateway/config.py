@@ -25,6 +25,9 @@ OPENCODE_TIMEOUT_ENV = "SRE_GATEWAY_OPENCODE_TIMEOUT"
 OPENCODE_DEFAULT_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
 OPENCODE_DEFAULT_TIMEOUT = 180.0
 AGENTS = ("claude-code", "pi", "opencode-go")
+# Set by the gateway image (ADR 0036). The image carries no Pi, so the container refuses it at --check.
+CONTAINER_ENV = "SRE_GATEWAY_CONTAINER"
+CONTAINER_AGENTS = ("claude-code", "opencode-go")
 
 
 def opencode_model_id(model: str | None) -> str | None:
@@ -202,6 +205,10 @@ def load(env: dict[str, str] | None = None, take_tokens: bool = True) -> Config:
     agent = env.get(AGENT_ENV) or "claude-code"
     if agent not in AGENTS:
         raise ConfigError(f"{AGENT_ENV} must be one of {', '.join(AGENTS)}")
+    if env.get(CONTAINER_ENV) == "1" and agent not in CONTAINER_AGENTS:
+        raise ConfigError(
+            f"{AGENT_ENV}={agent} is not supported in the container image; use one of {', '.join(CONTAINER_AGENTS)}"
+        )
     config = Config(
         site_root=site_root,
         doc=doc,

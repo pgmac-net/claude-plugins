@@ -48,6 +48,7 @@ class NagiosFeed:
         self._site_root = site_root
         self._doc = doc
         self._url = harness.alerts.status_url(doc)
+        self._allow_http = harness.alerts.allow_http_hosts(doc)
         self._auth = auth
         self._index: dict[str, list[tuple[str, int | None]]] | None = None
 
@@ -55,8 +56,9 @@ class NagiosFeed:
         return (await self.overview()).unhandled
 
     async def overview(self) -> Overview:
-        hosts = await asyncio.to_thread(harness.alerts.fetch, self._url, "hostlist", self._auth)
-        services = await asyncio.to_thread(harness.alerts.fetch, self._url, "servicelist", self._auth)
+        fetch = harness.alerts.fetch
+        hosts = await asyncio.to_thread(fetch, self._url, "hostlist", self._auth, allow_http=self._allow_http)
+        services = await asyncio.to_thread(fetch, self._url, "servicelist", self._auth, allow_http=self._allow_http)
         return harness.alerts.overview(hosts, services)
 
     def index(self) -> dict[str, list[tuple[str, int | None]]]:
