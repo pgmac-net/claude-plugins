@@ -39,6 +39,7 @@ REFUSED_PAGE = (
 )
 
 
+# pylint: disable=too-many-instance-attributes
 @dataclass
 class FakeNagios:
     """State behind the fake: logins, services, what cmd.cgi allows, and what it was asked."""
@@ -50,6 +51,10 @@ class FakeNagios:
         default_factory=lambda: {("canary", "prober", "alerting-canary")}
     )
     commands: list[dict[str, str]] = field(default_factory=list)
+    # When set, every request is answered 302 to this base URL (plus the request path).
+    redirect_to: str | None = None
+    # Every request received, as (method, path, the Authorization header or None).
+    hits: list[tuple[str, str, str | None]] = field(default_factory=list)
     server: ThreadingHTTPServer | None = None
 
     @property
@@ -107,8 +112,21 @@ def _handler(fake: FakeNagios):
             self.end_headers()
             self.wfile.write(data)
 
+        def _redirected(self, method: str) -> bool:
+            """Record the request; answer 302 instead if the fake is set to redirect."""
+            fake.hits.append((method, self.path, self.headers.get("Authorization")))
+            if fake.redirect_to is None:
+                return False
+            self.send_response(302)
+            self.send_header("Location", fake.redirect_to.rstrip("/") + self.path)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+
         def do_GET(self):  # pylint: disable=invalid-name
             """statusjson.cgi query=service."""
+            if self._redirected("GET"):
+                return
             if fake.login(self.headers.get("Authorization")) is None:
                 self._send(401, "Unauthorized", "text/html")
                 return
@@ -122,6 +140,8 @@ def _handler(fake: FakeNagios):
 
         def do_POST(self):  # pylint: disable=invalid-name
             """cmd.cgi command 160."""
+            if self._redirected("POST"):
+                return
             user = fake.login(self.headers.get("Authorization"))
             if user is None:
                 self._send(401, "Unauthorized", "text/html")
@@ -143,5 +163,13 @@ def _handler(fake: FakeNagios):
 def nagios():
     """A running FakeNagios: status updated 10 s ago, prober;alerting-canary checked 30 s ago."""
     server = FakeNagios(updated=NOW - 10, services={("prober", "alerting-canary"): NOW - 30}).start()
+    yield server
+    server.stop()
+
+
+@pytest.fixture
+def elsewhere():
+    """A second running FakeNagios: somewhere a redirect could point the login."""
+    server = FakeNagios().start()
     yield server
     server.stop()

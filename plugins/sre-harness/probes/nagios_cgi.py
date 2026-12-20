@@ -109,7 +109,15 @@ def _error_text(body: str) -> str:
     return text[:200] or "empty reply"
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects: the login must reach only the URL url_problem approved (as scripts/slo.py)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: PLR0913, PLR0917  pylint: disable=too-many-arguments,too-many-positional-arguments
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
 Opener = Callable[..., object]
+_OPEN: Opener = urllib.request.build_opener(_NoRedirect).open
 
 
 class NagiosCgi:
@@ -121,7 +129,7 @@ class NagiosCgi:
         login: Login,
         allow_http_hosts: Iterable[str] = (),
         timeout: float = 10.0,
-        opener: Opener = urllib.request.urlopen,
+        opener: Opener = _OPEN,
     ):
         problem = url_problem(base_url, allow_http_hosts)
         if problem:
@@ -139,7 +147,9 @@ class NagiosCgi:
         # The scheme is http or https: __init__ refused anything else (url_problem).
         request = urllib.request.Request(url, data=data)  # noqa: S310
         token = base64.b64encode(f"{self.login.user}:{self.login.password}".encode()).decode()
-        request.add_header("Authorization", f"Basic {token}")
+        # Unredirected, and redirects are refused (_NoRedirect): a 3xx must never carry the
+        # login to another host or scheme, past url_problem.
+        request.add_unredirected_header("Authorization", f"Basic {token}")
         try:
             with self._open(request, timeout=self.timeout) as response:  # type: ignore[attr-defined]
                 return response.read().decode("utf-8", errors="replace")

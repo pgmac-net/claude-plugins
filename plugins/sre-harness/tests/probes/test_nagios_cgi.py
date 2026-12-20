@@ -126,6 +126,22 @@ def test_an_unreachable_nagios_is_an_error():
         cgi.service_status("prober", "alerting-canary")
 
 
+@pytest.mark.parametrize("call", ["read", "command"])
+def test_a_redirect_is_refused_and_the_login_never_reaches_its_target(nagios, elsewhere, call):
+    # urllib would otherwise follow a 3xx and copy the Authorization header to wherever it
+    # points, over any scheme, past url_problem.
+    nagios.redirect_to = elsewhere.url.split("/nagios/", maxsplit=1)[0]
+    cgi = client(nagios, "canary", "canary-pw")
+    with pytest.raises(nagios_cgi.CgiError, match=r"HTTP 302 \(redirect refused\)"):
+        if call == "read":
+            cgi.service_status("prober", "alerting-canary")
+        else:
+            cgi.send_custom_service_notification("prober", "alerting-canary", "x")
+    assert len(nagios.hits) == 1
+    assert nagios.hits[0][2] is not None  # the configured host did get the login
+    assert not elsewhere.hits
+
+
 def test_the_canary_command_is_submitted(nagios):
     client(nagios, "canary", "canary-pw").send_custom_service_notification("prober", "alerting-canary", "hourly canary")
     assert len(nagios.commands) == 1
