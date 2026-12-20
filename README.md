@@ -88,19 +88,57 @@ Fork this repo, add or modify skills under `plugins/<your-plugin>/skills/`, then
 
 ## Install for Pi
 
-Pi implements the [Agent Skills spec](https://agentskills.io/specification), so the skills load unchanged. Pick one install method — loading both makes Pi warn about duplicate skill names and keep the first copy it finds.
+### Recommended: install the Claude plugins
 
-### Package install
+Use [pi-claude-marketplace](https://github.com/acolomba/pi-claude-marketplace) to install the plugins themselves. It preserves plugin-qualified skill names and adapts supported Claude commands, agents, hooks and MCP servers for Pi. It requires Pi 1.5.1 or newer and Git 2.25 or newer.
+
+1. Install the extension once:
+
+   ```bash
+   pi install npm:pi-claude-marketplace
+   ```
+
+2. Start Pi (or run `/reload` in an existing session), then run these Pi commands:
+
+   ```text
+   /claude:plugin marketplace add pgmac-net/claude-plugins
+   /claude:plugin install pgmac-workflows@pgmac
+   /claude:plugin install sre-harness@pgmac
+   /reload
+   ```
+
+These install in user scope, making the plugins available in every project. Append `--scope project` to the marketplace and install commands to configure only the current project instead. Review the plugins and their supporting scripts before installing them; plugin hooks run with your user permissions.
+
+Invoke a skill through its Pi name, or use its Claude-style plugin alias:
+
+```text
+/skill:pgmac-workflows-pickup-ticket pgmac-net/homelabia#42
+/pgmac-workflows:pickup-ticket pgmac-net/homelabia#42
+/skill:sre-harness-start-incident
+```
+
+Update both installed plugins and reload with:
+
+```text
+/claude:plugin update @pgmac
+/reload
+```
+
+### Alternative: skills-only Pi package
+
+Pi implements the [Agent Skills spec](https://agentskills.io/specification), so the skills also load unchanged as a native Pi package. Use this lighter-weight option when you want only the skills, without plugin-qualified names or other Claude plugin components:
 
 ```bash
 pi install git:github.com/pgmac-net/claude-plugins
 ```
 
-Append `@vX.Y.Z` to pin a release. Update an unpinned install with `pi update git:github.com/pgmac-net/claude-plugins`. The root `package.json` maps every `plugins/*/skills` directory into the package.
+Append `@vX.Y.Z` to pin a release. Update an unpinned install with `pi update git:github.com/pgmac-net/claude-plugins`. The root `package.json` maps every `plugins/*/skills` directory into the package. Skills are invoked as `/skill:<name> [args]`, for example `/skill:pickup-ticket pgmac-net/homelabia#42`.
 
-### Local clone
+Choose either the marketplace extension or the native package, not both, to avoid duplicate skills and ambiguous aliases. With the native package, skills that share a name collide and Pi keeps the first one it finds.
 
-For development, point Pi at the clone so edits take effect on `/reload`. Add to `~/.pi/agent/settings.json`:
+### Local clone for skill development
+
+Point Pi at a clone so edits take effect on `/reload`. Add to `~/.pi/agent/settings.json`:
 
 ```json
 {
@@ -108,13 +146,9 @@ For development, point Pi at the clone so edits take effect on `/reload`. Add to
 }
 ```
 
-### Using the skills in Pi
+Use the marketplace extension's `/claude:plugin reinstall <plugin>@pgmac` followed by `/reload` after editing a plugin installed from a local marketplace; marketplace installs contain staged copies rather than reading skill edits directly.
 
-Skills trigger from their descriptions, or explicitly with `/skill:<name> [args]`:
-
-```
-/skill:pickup-ticket pgmac-net/homelabia#42
-```
+### Model and MCP setup in Pi
 
 - `pickup-ticket` asks you to switch models by tier. Under Pi it supports [pi-claude-bridge](https://github.com/elidickinson/pi-claude-bridge) IDs such as `/model claude-bridge/claude-sonnet-5-5` and OpenCode Go IDs such as `/model opencode-go/deepseek-v4.1-flash`. Install the bridge with `pi install npm:pi-claude-bridge`, or decline the switch and the skill carries on with the current model.
 - Steps that use MCP servers need those servers added to Pi with `pi mcp add`: the Notion page in `pickup-ticket` and the Nagios tools in `start-incident`. Pi doesn't support SSE transport, which the Nagios MCP endpoint uses, so `start-incident` falls back to SSH.
@@ -151,7 +185,7 @@ A portable SRE harness: the plugin holds logic only, and everything about one si
 | `create-pir` | Write the post-incident review from the timeline export: Infinite How's analysis (with an optional CAST section), runbook decisions, catalog corrections, tracked action items, pull request. |
 | `design-review` | Targeted STPA analysis of one service: losses, control structure, unsafe control actions and loss scenarios, drafted from evidence and gated step by step. Files uncontrolled scenarios as `design-review` issues. |
 
-`start-incident` and `create-pir` exist in both plugins while the portable versions are proven. In Claude Code, invoke the one you mean by its prefix (`/sre-harness:start-incident`). Pi and OpenCode load one skill per name and keep the first they find, which is the `pgmac-workflows` one.
+`start-incident` and `create-pir` exist in both plugins while the portable versions are proven. In Claude Code, invoke the one you mean by its prefix (`/sre-harness:start-incident`). Pi's marketplace extension preserves those prefixes, including on its generated `/skill:<plugin>-<name>` commands. With Pi's native package or OpenCode, the unqualified skills collide and the first found wins, which is the `pgmac-workflows` one.
 
 The scripts need [`uv`](https://docs.astral.sh/uv/); catalog sync also needs `git` and, for Helm-templated ArgoCD applications, `helm`. The OpenCode install scripts cover `pgmac-workflows` only; for `sre-harness`, symlink each directory under `plugins/sre-harness/skills/` into `~/.config/opencode/skills/` by hand. Pi picks it up through the `package.json` glob.
 
@@ -162,7 +196,7 @@ The scripts need [`uv`](https://docs.astral.sh/uv/); catalog sync also needs `gi
 3. Bump versions in both files
 4. PR
 
-Pi loads `plugins/<name>/skills/` through the `package.json` glob, so a new plugin's skills need no manifest change. `agents/` and `commands/` are Claude Code only.
+Pi's native package loads `plugins/<name>/skills/` through the `package.json` glob, so a new plugin's skills need no manifest change. That package route loads skills only. The marketplace extension can also adapt supported `agents/`, `commands/`, hooks and MCP servers; check its compatibility documentation before relying on those components.
 
 ## Development loop
 
@@ -172,4 +206,4 @@ Clone this repo and add it as a local marketplace for instant edits:
 /plugin marketplace add ~/pgmac/claude-plugins
 ```
 
-Other machines consume it from GitHub and pick up changes on marketplace update.
+Other machines consume it from GitHub and pick up changes on marketplace update. In Pi, add the same local marketplace with `/claude:plugin marketplace add ~/pgmac/claude-plugins`; use the native settings-based local clone above for immediate skill edits, or reinstall and reload after each marketplace-plugin change.
