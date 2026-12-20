@@ -4,4 +4,6 @@
 !security_probe.py
 !vm_write_probe.py
 !healthcheck.py
+!nagios_cgi.py
+!send_alerting_canary.py
 !send_alerting_canary.sh
