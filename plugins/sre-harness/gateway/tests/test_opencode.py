@@ -382,6 +382,28 @@ async def test_mcp_servers_are_advertised_and_routed(tmp_path, monkeypatch):
     assert data["nagios_pass"] == "p" and data["ca_cert_path"] is None
 
 
+def test_without_a_local_nagios_mcp_the_configured_server_stays(tmp_path):
+    """The gateway container ships no nagios-mcp: the agent keeps the HTTPS server, never no Nagios at all."""
+    remote = {"type": "http", "url": "https://nagios-mcp.example/mcp"}
+    servers, warnings = direct_tools.prepare_mcp_servers(
+        {"nagios": remote},
+        {"nagios_url": "http://127.0.0.1/", "nagios_user": "u", "nagios_pass": "p"},
+        None,
+        tmp_path / "home",
+    )
+    assert servers == {"nagios": remote}
+    assert not warnings
+    assert not (tmp_path / "home" / "nagios-mcp.json").exists(), "no login file for a server that is not run"
+
+
+def test_with_neither_nagios_server_the_agent_is_warned(tmp_path):
+    servers, warnings = direct_tools.prepare_mcp_servers(
+        {}, {"nagios_url": "http://127.0.0.1/", "nagios_user": "u", "nagios_pass": "p"}, None, tmp_path / "home"
+    )
+    assert not servers
+    assert any("no Nagios tools" in warning for warning in warnings)
+
+
 async def test_audit_hook_records_the_direct_agent_and_binds(tmp_path, fake_api, monkeypatch):
     state = tmp_path / "xdg"
     monkeypatch.setenv("XDG_STATE_HOME", str(state))

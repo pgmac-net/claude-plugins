@@ -122,7 +122,7 @@ Each incident (or drill) with a channel of its own gets, from its first timeline
 
 With a `runner` section in `site.yaml` and `enabled: true`, the gateway also starts incidents itself. Design: [ADR 0018](../docs/adr/0018-unattended-triage-runs-in-the-gateway-triage-only-until-a-responder-speaks.md) and [ADR 0019](../docs/adr/0019-unattended-triage-is-private-until-a-responder-promotes-it.md).
 
-1. **Poll.** Every `poll_seconds` it reads Nagios `statusjson.cgi` with a read-only login. The login is never sent in clear text across the network: `alerts.fetch` refuses, and `validate_site.py` reports an error for, an `http://` URL unless its literal host is loopback (`127.0.0.0/8`, `::1`, `localhost`); use https otherwise. Names are not resolved, so `localhost.localdomain` counts as off-host. Without a login, http is allowed. A problem qualifies when it is HARD, not acknowledged, not in downtime, has notifications on, has lasted `min_state_age_seconds`, and is on a host that a catalog service in `tiers` claims directly. Acknowledge a problem to keep the runner out of it.
+1. **Poll.** Every `poll_seconds` it reads Nagios `statusjson.cgi` with a read-only login. The login is never sent in clear text across the network: `alerts.fetch` refuses, and `validate_site.py` reports an error for, an `http://` URL unless its literal host is loopback (`127.0.0.0/8`, `::1`, `localhost`) or listed in `runner.allow_http_hosts`; use https otherwise. List a host only if its plain-http traffic stays on the machine, as when the gateway container reaches Nagios on its own host by the host's name (ADR 0036). Names are matched exactly and never resolved, so `localhost.localdomain` counts as off-host. Redirects are refused and proxy variables ignored, so the login reaches only that URL. Without a login, http is allowed. A problem qualifies when it is HARD, not acknowledged, not in downtime, has notifications on, has lasted `min_state_age_seconds`, and is on a host that a catalog service in `tiers` claims directly. Acknowledge a problem to keep the runner out of it.
 2. **Start.** All new qualifying problems from one poll start one triage, announced in the hub. The agent runs under the **triage-only** policy: it may read, open a record with `incident.py open --auto` (in the private `tracker_repo`) and write its timeline. Every other call is refused at once, with no approval request, and the refusal goes in the audit log. It ends with a summary: evidence, likely cause, and a proposed fix with blast radius and rollback.
 3. **Join.** The first message from a responder in the channel ends triage-only for that session, for good. The gateway records the change in the audit log and restarts the agent under the normal chat policy. From then on approvals work as above.
 4. **Decide.** The responder says whether it is real. The agent then runs `incident.py promote`, which moves the incident to the public tracker with the triage's conclusions and moves the channel with it, or `incident.py dismiss`, which closes it as not-an-incident.
@@ -212,7 +212,19 @@ Needs `uv`, the `gh` CLI signed in, `kubectl` if the agent should read a cluster
    systemctl --user daemon-reload && systemctl --user enable --now sre-gateway
    ```
 
-Upgrade by moving the plugin checkout to a new tag or commit, running `uv sync --frozen --no-dev`, and restarting the service. If the release adds a slash command (0.17.0 adds `/sre`), add it to the Slack app too: Slash Commands > Create New Command, or paste the updated manifest under App Manifest.
+Upgrade by moving the plugin checkout to a new tag or commit, running `uv sync --frozen --no-dev`, and restarting the service.
+
+### Or run it as a container
+
+The `sre-gateway` image (ADR 0036) carries the gateway and the whole plugin, and runs under the service identity with no dependency on a person's login: an unattended reboot brings it back. It runs `claude-code` or `opencode-go`; it refuses Pi. Files are in [`container/`](container/), and `docs/deployment.md` lists what it reaches with which secret.
+
+1. Steps 1 to 3 above (the Slack app, the model token, `chat` in `site.yaml`).
+2. On the host, as the service identity (UID/GID 950 by default): a gateway home (`/var/lib/sre-harness/gateway`), with the site repository cloned into it where `site.yaml`'s `~/...` paths point; a config directory with `mcp.json` (from [`container/mcp.example.json`](container/mcp.example.json); no tokens); and a secrets directory with one file per secret in [`container/compose.yaml`](container/compose.yaml), mode 0400, empty for any the site does not use.
+3. If the runner reads Nagios over plain http on the same host, point `runner.status_url` at the host's name and list it in `runner.allow_http_hosts`.
+4. Copy `container/compose.yaml`, write `.env` from [`container/.env.example`](container/.env.example), and run `docker compose up -d`. The entrypoint runs `--check` first; a failure stops the container with the reason in `docker logs`.
+5. The service is healthy once it is connected to Slack: `sre-gateway --healthcheck` reads a heartbeat the gateway writes every 30 s while Socket Mode is up, and fails after 120 s without one.
+
+Upgrade by moving the image's digest pin. The container has no kubeconfig and no SSH key until the gateway has its own identities (homelabia#623 to #625). If the release adds a slash command (0.17.0 adds `/sre`), add it to the Slack app too: Slash Commands > Create New Command, or paste the updated manifest under App Manifest.
 
 ## Running on Pi
 
@@ -261,7 +273,7 @@ Switch on with `SRE_GATEWAY_AGENT=opencode-go`, `SRE_GATEWAY_MODEL=opencode-go/<
 
 ## Operating it
 
-- **Logs:** `journalctl --user -u sre-gateway`; add `-v` to `ExecStart` for healthy agent stderr at debug. When Pi fails to start, its captured stderr tail is logged at warning and included in the error.
+- **Logs:** `journalctl --user -u sre-gateway` (in a container: `docker logs`, or the journal with the container's name as its tag); add `-v` to `ExecStart` for healthy agent stderr at debug. When Pi fails to start, its captured stderr tail is logged at warning and included in the error.
 - **Check config without connecting:** `sre-gateway --check`.
 - **Changing approvers:** edit `chat.approvers` by pull request, then restart. The list is read at start.
 - **Renewing the Claude token:** replace `CLAUDE_CODE_OAUTH_TOKEN` and restart. Sign-in failures are posted in the channel.

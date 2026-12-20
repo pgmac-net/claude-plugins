@@ -1,0 +1,13 @@
+# The gateway image's build context is plugins/sre-harness. Send the plugin as it runs, not its
+# tests, virtual environments, caches or the probe stack (which has its own image).
+# tests/test_gateway_image.py checks every runtime path is sent.
+tests
+gateway/tests
+probes
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/*.pyc
+gateway/container/compose.yaml
+gateway/container/.env.example

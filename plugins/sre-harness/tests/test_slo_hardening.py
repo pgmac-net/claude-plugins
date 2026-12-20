@@ -35,6 +35,27 @@ def test_token_file_is_read_only_from_the_config_dir(tmp_path):
     assert slo.token_dir(env) == tmp_path / "sre-harness"
 
 
+def test_a_secrets_dir_replaces_the_config_dir(tmp_path):
+    """The gateway container reads compose secrets (0400) from /run/secrets, never from its home."""
+    secrets = tmp_path / "run-secrets"
+    secrets.mkdir()
+    token = secrets / "metrics-token"
+    token.write_text("glc_abcdefghijklmnop", encoding="utf-8")
+    token.chmod(0o400)
+    env = {**private_token(tmp_path, content="glc_fromtheconfigdir\n"), slo.SECRETS_DIR_ENV: str(secrets)}
+    assert slo.token_dir(env) == secrets
+    assert slo.read_token({"token_file": "metrics-token"}, env) == "glc_abcdefghijklmnop"
+
+
+def test_a_secrets_dir_keeps_the_file_rules(tmp_path):
+    secrets = tmp_path / "run-secrets"
+    secrets.mkdir()
+    (secrets / "metrics-token").write_text("glc_abcdefghijklmnop", encoding="utf-8")
+    (secrets / "metrics-token").chmod(0o644)
+    with pytest.raises(SiteError, match="owner only"):
+        slo.read_token({"token_file": "metrics-token"}, {slo.SECRETS_DIR_ENV: str(secrets)})
+
+
 def test_token_file_may_not_be_a_link(tmp_path):
     env = {"XDG_CONFIG_HOME": str(tmp_path)}
     (tmp_path / "sre-harness").mkdir()

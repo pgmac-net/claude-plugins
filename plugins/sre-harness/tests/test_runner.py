@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import shutil
 import subprocess
+import threading
 
 import alerts
 import audit
@@ -183,11 +185,11 @@ class TestCleartextLogin:
             requests.append(request)
             return FakeResponse()
 
-        monkeypatch.setattr(alerts.urllib.request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(alerts, "_OPEN", fake_urlopen)
         return requests
 
     def test_refuses_login_over_http_off_host(self, sent):
-        with pytest.raises(sre_common.SiteError, match="use https, or a loopback host"):
+        with pytest.raises(sre_common.SiteError, match="use https, a loopback host"):
             alerts.fetch(self.OFF_HOST, "hostlist", self.LOGIN)
         assert not sent
 
@@ -209,6 +211,73 @@ class TestCleartextLogin:
     def test_allows_login_over_https_off_host(self, sent):
         alerts.fetch(self.OFF_HOST.replace("http:", "https:"), "hostlist", self.LOGIN)
         assert sent[0].get_header("Authorization")
+
+    @pytest.mark.parametrize(
+        "listed", ["monitoring.example.com", "MONITORING.example.com.", " monitoring.example.com "]
+    )
+    def test_allows_login_over_http_to_a_listed_host(self, sent, listed):
+        alerts.fetch(self.OFF_HOST, "hostlist", self.LOGIN, allow_http=[listed])
+        assert sent[0].get_header("Authorization")
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://other.example.com/cgi-bin/statusjson.cgi",
+            "http://monitoring.example.com.evil.example/cgi-bin/statusjson.cgi",
+            "http://evil.example/monitoring.example.com/cgi-bin/statusjson.cgi",
+        ],
+    )
+    def test_the_allowlist_matches_the_whole_host_only(self, sent, url):
+        with pytest.raises(sre_common.SiteError, match="allow_http_hosts"):
+            alerts.fetch(url, "hostlist", self.LOGIN, allow_http=["monitoring.example.com"])
+        assert not sent
+
+    def test_allow_http_hosts_reads_the_runner_settings(self):
+        doc = {"runner": {"allow_http_hosts": ["Macro.Example.", "nagios"]}}
+        assert alerts.allow_http_hosts(doc) == ("macro.example", "nagios")
+        assert not alerts.allow_http_hosts({"runner": {}})
+
+
+class _Quiet(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_args):  # pylint: disable=arguments-differ
+        pass
+
+
+class TestNoRedirect:  # pylint: disable=too-few-public-methods
+    """The login reaches only the URL that was approved: a redirect is refused, never followed."""
+
+    def test_a_redirect_is_refused_and_the_target_gets_nothing(self):
+        hits = {"target": 0}
+
+        class Target(_Quiet):
+            def do_GET(self):  # noqa: N802  pylint: disable=invalid-name
+                hits["target"] += 1
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"result": {"type_code": 0}, "data": {}}')
+
+        target = http.server.HTTPServer(("127.0.0.1", 0), Target)
+        port = target.server_address[1]
+
+        class Redirect(_Quiet):
+            def do_GET(self):  # noqa: N802  pylint: disable=invalid-name
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{port}/cgi-bin/statusjson.cgi")
+                self.end_headers()
+
+        origin = http.server.HTTPServer(("127.0.0.1", 0), Redirect)
+        servers = [target, origin]
+        for server in servers:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{origin.server_address[1]}/cgi-bin/statusjson.cgi"
+            with pytest.raises(sre_common.SiteError, match="could not be read"):
+                alerts.fetch(url, "hostlist", ("u", "p"), timeout=5)
+        finally:
+            for server in servers:
+                server.shutdown()
+                server.server_close()
+        assert hits["target"] == 0
 
 
 CHAT = {
@@ -271,6 +340,17 @@ class TestValidate:
     )
     def test_login_to_loopback_http_validates(self, edit_site, url):
         assert not self.runner_errors(edit_site, {"status_url": url})
+
+    def test_login_to_a_listed_http_host_validates(self, edit_site):
+        url = "http://monitoring.example.com:8080/cgi-bin/statusjson.cgi"
+        assert not self.runner_errors(edit_site, {"status_url": url, "allow_http_hosts": ["monitoring.example.com"]})
+
+    def test_allow_http_hosts_takes_host_names_only(self, edit_site):
+        url = "http://monitoring.example.com:8080/cgi-bin/statusjson.cgi"
+        errors = self.runner_errors(
+            edit_site, {"status_url": url, "allow_http_hosts": ["http://monitoring.example.com"]}
+        )
+        assert errors, "a URL is not a host name"
 
     def test_http_off_host_without_a_login_validates(self, edit_site):
         url = "http://monitoring.example.com/cgi-bin/statusjson.cgi"

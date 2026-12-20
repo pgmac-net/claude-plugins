@@ -462,14 +462,20 @@ def prepare_mcp_servers(
     nagios_command: str | None,
     home: Path,
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
-    """The direct driver's MCP server map, plus warnings, using a private Nagios config file."""
+    """The direct driver's MCP server map, plus warnings, using a private Nagios config file.
+
+    A local nagios-mcp, when one is installed, replaces the configured 'nagios' server so the agent
+    reads Nagios with the runner's login. Without one (the gateway container ships none, ADR 0036)
+    the configured server is kept: dropping it would leave the agent with no Nagios tools at all.
+    """
     warnings: list[str] = []
     servers: dict[str, dict[str, Any]] = {}
+    local_nagios = nagios is not None and bool(nagios_command)
     for name, spec in mcp_servers.items():
         if spec.get("type") == "sse":
             warnings.append(f"MCP server '{name}' speaks only SSE, which the direct agent cannot use; it is left out")
             continue
-        if name == "nagios" and nagios is not None:
+        if name == "nagios" and local_nagios:
             continue
         if "command" in spec or "url" in spec:
             servers[name] = dict(spec)
@@ -486,8 +492,8 @@ def prepare_mcp_servers(
             "command": nagios_command,
             "args": ["--transport", "stdio", "--config", str(config)],
         }
-    elif nagios is not None:
-        warnings.append("no nagios-mcp command: the agent has no Nagios tools")
+    elif nagios is not None and "nagios" not in servers:
+        warnings.append("no nagios-mcp command and no configured nagios server: the agent has no Nagios tools")
     return servers, warnings
 
 

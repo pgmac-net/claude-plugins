@@ -60,6 +60,22 @@ def env_for(site, **extra):
 # --- configuration ----------------------------------------------------------------
 
 
+def test_the_container_refuses_pi_by_name(site):
+    env = env_for(site, SRE_GATEWAY_AGENT="pi", SRE_GATEWAY_CONTAINER="1")
+    with pytest.raises(config_module.ConfigError, match="pi is not supported in the container image"):
+        config_module.load(env, take_tokens=False)
+
+
+@pytest.mark.parametrize("agent", ["claude-code", "opencode-go"])
+def test_the_container_accepts_its_agents(site, agent):
+    config = config_module.load(env_for(site, SRE_GATEWAY_AGENT=agent, SRE_GATEWAY_CONTAINER="1"), take_tokens=False)
+    assert config.agent == agent
+
+
+def test_pi_still_loads_outside_the_container(site):
+    assert config_module.load(env_for(site, SRE_GATEWAY_AGENT="pi"), take_tokens=False).agent == "pi"
+
+
 def test_load_reads_chat_and_takes_tokens_out_of_the_environment(site, monkeypatch):
     monkeypatch.setenv("TEST_SLACK_BOT", BOT)
     monkeypatch.setenv("TEST_SLACK_APP", APP)

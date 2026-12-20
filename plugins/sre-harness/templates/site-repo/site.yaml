@@ -145,7 +145,8 @@ chat: {}
 #   enabled: false
 #   source: nagios                     # a monitoring entry of type nagios
 #   status_url: https://<nagios>/cgi-bin/statusjson.cgi   # if not <endpoint>/cgi-bin/statusjson.cgi
-#   user_env: NAGIOS_USER              # basic auth, read-only user; the agent never sees these. Sent only over https, or http to a loopback host (127.0.0.0/8, ::1, localhost)
+#   allow_http_hosts: [<this host's name>]   # plain http allowed to these too: only if the traffic stays on the machine
+#   user_env: NAGIOS_USER              # basic auth, read-only user; the agent never sees these. Sent only over https, or http to a loopback host (127.0.0.0/8, ::1, localhost) or one in allow_http_hosts
 #   password_env: NAGIOS_PASS
 #   tiers: [1]
 #   tracker_repo: catalog

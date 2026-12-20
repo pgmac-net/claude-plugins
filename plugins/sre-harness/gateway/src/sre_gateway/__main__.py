@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ctypes
 import logging
 import os
 import shutil
 import signal
 import sys
+import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
-from sre_gateway import charts_view, direct_tools, harness, opencode, pi, prompts, timeline_image
+from sre_gateway import charts_view, direct_tools, harness, heartbeat, opencode, pi, prompts, timeline_image
 from sre_gateway.agent import AskPermission, SdkDriver
 from sre_gateway.approvals import Decision
 from sre_gateway.config import (
@@ -21,6 +24,7 @@ from sre_gateway.config import (
     OPENCODE_KEY_ENV,
     OPENCODE_TIMEOUT_ENV,
     PI_ENV,
+    STATE_ENV,
     Config,
     ConfigError,
     load,
@@ -309,7 +313,7 @@ def build_security(config: Config) -> SecurityDesk | None:
 def build(config: Config) -> Gateway:
     from sre_gateway.slack import SlackAdapter  # noqa: PLC0415  pylint: disable=import-outside-toplevel
 
-    extra = dict(config.tokens)
+    extra = {**harness.secret_file_values(dict(os.environ)), **config.tokens}
     if config.runner_auth:
         extra["runner_password"] = config.runner_auth[1]
     secrets = harness.outbound_secrets(extra=extra, names=config.credential_names())
@@ -354,7 +358,12 @@ def build(config: Config) -> Gateway:
     )
     return Gateway(
         settings,
-        chat=SlackAdapter(config.tokens["bot_token"], config.tokens["app_token"], config.link_hosts),
+        chat=SlackAdapter(
+            config.tokens["bot_token"],
+            config.tokens["app_token"],
+            config.link_hosts,
+            heartbeat_file=config.state_dir / heartbeat.FILE,
+        ),
         tracker=GhTracker(config.doc),
         driver_factory=driver_factory,
         record=record,
@@ -375,14 +384,51 @@ async def serve(config: Config) -> None:
     await gateway.run()
 
 
+PR_SET_DUMPABLE = 4
+
+
+def not_dumpable() -> bool:
+    """Make this process non-dumpable, so the agent cannot read its tokens from /proc (ADR 0036).
+
+    The agent runs as the gateway's user. Removing a token from os.environ does not change the
+    environment the process started with, which /proc/<pid>/environ still shows to the same user.
+    A non-dumpable process's /proc entries belong to root. Its children are dumpable again once
+    they exec, so the agent's own processes are unaffected. Linux only; elsewhere a no-op.
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == 0
+    except (OSError, AttributeError):
+        return False
+
+
+def healthcheck(env: dict[str, str]) -> int:
+    """The container healthcheck: the heartbeat in the gateway's state directory is fresh (ADR 0036)."""
+    state = Path(env[STATE_ENV]).expanduser() if env.get(STATE_ENV) else harness.sre_common.state_dir(env) / "gateway"
+    ok, line = heartbeat.healthy(state / heartbeat.FILE, time.time())
+    print(line)
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Chat-ops gateway for the sre-harness plugin.")
     parser.add_argument("--check", action="store_true", help="validate the site and environment, then exit")
     parser.add_argument("-v", "--verbose", action="store_true", help="log debug output, including the agent's stderr")
+    parser.add_argument(
+        "--healthcheck",
+        action="store_true",
+        help="exit 0 if the chat connection beat in the last 120 s, else 1; reads no site and no tokens",
+    )
     args = parser.parse_args(argv)
+    if args.healthcheck:
+        return healthcheck(dict(os.environ))
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
     )
+    if not not_dumpable() and sys.platform.startswith("linux"):
+        log.warning("could not mark the gateway non-dumpable: the agent may read its start environment")
     try:
         config = load()
         harness.chat_policy.rules(config.chat)

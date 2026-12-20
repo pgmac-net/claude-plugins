@@ -1,0 +1,97 @@
+# The chat gateway as a container (homelabia#622, ADR 0036): run by Docker Compose under the
+# service identity, with no dependency on any person's login or home.
+#
+# This file is site-independent. A site supplies, beside it:
+#   .env               the image, the service identity, host paths and the agent (.env.example)
+#   compose.site.yaml  read-only mounts of the site's context repositories, if any
+#   ${SRE_GATEWAY_CONFIG_DIR}/mcp.json   the agent's MCP servers, no tokens (mcp.example.json)
+#   ${SRE_GATEWAY_SECRETS_DIR}           one file per secret below, owned by the service
+#                                        identity, mode 0400; an unused one is an empty file
+#
+#   docker compose -f compose.yaml -f compose.site.yaml up -d
+#
+# The gateway home (${SRE_GATEWAY_HOME}, $HOME inside) holds everything that must outlive the
+# container: the site and repository checkouts under pgmac/, the harness state, Claude Code's
+# config and the incident evidence. Nothing else is writable but /tmp and the uv cache root,
+# both tmpfs; the script environments stay on the image's read-only layer.
+#
+# No port is published: the gateway connects out (Slack Socket Mode, GitHub, the model API,
+# MCP over HTTPS). It reaches Nagios's CGIs on the host by the host's name, which the site lists
+# in runner.allow_http_hosts.
+
+name: sre-gateway
+
+services:
+  gateway:
+    image: ${SRE_GATEWAY_IMAGE:?set SRE_GATEWAY_IMAGE in .env}
+    user: "${SRE_UID:-950}:${SRE_GID:-950}"
+    restart: unless-stopped
+    read_only: true
+    # The uv cache root: rebuilt at each start by the entrypoint, so it never persists (ADR 0036).
+    tmpfs:
+      - /tmp
+      - "/opt/sre-harness/uv-cache:uid=${SRE_UID:-950},gid=${SRE_GID:-950},mode=0700,size=128m"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [gateway]
+    environment:
+      SRE_HARNESS_SITE: ${SRE_HARNESS_SITE:?set SRE_HARNESS_SITE in .env}
+      SRE_GATEWAY_MCP_CONFIG: /etc/sre-gateway/mcp.json
+      SRE_GATEWAY_AGENT: ${SRE_GATEWAY_AGENT:-claude-code}
+      SRE_GATEWAY_MODEL: ${SRE_GATEWAY_MODEL:-}
+      GRAFANA_URL: ${SRE_GRAFANA_URL:-}
+      SRE_GIT_NAME: ${SRE_GIT_NAME:-sre-harness}
+      SRE_GIT_EMAIL: ${SRE_GIT_EMAIL:-sre-harness@users.noreply.github.com}
+      # How long the Agent SDK waits for the Claude Code CLI to start (ms; the SDK's floor is 60000).
+      CLAUDE_CODE_STREAM_CLOSE_TIMEOUT: ${CLAUDE_CODE_STREAM_CLOSE_TIMEOUT:-180000}
+    volumes:
+      - ${SRE_GATEWAY_HOME:?}:/var/lib/sre-harness/gateway
+      - ${SRE_GATEWAY_CONFIG_DIR:?}/mcp.json:/etc/sre-gateway/mcp.json:ro
+    secrets:
+      - slack-bot-token
+      - slack-app-token
+      - github-token
+      - claude-oauth-token
+      - opencode-api-key
+      - runner-nagios-user
+      - runner-nagios-pass
+      - grafana-read-token
+      - grafana-mcp-token
+      - nagiosgraph-key
+    # Healthy means connected to Slack: the gateway writes a heartbeat while Socket Mode is up.
+    healthcheck:
+      test: ["CMD", "sre-gateway", "--healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+    stop_grace_period: 30s
+    logging:
+      driver: journald
+      options:
+        tag: "{{.Name}}"
+
+networks:
+  gateway: {}
+
+secrets:
+  slack-bot-token:
+    file: ${SRE_GATEWAY_SECRETS_DIR:?}/slack-bot-token
+  slack-app-token:
+    file: ${SRE_GATEWAY_SECRETS_DIR:?}/slack-app-token
+  github-token:
+    file: ${SRE_GATEWAY_SECRETS_DIR:?}/github-token
+  claude-oauth-token:
+    file: ${SRE_GATEWAY_SECRETS_DIR:?}/claude-oauth-token
+  opencode-api-key:
+    file: ${SRE_GATEWAY_SECRETS_DIR:?}/opencode-api-key
+  runner-nagios-user:
+    file: ${SRE_GATEWAY_SECRETS_DIR:?}/runner-nagios-user
+  runner-nagios-pass:
+    file: ${SRE_GATEWAY_SECRETS_DIR:?}/runner-nagios-pass
+  grafana-read-token:
+    file: ${SRE_GATEWAY_SECRETS_DIR:?}/grafana-read-token
+  grafana-mcp-token:
+    file: ${SRE_GATEWAY_SECRETS_DIR:?}/grafana-mcp-token
+  nagiosgraph-key:
+    file: ${SRE_GATEWAY_SECRETS_DIR:?}/nagiosgraph-key

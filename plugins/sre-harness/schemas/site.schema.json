@@ -295,6 +295,15 @@
           "pattern": "^https?://",
           "description": "statusjson.cgi URL, when it is not <source endpoint>/cgi-bin/statusjson.cgi."
         },
+        "allow_http_hosts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$"
+          },
+          "uniqueItems": true,
+          "description": "Hosts the runner may send its login to over plain http, besides loopback: only names whose traffic stays on the machine, such as the gateway host's own name when the gateway runs in a container beside Nagios (ADR 0036). Matched exactly, never resolved."
+        },
         "user_env": {
           "$ref": "#/$defs/envVarName",
           "description": "Environment variable holding the alert source's user name."

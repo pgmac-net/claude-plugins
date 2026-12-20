@@ -19,6 +19,7 @@ narrows what an agent can reach; the approval gate is what stops a change.
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -114,6 +115,9 @@ DENY_PATHS = (
     "~/.aws/**",
     "~/.gnupg/**",
     "~/.docker/config.json",
+    # Compose and Kubernetes secrets: the gateway container's credentials live here (ADR 0036).
+    "//run/secrets/**",
+    "//var/run/secrets/**",
     "~/.netrc",
     "~/.git-credentials",
     "~/.password-store/**",
@@ -237,13 +241,26 @@ def default_allow(scripts_dir: Path = SCRIPTS) -> list[str]:
     return [*READ_ONLY_TOOLS, *harness_rules(scripts_dir), *(f"Bash({cmd} *)" for cmd in READ_ONLY_BASH)]
 
 
+SECRETS_DIR_ENV = "SRE_HARNESS_SECRETS_DIR"
+
+
+def _secrets_dir_paths(env: dict[str, str] | None = None) -> list[str]:
+    """The harness's own secrets directory, when SRE_HARNESS_SECRETS_DIR names one outside the fixed list."""
+    env = dict(os.environ) if env is None else env
+    folder = env.get(SECRETS_DIR_ENV, "").strip()
+    if not folder.startswith("/"):
+        return []
+    rule = "/" + folder.rstrip("/") + "/**"
+    return [] if rule in DENY_PATHS else [rule]
+
+
 def default_deny(scripts_dir: Path = SCRIPTS) -> list[str]:
     """The plugin's deny-list. A Read rule also blocks edits of the same path; Edit is listed for clarity."""
     found = list(DENY_TOOLS)
     for call, option in HARNESS_DENIED_OPTIONS:
         script, _, rest = call.partition(" ")
         found.append(f"Bash(uv run {scripts_dir / script} {rest} *{option}*)")
-    for path in DENY_PATHS:
+    for path in (*DENY_PATHS, *_secrets_dir_paths()):
         found += [f"Read({path})", f"Edit({path})"]
     found += [f"Bash({cmd} *)" for cmd in DENY_BASH]
     found += [f"Bash({cmd}*)" for cmd in DENY_BASH_ANYWHERE]
