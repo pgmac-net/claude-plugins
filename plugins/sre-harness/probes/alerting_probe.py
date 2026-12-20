@@ -17,6 +17,13 @@ Runs on the prober host as an unprivileged service. Every interval it checks:
             The notify scripts write these only when Slack or Zulip accepted
             the hourly canary notification (journey step 3).
 
+Checks 0 and 1 read Nagios' status from one of two sources (--status-source):
+
+  file  status.dat in a mounted Nagios var directory: created= and the service's last_check.
+  http  statusjson.cgi as a read-only CGI login (homelabia#649): the reply's last_data_update
+        stands for created=, and the service's last_check is the same field. The password is
+        read from --nagios-password-file each cycle, so a rotated secret needs no restart.
+
 probe_success is 1 only if every check passes. The result is served on /metrics as
 probe_success and probe_duration_seconds; Alloy scrapes it as
 job="sre-probe", target="alerting". Which check failed goes to the journal,
@@ -26,8 +33,9 @@ If the last finished cycle is older than stale_after seconds, /metrics reports
 0, so a wedged loop reads as failing and never serves a stale 1.
 """
 
-# Each probe is a standalone file deployed on its own (no shared module on the prober host),
-# so the /metrics server and argument boilerplate repeat nfs_probe.py on purpose.
+# The /metrics server and argument boilerplate repeat nfs_probe.py on purpose: each probe is
+# one file. The Nagios CGI client is the exception, shared with send_alerting_canary.py so the
+# rules that protect its login (nagios_cgi.py) exist once.
 # pylint: disable=duplicate-code
 from __future__ import annotations
 
@@ -40,7 +48,10 @@ import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import nagios_cgi
+
 LOG = logging.getLogger("alerting-probe")
+STATUS_SOURCES = ("file", "http")
 
 
 # pylint: disable=too-many-instance-attributes
@@ -60,6 +71,14 @@ class Config:
     port: int = 9470
     interval: float = 60.0
     stale_after: float = 150.0
+    status_source: str = "file"
+    # The CGI directory, e.g. http://nagios.example:8080/nagios/cgi-bin/ (http source only).
+    nagios_url: str = ""
+    nagios_user: str = "sre-probe"
+    nagios_password_file: str = "/run/secrets/nagios-probe-password"  # noqa: S105 - a path, not a password
+    # Comma-separated hosts that may be reached over plain http (see nagios_cgi.url_problem).
+    allow_http_host: str = ""
+    cgi_timeout: float = 10.0
 
 
 @dataclass
@@ -141,20 +160,44 @@ class AlertingProbe:
         self._last: CycleResult | None = None
         self._finished_at = 0.0
 
-    def check_canary(self, now: float) -> str | None:
-        """Steps 1-2: status.dat is current and the canary check ran recently. None means pass."""
+    def read_http_status(self) -> StatusRead | str:
+        """The canary's status from statusjson.cgi, or a failure line."""
+        cfg = self.config
+        try:
+            login = nagios_cgi.read_login(cfg.nagios_user, cfg.nagios_password_file)
+            cgi = nagios_cgi.NagiosCgi(cfg.nagios_url, login, cfg.allow_http_host.split(","), cfg.cgi_timeout)
+            status = cgi.service_status(cfg.host, cfg.service)
+        except nagios_cgi.CgiError as exc:
+            return f"canary: cannot read statusjson.cgi: {exc}"
+        if not status.found:
+            return f"canary: {cfg.host};{cfg.service} not in statusjson.cgi"
+        if status.updated is None:
+            return "status: no last_data_update from statusjson.cgi"
+        return StatusRead(created=status.updated, last_check=status.last_check)
+
+    def read_file_status(self) -> StatusRead | str:
+        """The canary's status from status.dat, or a failure line."""
         try:
             status = read_status(self.config.status_file, self.config.host, self.config.service)
         except OSError as exc:
             return f"canary: cannot read {self.config.status_file}: {exc.strerror}"
         if status.created is None:
             return "status: no created= in status.dat"
-        written = now - status.created
+        return status
+
+    def check_canary(self, now: float) -> str | None:
+        """Steps 1-2: Nagios' status is current and the canary check ran recently. None means pass."""
+        http = self.config.status_source == "http"
+        status = self.read_http_status() if http else self.read_file_status()
+        if isinstance(status, str):
+            return status
+        source, verb = ("statusjson.cgi", "updated") if http else ("status.dat", "written")
+        written = now - (status.created or 0)
         if written > self.config.max_status_age:
-            return f"status: status.dat last written {written:.0f}s ago (max {self.config.max_status_age:.0f}s)"
+            return f"status: {source} last {verb} {written:.0f}s ago (max {self.config.max_status_age:.0f}s)"
         last = status.last_check
         if last is None:
-            return f"canary: {self.config.host};{self.config.service} not in status.dat"
+            return f"canary: {self.config.host};{self.config.service} not in {source}"
         age = now - last
         if age > self.config.max_check_age:
             return f"canary: last check {age:.0f}s ago (max {self.config.max_check_age:.0f}s)"
@@ -246,7 +289,14 @@ def parse_args(argv=None) -> Config:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     for name, value in vars(defaults).items():
         parser.add_argument(f"--{name.replace('_', '-')}", type=type(value), default=value)
-    return Config(**vars(parser.parse_args(argv)))
+    config = Config(**vars(parser.parse_args(argv)))
+    if config.status_source not in STATUS_SOURCES:
+        parser.error(f"--status-source must be one of {', '.join(STATUS_SOURCES)}")
+    if config.status_source == "http":
+        problem = nagios_cgi.url_problem(config.nagios_url, config.allow_http_host.split(","))
+        if not config.nagios_url or problem:
+            parser.error(problem or "--status-source=http needs --nagios-url")
+    return config
 
 
 def main(argv=None) -> None:

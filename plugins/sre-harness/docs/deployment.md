@@ -18,8 +18,10 @@ How the harness's long-running parts run on a site's hosts, what each reaches an
 | `nfs-probe` | The NFS server (TCP 2049 and 111, `showmount`); a fresh mount of the export; the host's long-lived mount of it | NFS `sec=sys`: writes as the service identity's UID | config `nfs-fstab` (one `user,noauto` line) |
 | `vm-write-probe` | Each guest over SSH, as a probe-only user whose key is forced to run one write-and-read-back command | A probe-only SSH key; pinned host keys | secret `vm-probe-key`; config `vm-known-hosts` |
 | `security-probe` | The dependency tracker's API; the issue host's API | A read-only API key (view portfolio and vulnerabilities); a read-only GitHub App (Issues read, Metadata read), whose installation tokens it mints itself | secrets `dtrack-key`, `github-app-key` |
-| `alerting-probe` | The Nagios status file and the canary delivery records | A read-only bind mount of the Nagios var directory: never of `status.dat` itself, which Nagios replaces by rename (homelabia#647) | none |
-| `alerting-canary` | The Nagios command pipe | Membership of the pipe's group (`group_add`); no network | none |
+| `alerting-probe` | Nagios' `statusjson.cgi`; the canary delivery records | CGI basic auth as a read-only login (`sre-probe`, in `authorized_for_read_only`); a read-only bind mount of the records' directory (`<var>/sre-canary`), never of a file (homelabia#647) | secret `nagios-probe-password` |
+| `alerting-canary` | Nagios' `cmd.cgi`, command 160 for `alerting-canary` only | CGI basic auth as `canary`, the canary contact's own login: being the service's only contact is what lets `cmd.cgi` accept it (ADR 0035) | secret `nagios-canary-password` |
+
+Both logins live in the Nagios htpasswd file, which the site provisions. Plain http carries them only to a host listed in `--allow-http-host`, which a site sets only when Nagios runs on the probes' own host; anywhere else needs https.
 
 ### The chat gateway (moves later)
 
@@ -31,7 +33,7 @@ What it reaches today, so its child issues start from the full list. Names only:
 | The model | `CLAUDE_CODE_OAUTH_TOKEN`, a subscription token | An API key meant for an unattended service, or a cloud provider's IAM role (child issue) |
 | Issue host (`gh`): tracker records, comments, PRs, signed commits | A person's `gh` login | A GitHub App for writes, scoped per repository; commits signed through the API or a machine user (child issue) |
 | The cluster (`kubectl`, read-only triage) | A person's admin kubeconfig | A ServiceAccount with read-only RBAC, kubeconfig from its token (child issue) |
-| Monitoring alerts (the runner) | Nagios CGI basic auth on the host's loopback (`SRE_RUNNER_NAGIOS_USER`, `SRE_RUNNER_NAGIOS_PASS`) | Unchanged while it runs beside Nagios; remote access needs homelabia#621 |
+| Monitoring alerts (the runner) | Nagios CGI basic auth on the host's loopback (`SRE_RUNNER_NAGIOS_USER`, `SRE_RUNNER_NAGIOS_PASS`) | Unchanged while it runs beside Nagios; remotely, the same CGIs over https (ADR 0035) |
 | Monitoring MCP servers | `grafana-mcp-token` (Grafana MCP), the Nagios MCP over HTTPS | Unchanged; files under the service identity |
 | Metrics reads (`slo.py`, charts) | `grafana-read-token` | Unchanged; a file under the service identity |
 | Monitoring graphs | `nagiosgraph-key` (signs proxy URLs) | Unchanged; a file under the service identity |

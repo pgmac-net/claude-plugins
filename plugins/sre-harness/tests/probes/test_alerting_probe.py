@@ -13,8 +13,12 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[2] / "probes" / "alerting_probe.py"
 SENDER = Path(__file__).resolve().parents[2] / "probes" / "send_alerting_canary.sh"
+# alerting_probe imports nagios_cgi from its own directory, as it does in the image.
+sys.path.insert(0, str(SCRIPT.parent))
 SPEC = importlib.util.spec_from_file_location("alerting_probe", SCRIPT)
 alerting_probe = importlib.util.module_from_spec(SPEC)
 sys.modules["alerting_probe"] = alerting_probe
@@ -307,3 +311,102 @@ def test_sender_loop_mode_sends_every_interval_and_stops_on_term(tmp_path):
                 proc.wait()
     assert sender.returncode == 0
     assert out.count("sent: ") >= 2
+
+
+# --- the http status source: statusjson.cgi as a read-only login (homelabia#649) ---
+
+
+def make_http_probe(tmp_path, nagios, phrase="probe-pw", slack=NOW - 600, zulip=NOW - 600):  # pylint: disable=redefined-outer-name
+    probe = make_probe(tmp_path, slack=slack, zulip=zulip)
+    secret = tmp_path / "nagios-probe-password"
+    secret.write_text(f"{phrase}\n")
+    probe.config.status_source = "http"
+    probe.config.status_file = str(tmp_path / "never-read.dat")
+    probe.config.nagios_url = nagios.url
+    probe.config.nagios_password_file = str(secret)
+    return probe
+
+
+# pylint: disable=redefined-outer-name
+def test_http_all_fresh_passes(tmp_path, nagios):
+    result = make_http_probe(tmp_path, nagios).run_cycle()
+    assert result.ok, result.failures
+
+
+def test_http_stale_status_fails_and_skips_the_canary_check(tmp_path, nagios):
+    nagios.updated = NOW - 61
+    nagios.services[("prober", "alerting-canary")] = NOW - 999
+    result = make_http_probe(tmp_path, nagios).run_cycle()
+    assert result.failures == ["status: statusjson.cgi last updated 61s ago (max 60s)"]
+
+
+def test_http_status_at_the_limit_passes(tmp_path, nagios):
+    nagios.updated = NOW - 60
+    assert make_http_probe(tmp_path, nagios).run_cycle().ok
+
+
+def test_http_stale_canary_check_fails(tmp_path, nagios):
+    nagios.services[("prober", "alerting-canary")] = NOW - 181
+    result = make_http_probe(tmp_path, nagios).run_cycle()
+    assert result.failures == ["canary: last check 181s ago (max 180s)"]
+
+
+def test_http_unknown_canary_fails(tmp_path, nagios):
+    probe = make_http_probe(tmp_path, nagios)
+    probe.config.service = "not-there"
+    assert probe.run_cycle().failures == ["canary: prober;not-there not in statusjson.cgi"]
+
+
+def test_http_wrong_password_fails_loudly_without_the_password(tmp_path, nagios):
+    result = make_http_probe(tmp_path, nagios, phrase="wrong-pw").run_cycle()
+    assert result.failures == ["canary: cannot read statusjson.cgi: statusjson.cgi: HTTP 401 (login refused)"]
+
+
+def test_http_missing_password_file_fails(tmp_path, nagios):
+    probe = make_http_probe(tmp_path, nagios)
+    probe.config.nagios_password_file = str(tmp_path / "missing")
+    failure = probe.run_cycle().failures[0]
+    assert failure.startswith("canary: cannot read statusjson.cgi: cannot read the password file")
+
+
+def test_http_source_still_checks_deliveries(tmp_path, nagios):
+    result = make_http_probe(tmp_path, nagios, zulip=NOW - 4501).run_cycle()
+    assert [f.split(":")[0] for f in result.failures] == ["zulip"]
+
+
+def test_http_source_reads_the_password_file_each_cycle(tmp_path, nagios):
+    probe = make_http_probe(tmp_path, nagios, phrase="old-pw")
+    assert not probe.run_cycle().ok
+    Path(probe.config.nagios_password_file).write_text("probe-pw\n")
+    assert probe.run_cycle().ok
+
+
+def test_parse_args_defaults_to_the_file_source():
+    assert alerting_probe.parse_args([]).status_source == "file"
+
+
+def test_parse_args_accepts_an_https_nagios_url():
+    cfg = alerting_probe.parse_args(["--status-source=http", "--nagios-url=https://nagios.example/nagios/cgi-bin/"])
+    assert (cfg.status_source, cfg.nagios_user) == ("http", "sre-probe")
+    assert cfg.nagios_password_file == "/run/secrets/nagios-probe-password"
+
+
+def test_parse_args_accepts_plain_http_only_to_a_listed_host():
+    url = "--nagios-url=http://nagios.example:8080/nagios/cgi-bin/"
+    with pytest.raises(SystemExit):
+        alerting_probe.parse_args(["--status-source=http", url])
+    cfg = alerting_probe.parse_args(["--status-source=http", url, "--allow-http-host=nagios.example"])
+    assert cfg.allow_http_host == "nagios.example"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--status-source=http"],
+        ["--status-source=http", "--nagios-url=https://u:p@nagios.example/"],  # identifier-allow
+        ["--status-source=livestatus"],
+    ],
+)
+def test_parse_args_refuses_an_unusable_source(argv):
+    with pytest.raises(SystemExit):
+        alerting_probe.parse_args(argv)

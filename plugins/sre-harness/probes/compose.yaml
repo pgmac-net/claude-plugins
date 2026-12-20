@@ -118,15 +118,16 @@ services:
       retries: 3
       start_period: 60s
 
-  # Reads the Nagios status file and the canary delivery records; writes nothing. The directory
-  # is mounted, not the files: Nagios writes a new status.dat and renames it over the old one
-  # every few seconds, and a file bind keeps the inode it started with, so the probe would read
-  # a frozen copy (homelabia#647). The canary's pipe is mounted by directory for the same reason.
+  # Reads Nagios' status from statusjson.cgi as a read-only CGI login, and the canary delivery
+  # records from disk; writes nothing (ADR 0035). The records' directory is mounted, not the
+  # files, in case a notify script replaces one by rename: a file bind keeps the inode it started
+  # with, so the probe would read a frozen copy (homelabia#647).
   alerting-probe:
     <<: *probe
     networks: [probes]
     volumes:
-      - ${SRE_NAGIOS_VAR_DIR:?}:/nagios/var:ro
+      - ${SRE_NAGIOS_VAR_DIR:?}/sre-canary:/nagios/sre-canary:ro
+    secrets: [nagios-probe-password]
     healthcheck:
       test: ["CMD", "python3", "/opt/sre-probes/healthcheck.py", "http://127.0.0.1:9470/metrics"]
       interval: 60s
@@ -134,15 +135,13 @@ services:
       retries: 3
       start_period: 30s
 
-  # Writes one external command an hour to the Nagios command pipe. The directory is mounted,
-  # not the pipe: Nagios recreates the pipe when it restarts, which would leave a file bind
-  # pointing at the old one. SRE_NAGIOS_CMD_GID is the pipe's group (ADR 0033; homelabia#621).
+  # Asks Nagios, through cmd.cgi, to send the canary notification once an hour. Its login is the
+  # canary contact's, so cmd.cgi accepts that one command for that one service (ADR 0035). No
+  # mounts and no extra groups: it reaches Nagios only over HTTP.
   alerting-canary:
     <<: *probe
-    group_add: ["${SRE_NAGIOS_CMD_GID:?}"]
-    network_mode: none
-    volumes:
-      - ${SRE_NAGIOS_RW_DIR:?}:/nagios/rw
+    networks: [probes]
+    secrets: [nagios-canary-password]
     healthcheck:
       disable: true
 
@@ -159,3 +158,7 @@ secrets:
     file: ${SRE_SECRETS_DIR:?}/dtrack-key
   github-app-key:
     file: ${SRE_SECRETS_DIR:?}/github-app-key
+  nagios-probe-password:
+    file: ${SRE_SECRETS_DIR:?}/nagios-probe-password
+  nagios-canary-password:
+    file: ${SRE_SECRETS_DIR:?}/nagios-canary-password

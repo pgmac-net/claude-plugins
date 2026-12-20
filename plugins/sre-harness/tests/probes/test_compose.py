@@ -38,11 +38,25 @@ def test_no_service_bind_mounts_a_file_nagios_renames():
             assert not target.endswith(RENAMED_BY_NAGIOS), f"{name} mounts {target} as a file"
 
 
-def test_alerting_probe_mounts_the_nagios_var_directory_read_only():
-    volumes = short_volumes(services()["alerting-probe"])
-    assert volumes == [("${SRE_NAGIOS_VAR_DIR:?}", "/nagios/var", "ro")]
+def test_alerting_probe_mounts_only_the_canary_records_read_only():
+    # Nagios' status comes over statusjson.cgi (homelabia#649); only the delivery records are
+    # files, and their directory is mounted, not them.
+    probe = services()["alerting-probe"]
+    assert short_volumes(probe) == [("${SRE_NAGIOS_VAR_DIR:?}/sre-canary", "/nagios/sre-canary", "ro")]
+    assert probe["secrets"] == ["nagios-probe-password"]
 
 
-def test_alerting_canary_mounts_the_command_directory_not_the_pipe():
-    volumes = short_volumes(services()["alerting-canary"])
-    assert volumes == [("${SRE_NAGIOS_RW_DIR:?}", "/nagios/rw", "")]
+def test_alerting_canary_reaches_nagios_only_over_http():
+    # No command pipe, no borrowed group: cmd.cgi scopes the canary's login (homelabia#621, #649).
+    canary = services()["alerting-canary"]
+    assert "volumes" not in canary
+    assert "group_add" not in canary
+    assert "network_mode" not in canary
+    assert canary["networks"] == ["probes"]
+    assert canary["secrets"] == ["nagios-canary-password"]
+
+
+def test_the_two_nagios_logins_are_separate_secrets():
+    secrets = yaml.safe_load(COMPOSE.read_text())["secrets"]
+    assert secrets["nagios-probe-password"]["file"] == "${SRE_SECRETS_DIR:?}/nagios-probe-password"
+    assert secrets["nagios-canary-password"]["file"] == "${SRE_SECRETS_DIR:?}/nagios-canary-password"
