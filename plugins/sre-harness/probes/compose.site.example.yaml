@@ -50,10 +50,26 @@ services:
       - /opt/sre-probes/alerting_probe.py
       - --listen=0.0.0.0
       - --port=9470
-      - --status-file=/nagios/var/status.dat
-      - --record-dir=/nagios/var/sre-canary
+      - --status-source=http
+      - --nagios-url=https://nagios.example/nagios/cgi-bin/
+      - --nagios-user=sre-probe
+      - --nagios-password-file=/run/secrets/nagios-probe-password
+      - --record-dir=/nagios/sre-canary
       - --host=prober
       - --service=alerting-canary
+      # Only if Nagios runs on this same host and serves plain http (the traffic stays local):
+      # - --nagios-url=http://nagios.example:8080/nagios/cgi-bin/
+      # - --allow-http-host=nagios.example
 
   alerting-canary:
-    command: ["sh", "/opt/sre-probes/send_alerting_canary.sh", "-e", "3600", "-d", "120", "/nagios/rw/nagios.cmd", "prober"]
+    command:
+      - python3
+      - /opt/sre-probes/send_alerting_canary.py
+      - -e
+      - "3600"
+      - -d
+      - "120"
+      - --nagios-url=https://nagios.example/nagios/cgi-bin/
+      - --user=canary
+      - --password-file=/run/secrets/nagios-canary-password
+      - prober
