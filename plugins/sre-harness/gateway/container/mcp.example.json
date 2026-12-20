@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "nagios": {
+      "type": "http",
+      "url": "https://nagios-mcp.example.com/mcp"
+    },
+    "grafana": {
+      "type": "stdio",
+      "command": "/usr/local/bin/grafana-mcp"
+    }
+  }
+}

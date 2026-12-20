@@ -1,0 +1,171 @@
+"""The gateway image and its compose file (homelabia#622, ADR 0036).
+
+The build context is the whole plugin, filtered by gateway/container/Dockerfile.dockerignore. A
+runtime file that the ignore list drops is missing from the image, and the build or the first
+session fails only after the merge, as the probe image did (0.44.0). These tests read the files
+the build reads; they need no docker.
+
+Run: uv run --with pytest --with pyyaml pytest tests/test_gateway_image.py
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import re
+from pathlib import Path
+
+import yaml
+
+PLUGIN = Path(__file__).resolve().parents[1]
+CONTAINER = PLUGIN / "gateway" / "container"
+
+# What the gateway needs from the plugin at runtime: Claude Code loads the plugin from here, and
+# the agent runs the scripts with `uv run`.
+RUNTIME = [
+    ".claude-plugin/plugin.json",
+    "hooks/hooks.json",
+    "scripts/sre_common.py",
+    "scripts/srectl_spec.json",
+    "schemas/site.schema.json",
+    "templates/site-repo/site.yaml",
+    "skills/start-incident/SKILL.md",
+    "gateway/pyproject.toml",
+    "gateway/uv.lock",
+    "gateway/README.md",
+    "gateway/src/sre_gateway/__main__.py",
+    "gateway/src/sre_gateway/heartbeat.py",
+    "gateway/container/entrypoint.sh",
+    "gateway/container/grafana-mcp.sh",
+]
+
+
+def ignore_patterns() -> list[str]:
+    lines = (CONTAINER / "Dockerfile.dockerignore").read_text(encoding="utf-8").splitlines()
+    return [line.strip() for line in lines if line.strip() and not line.startswith("#")]
+
+
+def ignored(path: str, patterns: list[str]) -> bool:
+    """Docker's rule, for the patterns this file uses: a match on the path or on any of its parents."""
+    parts = path.split("/")
+    prefixes = ["/".join(parts[: i + 1]) for i in range(len(parts))]
+    for pattern in patterns:
+        if pattern.startswith("!"):
+            raise AssertionError("this test does not model exceptions; keep the ignore list a plain denylist")
+        bare = pattern.removeprefix("**/")
+        for prefix in prefixes:
+            if fnmatch.fnmatchcase(prefix, pattern):
+                return True
+            if pattern.startswith("**/") and fnmatch.fnmatchcase(prefix.rsplit("/", 1)[-1], bare):
+                return True
+    return False
+
+
+def copied_sources() -> list[str]:
+    text = re.sub(r"\\\n", " ", (CONTAINER / "Dockerfile").read_text(encoding="utf-8"))
+    found = []
+    for line in text.splitlines():
+        words = line.split()
+        if not words or words[0] != "COPY" or any(w.startswith("--from") for w in words):
+            continue
+        found += [w for w in words[1:-1] if not w.startswith("--")]
+    return found
+
+
+def compose() -> dict:
+    return yaml.safe_load((CONTAINER / "compose.yaml").read_text(encoding="utf-8"))
+
+
+def entrypoint() -> str:
+    return (CONTAINER / "entrypoint.sh").read_text(encoding="utf-8")
+
+
+def test_every_runtime_path_exists_and_is_in_the_build_context():
+    patterns = ignore_patterns()
+    for path in RUNTIME:
+        assert (PLUGIN / path).is_file(), path
+        assert not ignored(path, patterns), f"{path} is dropped by Dockerfile.dockerignore"
+
+
+def test_every_harness_script_is_in_the_build_context():
+    patterns = ignore_patterns()
+    for script in sorted((PLUGIN / "scripts").glob("*.py")):
+        assert not ignored(f"scripts/{script.name}", patterns), script.name
+
+
+def test_tests_and_virtual_environments_stay_out():
+    patterns = ignore_patterns()
+    for path in ("tests/test_runner.py", "gateway/tests/test_heartbeat.py", "gateway/.venv/bin/python", "probes/x"):
+        assert ignored(path, patterns), path
+
+
+def test_every_copied_source_exists_and_is_sent():
+    sources = copied_sources()
+    assert "gateway/container/entrypoint.sh" in sources
+    for source in sources:
+        if source == ".":
+            continue
+        assert (PLUGIN / source).is_file(), source
+        assert not ignored(source, ignore_patterns()), source
+
+
+def test_every_secret_has_a_reader():
+    """A secret nothing reads is a credential handed over for nothing; one read but not mounted fails at start."""
+    secrets = set(compose()["secrets"])
+    loaded = set(re.findall(r"^load ([a-z0-9-]+) ", entrypoint(), re.MULTILINE))
+    loaded |= set(re.findall(r"^\s+\w[\w-]*\) load ([a-z0-9-]+) ", entrypoint(), re.MULTILINE))
+    launcher = (CONTAINER / "grafana-mcp.sh").read_text(encoding="utf-8")
+    by_file = {name for name in secrets if name in launcher}
+    # Read by name from SRE_HARNESS_SECRETS_DIR: the site's slo.token_file and graph_proxy key_file.
+    token_files = {"grafana-read-token", "nagiosgraph-key"}
+    assert secrets == loaded | by_file | token_files
+    assert set(compose()["services"]["gateway"]["secrets"]) == secrets
+
+
+def test_only_the_selected_agents_model_key_is_read():
+    text = entrypoint()
+    assert "claude-code) load claude-oauth-token CLAUDE_CODE_OAUTH_TOKEN ;;" in text
+    assert "opencode-go) load opencode-api-key OPENCODE_API_KEY ;;" in text
+    assert not re.search(r"^load (claude-oauth-token|opencode-api-key)", text, re.MULTILINE)
+
+
+def test_the_entrypoint_checks_before_it_starts():
+    text = entrypoint()
+    assert text.index("sre-gateway --check") < text.index('exec sre-gateway "$@"')
+    assert "--replace-all credential.https://github.com.helper" in text, "a restart must not fail on git config"
+
+
+def test_the_gateway_service_is_confined():
+    service = compose()["services"]["gateway"]
+    assert service["read_only"] is True
+    assert service["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in service["security_opt"]
+    assert "ports" not in service, "the gateway connects out; it serves nothing"
+    assert service.get("network_mode") is None, "bridge network, never the host's (homelabia#622 Q4)"
+    assert service["restart"] == "unless-stopped"
+    assert service["user"].startswith("${SRE_UID:-950}")
+
+
+def test_no_mount_comes_from_a_persons_home():
+    for volume in compose()["services"]["gateway"]["volumes"]:
+        source = volume.split(":", 1)[0]
+        assert not source.startswith(("/home", "~")), volume
+
+
+def test_healthy_means_the_heartbeat_is_fresh():
+    check = compose()["services"]["gateway"]["healthcheck"]
+    assert check["test"] == ["CMD", "sre-gateway", "--healthcheck"]
+
+
+def test_the_image_has_no_pi_and_refuses_it():
+    dockerfile = (CONTAINER / "Dockerfile").read_text(encoding="utf-8")
+    assert "SRE_GATEWAY_CONTAINER=1" in dockerfile
+    assert not re.search(r"\b(npm|node|mise)\b", dockerfile.split("FROM ${PYTHON_IMAGE}", 1)[1])
+
+
+def test_the_image_pins_what_it_downloads():
+    dockerfile = (CONTAINER / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r"PYTHON_IMAGE=\S+@sha256:[0-9a-f]{64}", dockerfile)
+    assert re.search(r"UV_IMAGE=\S+@sha256:[0-9a-f]{64}", dockerfile)
+    for line in re.sub(r"\\\n", " ", dockerfile).splitlines():
+        if line.startswith("ADD ") and "https://" in line:
+            assert "--checksum=sha256:" in line, line
