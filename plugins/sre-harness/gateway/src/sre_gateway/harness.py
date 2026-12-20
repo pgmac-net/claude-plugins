@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -157,6 +158,37 @@ def outbound_secrets(extra: dict[str, str] | None = None, names: list[str] | Non
     for name, value in (extra or {}).items():
         if value and len(value) >= redact.MIN_ENV_SECRET_LENGTH:
             found[value] = name
+    return found
+
+
+SECRET_FILE_MAX = 16384
+
+
+def secret_file_values(env: dict[str, str]) -> dict[str, str]:
+    """Values of the files in SRE_HARNESS_SECRETS_DIR, keyed 'file:<name>', to scrub like the tokens.
+
+    In the container (ADR 0036) some credentials exist only as files (the Grafana tokens, the graph
+    signing key). They are scrubbed from what the gateway posts, as its environment tokens are. Only
+    small regular files are read; a link or anything large is skipped, never followed.
+    """
+    folder = env.get(chat_policy.SECRETS_DIR_ENV, "").strip()
+    if not folder:
+        return {}
+    found = {}
+    try:
+        entries = sorted(Path(folder).iterdir())
+    except OSError:
+        return {}
+    for entry in entries:
+        try:
+            info = entry.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > SECRET_FILE_MAX:
+                continue
+            value = entry.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if value:
+            found[f"file:{entry.name}"] = value
     return found
 
 

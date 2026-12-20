@@ -312,7 +312,7 @@ def build_security(config: Config) -> SecurityDesk | None:
 def build(config: Config) -> Gateway:
     from sre_gateway.slack import SlackAdapter  # noqa: PLC0415  pylint: disable=import-outside-toplevel
 
-    extra = dict(config.tokens)
+    extra = {**harness.secret_file_values(dict(os.environ)), **config.tokens}
     if config.runner_auth:
         extra["runner_password"] = config.runner_auth[1]
     secrets = harness.outbound_secrets(extra=extra, names=config.credential_names())

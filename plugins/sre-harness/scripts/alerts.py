@@ -181,7 +181,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
 
 
-_OPEN = urllib.request.build_opener(_NoRedirect).open
+# No proxies from the environment either: an http_proxy would carry the login, in clear text, to a host
+# cleartext_login_problem never saw.
+_OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect).open
 
 
 def fetch(  # pylint: disable=too-many-arguments,too-many-positional-arguments
