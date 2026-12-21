@@ -38,6 +38,6 @@ def test_every_verdict_is_the_recorded_one(judged):
     assert changed == []
 
 
-def test_about_a_third_of_the_asks_no_longer_stop(judged):
+def test_about_a_quarter_of_the_asks_no_longer_stop(judged):
     passed = sum(verdict.read_only for _ask, verdict in judged)
-    assert len(judged) > 250 and passed >= 90
+    assert len(judged) > 250 and passed >= 70

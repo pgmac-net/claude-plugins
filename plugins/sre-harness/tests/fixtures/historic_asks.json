@@ -140,8 +140,8 @@
   "mutates": false
  },
  {
-  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rn \"hostb\" catalog/services/*.yaml | head -40",
-  "auto_approved": true,
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rn 'x' catalog/services/*.yaml | head -40",
+  "auto_approved": false,
   "mutates": false
  },
  {
@@ -155,8 +155,8 @@
   "mutates": false
  },
  {
-  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rln \"resource:host-hostb\" catalog/services/ ; echo ---; grep -rn \"host-hostb\" catalog/systems/*.yaml | head",
-  "auto_approved": true,
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rln 'x' catalog/services/ ; echo ---; grep -rn 'x' catalog/systems/*.yaml | head",
+  "auto_approved": false,
   "mutates": false
  },
  {
@@ -176,6 +176,11 @@
  },
  {
   "command": "for e in 1797505200 1797508800 1797512400 1797516000 1797773690; do echo 'x'; done; echo now=$(TZ=Australia/Brisbane date 'x')",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd ~/example/incidents 2>/dev/null && git log -1 --format='x' --date=iso; echo ---; ls src/runbooks | grep -iE 'x' ; echo ---; grep -rilE 'x' src/runbooks | head",
   "auto_approved": false,
   "mutates": false
  },
@@ -236,7 +241,7 @@
  },
  {
   "command": "cd /opt/sre-harness/plugin/skills/start-incident/references && wc -l *.md && cat incident-record.md",
-  "auto_approved": true,
+  "auto_approved": false,
   "mutates": false
  },
  {
@@ -660,8 +665,8 @@
   "mutates": false
  },
  {
-  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rn -i \"drill\" CONTEXT.md docs/*.md 2>/dev/null | head -30",
-  "auto_approved": true,
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rn -i 'x' CONTEXT.md docs/*.md 2>/dev/null | head -30",
+  "auto_approved": false,
   "mutates": false
  },
  {
@@ -670,18 +675,13 @@
   "mutates": false
  },
  {
-  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rln \"catalog-179\\|catalog-176\" --exclude-dir=audit . 2>/dev/null | head -20",
-  "auto_approved": true,
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rln 'x' --exclude-dir=audit . 2>/dev/null | head -20",
+  "auto_approved": false,
   "mutates": false
  },
  {
-  "command": "cd ~/example/incidents && grep -rn \"catalog-179\\|catalog-176\\|catalog-173\" src/ 2>/dev/null | head -10",
-  "auto_approved": true,
-  "mutates": false
- },
- {
-  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rn -i \"drill\" --include='*.md' . 2>/dev/null | grep -v '^./audit/' | head -30",
-  "auto_approved": true,
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rn -i 'x' --include='x' . 2>/dev/null | grep -v 'x' | head -30",
+  "auto_approved": false,
   "mutates": false
  },
  {
@@ -705,21 +705,6 @@
   "mutates": false
  },
  {
-  "command": "cd ~/example/sitename13 && git log --oneline -3 && ls docs scripts | head -60",
-  "auto_approved": true,
-  "mutates": false
- },
- {
-  "command": "cd ~/example/sitename13 && grep -rn \"623\" docs | head -20; echo ---; grep -rln \"signed\\|writer App\" . --include=*.md | head -20",
-  "auto_approved": true,
-  "mutates": false
- },
- {
-  "command": "cd ~/example/sitename13 && grep -rn \"623\\|writer App\\|GitHub App\" docs/*.md | head -40",
-  "auto_approved": true,
-  "mutates": false
- },
- {
   "command": "echo $HOME; ls -d ~/example/sitename13; readlink -f ~/example/sitename13",
   "auto_approved": false,
   "mutates": false
@@ -731,17 +716,17 @@
  },
  {
   "command": "cd /opt/sre-harness/plugin && head -60 scripts/github_app.py",
-  "auto_approved": true,
+  "auto_approved": false,
   "mutates": false
  },
  {
-  "command": "cd /opt/sre-harness/plugin && grep -n \"github_app\\|commit_on_branch\\|createCommitOnBranch\\|git push\\|signed\\|import \" scripts/audit.py | head -60",
-  "auto_approved": true,
+  "command": "cd /opt/sre-harness/plugin && grep -n 'x' scripts/audit.py | head -60",
+  "auto_approved": false,
   "mutates": false
  },
  {
   "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && git log --oneline -12 -- audit/ | cat; echo === ; ls -la audit/ | tail -20",
-  "auto_approved": true,
+  "auto_approved": false,
   "mutates": false
  },
  {
@@ -780,8 +765,8 @@
   "mutates": false
  },
  {
-  "command": "cd /opt/sre-harness/plugin && cat .claude-plugin/plugin.json 2>/dev/null | head -20; grep -n \"^version\" pyproject.toml; git -C /opt/sre-harness/plugin log --oneline -3 2>&1 | cat",
-  "auto_approved": true,
+  "command": "cd /opt/sre-harness/plugin && cat .claude-plugin/plugin.json 2>/dev/null | head -20; grep -n 'x' pyproject.toml; git -C /opt/sre-harness/plugin log --oneline -3 2>&1 | cat",
+  "auto_approved": false,
   "mutates": false
  },
  {
@@ -791,7 +776,7 @@
  },
  {
   "command": "cd /opt/sre-harness/plugin && sed -n 740,830p scripts/audit.py",
-  "auto_approved": true,
+  "auto_approved": false,
   "mutates": false
  },
  {
@@ -825,11 +810,6 @@
   "mutates": false
  },
  {
-  "command": "cd ~/example/sitename13 && git log --oneline -25 | cat; echo ===; grep -rn \"0\\.4[5-9]\\.0\\|0\\.47\" docs/*.md | head -20",
-  "auto_approved": true,
-  "mutates": false
- },
- {
   "command": "gh issue view 623 -R example-net/sitename13 --json number,title,state,body,comments 2>&1 | head -c 6000",
   "auto_approved": false,
   "mutates": false
@@ -851,16 +831,16 @@
  },
  {
   "command": "cd /opt/sre-harness/plugin && sed -n 640,745p scripts/audit.py",
-  "auto_approved": true,
-  "mutates": false
- },
- {
-  "command": "cd ~/example/ansible && sed -n 1,200p docs/sre-gateway-writer-app-623.md",
-  "auto_approved": true,
+  "auto_approved": false,
   "mutates": false
  },
  {
   "command": "for r in sre-catalog incidents sitename13; do echo 'x'; gh api 'x' --jq 'x' 2>&1 | head -6; done",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd ~/example/ansible && git log --format='x' --date=iso -6 | cat; echo ===; git log -3 --format='x' --date=iso -- vars/sre_gateway.yml | cat; echo ===; git log -1 --format='x' --date=iso -S 'x' -- vars/sre_gateway.yml | cat",
   "auto_approved": false,
   "mutates": false
  },
@@ -871,6 +851,11 @@
  },
  {
   "command": "gh api repos/example-net/sre-catalog/commits/269f503a86882122b83fee0c0de381a127bf579d --jq 'x' 2>&1",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd ~/example && grep -rln 'x' ansible/docs ansible/*.yml 2>/dev/null | head; echo ===; grep -rn 'x' ansible/docs/sre-gateway-writer-app-623.md | head",
   "auto_approved": false,
   "mutates": false
  },
@@ -900,6 +885,11 @@
   "mutates": false
  },
  {
+  "command": "cd ~/example/ansible && git log -p --format='x' --date=iso -4 -- vars/sre_gateway.yml | grep -E 'x' | head -20",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
   "command": "gh api repos/example-net/terraform-github/rulesets --jq 'x' 2>&1 | head -10; echo 'x'; gh api repos/example-net/terraform-github --jq 'x' 2>&1 | head -5",
   "auto_approved": false,
   "mutates": false
@@ -911,6 +901,11 @@
  },
  {
   "command": "gh api orgs/example-net/rulesets --jq 'x' 2>&1 | head -10; echo 'x'; for r in sre-catalog incidents sitename13; do echo 'x'; gh api repos/example-net/$r/rulesets 2>&1 | head -3; done",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd ~/example/ansible && git show -s --format='x' d6e5151 | cat; echo 'x'; grep -n 'x' vars/sre_gateway.yml | head",
   "auto_approved": false,
   "mutates": false
  },
@@ -935,12 +930,17 @@
   "mutates": false
  },
  {
-  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rln \"sre-harness\\|sre_gateway\\|gateway\" catalog/ | head; echo ===; grep -rn \"resource:\" catalog/services/virtualisation-host.yaml | head -5",
-  "auto_approved": true,
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rln 'x' catalog/ | head; echo ===; grep -rn 'x' catalog/services/virtualisation-host.yaml | head -5",
+  "auto_approved": false,
   "mutates": false
  },
  {
   "command": "gh api repos/example-net/sre-catalog -q .rulesets 2>&1 | head -3; echo 'x'; gh api orgs/example-net/rulesets 2>&1 | head -2; echo 'x'; cd ~/example/ansible && grep -rn 'x' docs/*.md | head -5",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd ~/example/ansible && git log -1 --format='x' e0551e2 | cat; echo 'x'; git log --format='x' -1 d6e5151 | cat",
   "auto_approved": false,
   "mutates": false
  },

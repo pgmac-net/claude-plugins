@@ -61,6 +61,9 @@ class Session:  # pylint: disable=too-many-instance-attributes
     last_text: Posted | None = None
     last_problem: str | None = None
     calls: dict[str, ToolCall] = field(default_factory=dict)
+    # The directory the agent's shell is in: the site root when the agent starts, None (unknown) from the first
+    # call that may move it. The read-only judge resolves relative paths against it (ADR 0040).
+    shell_cwd: Path | None = None
     worker: asyncio.Task | None = None
     release_after_turn: bool = False
     # Messages kept while the agent could not start; they go to it ahead of the next one.

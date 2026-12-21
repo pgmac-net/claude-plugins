@@ -8,6 +8,7 @@ import pytest
 
 from fakes import settle
 from sre_gateway import harness
+from sre_gateway.agent import ToolCall, ToolOutput
 from sre_gateway.auto_approve import LINE_LIMIT, ReadOnlyRules, ran_line
 from sre_gateway.chat import Incoming
 from sre_gateway.security import SECURITY
@@ -170,4 +171,45 @@ async def test_the_line_is_scrubbed_like_every_post(state, rules):
     gateway, chat, _records, _log = await incident_turn(state, rules, f"grep -c {TOKEN} notes.md")
     assert any("Ran without asking" in text and "[REDACTED]" in text for text in chat.texts())
     assert not any(TOKEN in text for text in chat.texts())
+    await gateway.shutdown()
+
+
+# --- the shell's directory (security review of #118) --------------------------------
+
+
+async def test_after_a_call_that_moves_the_shell_a_relative_read_asks(state, rules):
+    moved = [ToolCall("t-c", "Bash", {"command": "cd /tmp && touch x"}), ToolOutput("t-c", "", False)]
+    gateway, chat, _t, _records, session, _log = await opened(state, [[*moved, ask(READ)]], read_only=rules)
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "look", "50.0"))
+    await settle()
+    assert len(chat.approvals) == 1, "the shell may be anywhere: a relative path cannot be judged"
+    assert session.shell_cwd is None
+    await gateway.shutdown()
+
+
+async def test_an_auto_approved_cd_forgets_the_directory(state, rules):
+    script = [[ask(f"cd {rules.cwd} && cat notes.md", "t-1"), ask(READ, "t-2")]]
+    gateway, chat, _t, records, session, log = await opened(state, script, read_only=rules)
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "look", "50.0"))
+    await settle()
+    assert log["answers"][0].allow
+    assert len(chat.approvals) == 1, "the relative read after a cd must ask"
+    assert [r.tool_use_id for r in records if r.outcome == "auto-approved"] == ["t-1"]
+    await gateway.shutdown()
+
+
+async def test_an_absolute_cd_still_passes_once_the_directory_is_unknown(state, rules):
+    gateway, _chat, _t, _records, session, _log = await opened(state, [], read_only=rules)
+    session.shell_cwd = None
+    ok = await gateway._auto_approve(  # pylint: disable=protected-access
+        session, "Bash", {"command": f"cd {rules.cwd} && wc -l notes.md"}, "t-3"
+    )
+    assert ok is not None and ok.allow
+    assert await gateway._auto_approve(session, "Bash", {"command": READ}, "t-4") is None  # pylint: disable=protected-access
+    await gateway.shutdown()
+
+
+async def test_a_started_agent_is_back_in_the_site_root(state, rules):
+    gateway, _chat, _t, _records, session, _log = await opened(state, [], read_only=rules)
+    assert session.shell_cwd == rules.cwd
     await gateway.shutdown()

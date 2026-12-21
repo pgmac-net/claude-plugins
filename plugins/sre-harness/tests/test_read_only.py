@@ -305,3 +305,110 @@ def test_the_allowed_redirects_are_dropped():
 def test_near_misses_of_a_redirect_are_refused(line):
     with pytest.raises(read_only.Refused):
         read_only.split(line)
+
+
+# --- found by the security review of #118 -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # GNU long options are taken by any unambiguous prefix.
+        "sort --out=/tmp/x notes.md",
+        "sort --outp /tmp/x notes.md",
+        "sort --compress=sh notes.md",
+        "sort --temp /tmp notes.md",
+        "tail --foll notes.md",
+        "git log --out=x",
+        "git diff --ext",
+        # A file of file names, or a pipe of them, is read where no path check sees it.
+        "printf '{home}/.ssh/id_ed25519' | sort --files0-from=-",
+        "sort --files0 list",
+        "wc --files0-from=list",
+        "du --files0-from=list",
+        "file -f list",
+        "file --files-from list",
+        # grep reads a tree with any spelling of recursion.
+        "grep --recur TOKEN {home}/leaky",
+        "grep -d recurse TOKEN {home}/leaky",
+        "grep --directories=recurse TOKEN {home}/leaky",
+        # With no operand, a recursive program reads the directory it runs in.
+        "cd {home} && grep -r BEGIN",
+        "cd {home}/leaky && grep -r TOKEN",
+        "cd {home}/leaky && grep -rA 3 TOKEN",
+        "cd {home}/leaky && grep -r -e TOKEN",
+        "cd {home}/leaky && grep --recursive --max-count 1 TOKEN",
+        "cd {home}/leaky && du",
+        "cd {home}/leaky && du -d 1",
+        "cd {home} && ls -R",
+        # In '-p1o' the value of -p is '1o', so 'e' is the BSD option that prints environments.
+        "ps -p1o e",
+        "ps -p1o eww",
+        # A file from history is read past every path check.
+        "git show HEAD:.env",
+        "git -C {home}/site show HEAD:notes.md",
+        "git log -p :notes.md",
+        # A cd that fails leaves the shell where it was.
+        "cd {home}/nowhere && cat notes.md",
+        "cd {home}/site/notes.md && cat notes.md",
+    ],
+)
+def test_review_findings_ask(policy, home, command):
+    result = verdict(policy, home, command.replace("{home}", str(home)))
+    assert not result.read_only, f"{command!r} was judged read-only: {result.reason}"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd {home}/site && grep -rn hello catalog notes.md",
+        "cd {home}/site && grep -r hello",
+        "grep -rn x {home}/site/catalog",
+        "grep -rA 3 -e hello {home}/site/catalog",
+        "ps -eo pid,etime,cmd",
+        "ps aux",
+        "ps -p 1 -o pid,etime",
+        "du -sh {home}/site/catalog",
+        "cd {home}/site && du -d 1",
+        "sort -n notes.md",
+    ],
+)
+def test_review_fixes_keep_these_running_without_asking(policy, home, command):
+    result = verdict(policy, home, command.replace("{home}", str(home)))
+    assert result.read_only, f"{command!r} was refused: {result.reason}"
+
+
+def test_an_unknown_directory_needs_a_cd_to_an_absolute_one(policy, home):
+    assert not read_only.judge("cat notes.md", policy, None).read_only
+    assert not read_only.judge("uptime", policy, None).read_only
+    assert not read_only.judge("cd site && cat notes.md", policy, None).read_only
+    assert read_only.judge(f"cd {home}/site && cat notes.md", policy, None).read_only
+    assert read_only.judge("cd ~/site && cat notes.md", policy, None).read_only
+
+
+@pytest.mark.parametrize(
+    ("command", "moves"),
+    [
+        ("cd /tmp && ls", True),
+        ("ls; pushd /x", True),
+        ("source env.sh", True),
+        (". ./env.sh", True),
+        ("ls && . x", True),
+        ("eval ls", True),
+        ("grep -rn x .", False),
+        ("ls ./scripts", False),
+        ("cat /etc/cd.conf", False),
+        ("uv run /p/scripts/incident.py open --title x", False),
+    ],
+)
+def test_what_can_move_the_shell(command, moves):
+    assert read_only.changes_directory(command) is moves
+
+
+def test_operands_leave_out_options_values_and_the_pattern():
+    assert read_only.operands("grep", ["-rn", "-A", "3", "x", "a", "b"]) == ["a", "b"]
+    assert not read_only.operands("grep", ["-rA3", "x"])
+    assert read_only.operands("grep", ["-e", "x", "-e", "y", "a"]) == ["a"]
+    assert read_only.operands("grep", ["--regexp=x", "a"]) == ["a"]
+    assert not read_only.operands("du", ["-d", "1"])
+    assert read_only.operands("ls", ["-R", "--", "-odd"]) == ["-odd"]

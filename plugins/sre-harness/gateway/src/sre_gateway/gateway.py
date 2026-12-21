@@ -685,6 +685,8 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             await self.chat.post(session.place, self._scrub(f"The agent did not start: {type(exc).__name__}: {exc}"))
             return False
         session.driver = driver
+        # A started agent's shell is in the site root, wherever an earlier agent's was.
+        session.shell_cwd = self.settings.read_only.cwd if self.settings.read_only else None
         session.conv.remember_session(driver.session_id, self.settings.agent)
         self._save()
         session.idle_since = time.monotonic()
@@ -724,6 +726,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             await self._say(session.place, event.text)
         elif isinstance(event, ToolCall):
             self._note_security_tool(session)
+            self._note_shell_move(session, event.name, event.input)
             if len(session.calls) >= MAX_TRACKED_CALLS:
                 session.calls.pop(next(iter(session.calls)))
             session.calls[event.tool_use_id] = event

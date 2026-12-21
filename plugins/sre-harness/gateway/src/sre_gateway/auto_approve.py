@@ -37,7 +37,7 @@ RAN = "Ran without asking ({rule}): `{command}`"
 
 @dataclass(frozen=True)
 class ReadOnlyRules:
-    """What the judge needs: the Read deny rules, with their home, and the directory the agent runs in."""
+    """What the judge needs: the Read deny rules, with their home, and the directory the agent starts in."""
 
     policy: Any  # harness.tool_policy.Policy
     cwd: Path
@@ -71,13 +71,22 @@ class AutoApproveMixin:
         command = tool_input.get("command")
         if rules is None or tool != "Bash" or not isinstance(command, str) or session.conv.origin == SECURITY:
             return None
-        verdict = harness.read_only.judge(command, rules.policy, rules.cwd)
+        verdict = harness.read_only.judge(command, rules.policy, session.shell_cwd)
+        # Whoever answers, the call may now run and move the shell; from here on its directory is not known.
+        self._note_shell_move(session, tool, tool_input)
         if not verdict.read_only:
             return None
         if not self._record_auto_approval(session, tool, tool_input, tool_use_id, verdict.reason):
             return None
         await self._say(session.place, ran_line(command, verdict.reason))
         return PermissionAnswer(True)
+
+    @staticmethod
+    def _note_shell_move(session: Session, tool: str, tool_input: dict[str, Any]) -> None:
+        """Forget the shell's directory once a call that may change it is made, approved by anyone or no one."""
+        command = tool_input.get("command")
+        if tool == "Bash" and isinstance(command, str) and harness.read_only.changes_directory(command):
+            session.shell_cwd = None
 
     def _record_auto_approval(  # noqa: PLR0913  pylint: disable=too-many-arguments,too-many-positional-arguments
         self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str, rule: str

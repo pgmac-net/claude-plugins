@@ -238,6 +238,11 @@ def _long(args: list[str]) -> list[str]:
     return found
 
 
+def _abbreviates(name: str, full: str) -> bool:
+    """Whether long option name is full: GNU getopt takes any prefix that is not ambiguous, so '--out' is '--output'."""
+    return bool(name) and (full.startswith(name) or name.startswith(full))
+
+
 def _refusing(letters: str = "", longs: tuple[str, ...] = (), why: str = "") -> Callable[[list[str]], str | None]:
     """A check that refuses some short-option letters and long-option prefixes."""
 
@@ -246,7 +251,7 @@ def _refusing(letters: str = "", longs: tuple[str, ...] = (), why: str = "") -> 
             if not cluster.isdigit() and any(letter in cluster for letter in letters):
                 return why
         for name in _long(args):
-            if any(name.startswith(prefix) for prefix in longs):
+            if any(_abbreviates(name, refused) for refused in longs):
                 return why
         return None
 
@@ -256,7 +261,7 @@ def _refusing(letters: str = "", longs: tuple[str, ...] = (), why: str = "") -> 
 def _has(letters: str, longs: tuple[str, ...]) -> Callable[[list[str]], bool]:
     def test(args: list[str]) -> bool:
         return any(any(letter in cluster for letter in letters) for cluster in _short(args)) or any(
-            name in longs for name in _long(args)
+            _abbreviates(name, full) for name in _long(args) for full in longs
         )
 
     return test
@@ -281,6 +286,21 @@ PS_VALUE_LONG = frozenset({"--sort", "--pid", "--format", "--user", "--group", "
 PS_BSD = re.compile(r"^[auxwflhrjsv]+$|^[0-9,]+$")
 
 
+def _ps_takes_next(arg: str) -> bool:
+    """Whether arg's value is the next word. In '-p1o' the value of -p is '1o', so the next word is an option."""
+    if arg in PS_VALUE_LONG:
+        return True
+    if not arg.startswith("-") or arg.startswith("--"):
+        return False
+    letters = arg[1:]
+    for index, letter in enumerate(letters):
+        if letter in PS_VALUE_LETTERS:
+            return index == len(letters) - 1
+        if not letter.isalpha():
+            return False
+    return False
+
+
 def _ps(args: list[str]) -> str | None:
     """BSD-style 'e' prints each process's environment, the gateway's secrets among them.
 
@@ -292,7 +312,7 @@ def _ps(args: list[str]) -> str | None:
         if skip:
             skip = False
             continue
-        if arg in PS_VALUE_LONG or (arg.startswith("-") and not arg.startswith("--") and arg[-1:] in PS_VALUE_LETTERS):
+        if _ps_takes_next(arg):
             skip = True
         elif not arg.startswith("-") and not PS_BSD.match(arg):
             return "ps with a BSD option other than a, u, x, w, f, l, h, r, j, s or v needs approval"
@@ -422,8 +442,12 @@ def git_parts(args: list[str]) -> tuple[str | None, list[str], str | None]:
         return None, [], f"git may only {', '.join(sorted(GIT_VERBS))}"
     rest = args[index + 1 :]
     for arg in rest:
-        if arg.startswith(GIT_REFUSED) or arg == "-c":
-            return None, [], f"git {arg.split('=', 1)[0]} needs approval"
+        name = arg.split("=", 1)[0]
+        abbreviated = name.startswith("--") and len(name) > 2 and any(_abbreviates(name, r) for r in GIT_REFUSED)
+        if arg.startswith(GIT_REFUSED) or abbreviated or arg == "-c":
+            return None, [], f"git {name} needs approval"
+        if ":" in arg and not arg.startswith("-"):
+            return None, [], "git <revision>:<path> reads a file from history, which no path check sees; needs approval"
     return directory, rest, None
 
 
@@ -431,27 +455,107 @@ def _git(args: list[str]) -> str | None:
     return git_parts(args)[2]
 
 
+FILES_FROM = "--files0-from reads the names of the files to read where no path check sees them"
+
 PROGRAMS: dict[str, Spec] = {
     **dict.fromkeys(
-        ("cat", "nl", "wc", "cut", "tr", "column", "stat", "lsblk", "df", "free", "uptime", "id", "whoami", "head"),
+        ("cat", "nl", "cut", "tr", "column", "stat", "lsblk", "df", "free", "uptime", "id", "whoami", "head"),
         Spec(),
     ),
     "tail": Spec(_refusing("fF", ("follow", "retry", "pid"), "tail -f never ends; read a fixed number of lines")),
-    "grep": Spec(recursive=_has("rR", ("recursive", "dereference-recursive"))),
+    # grep -d recurse, --directories=recurse and every abbreviation of --recursive read a tree, so it always counts.
+    "grep": Spec(recursive=_always),
     "ls": Spec(recursive=_has("R", ("recursive",))),
-    "du": Spec(recursive=_always),
-    "diff": Spec(recursive=_has("r", ("recursive",))),
-    "file": Spec(_refusing("C", ("compile",), "file -C writes a magic file")),
+    # --files0-from reads the names to read from a file, or from a pipe, where no path check sees them.
+    "du": Spec(_refusing("", ("files0-from",), FILES_FROM), recursive=_always),
+    "wc": Spec(_refusing("", ("files0-from",), FILES_FROM)),
+    "diff": Spec(recursive=_always),
+    "file": Spec(_refusing("Cf", ("compile", "files-from"), "file -C writes a magic file; -f reads names from a file")),
     "date": Spec(_refusing("s", ("set",), "date -s sets the clock")),
     "hostname": Spec(_hostname),
     "ps": Spec(_ps, paths=False),
-    "sort": Spec(_refusing("oT", ("output", "temporary-directory", "compress-program"), "sort -o or -T writes files")),
+    "sort": Spec(
+        _refusing(
+            "oT",
+            ("output", "temporary-directory", "compress-program", "files0-from"),
+            "sort -o or -T writes files, --compress-program runs one, --files0-from reads names no check sees",
+        )
+    ),
     "uniq": Spec(_uniq),
     "sed": Spec(_sed),
     "systemctl": Spec(_systemctl, paths=False),
     "git": Spec(_git, recursive=_always),
     "echo": Spec(paths=False),
     "printf": Spec(paths=False),
+}
+
+
+# --- operands -----------------------------------------------------------------
+
+# The options that take a value, for the programs that read the directory they run in when given no operand.
+# Complete for GNU grep, du and ls; an option missing here would make its value look like an operand. A long
+# option given with '=' carries its own value.
+OPTION_VALUES: dict[str, tuple[str, tuple[str, ...]]] = {
+    "grep": (
+        "ABCDdefm",
+        (
+            "after-context", "before-context", "context", "devices", "directories", "exclude", "exclude-dir",
+            "exclude-from", "file", "group-separator", "include", "label", "max-count", "regexp", "binary-files",
+        ),
+    ),
+    "du": ("BdtX", ("block-size", "exclude", "exclude-from", "files0-from", "max-depth", "threshold", "time-style")),
+    "ls": (
+        "ITw",
+        (
+            "block-size", "format", "hide", "ignore", "indicator-style", "quoting-style", "sort", "tabsize", "time",
+            "time-style", "width",
+        ),
+    ),
+}  # fmt: skip
+GREP_PATTERN_OPTIONS = ("regexp", "file")
+
+
+def _long_takes_value(name: str, values: tuple[str, ...]) -> bool:
+    return any(_abbreviates(name, full) for full in values)
+
+
+def _short_cluster(cluster: str, letters: str) -> tuple[bool, bool]:
+    """(whether the next word is the cluster's value, whether it gave grep's pattern with -e or -f)."""
+    for index, letter in enumerate(cluster):
+        if letter in letters:
+            return index == len(cluster) - 1, letter in "ef"
+    return False, False
+
+
+def operands(program: str, args: list[str]) -> list[str]:
+    """The file operands of a grep, du or ls call: what is left once options, their values and grep's pattern go."""
+    letters, longs = OPTION_VALUES[program]
+    found, pattern_given, skip, ended = [], False, False, False
+    for arg in args:
+        if skip:
+            skip = False
+        elif ended or not arg.startswith("-") or arg == "-":
+            found.append(arg)
+        elif arg == "--":
+            ended = True
+        elif arg.startswith("--"):
+            name, eq, _value = arg[2:].partition("=")
+            pattern_given |= program == "grep" and any(_abbreviates(name, full) for full in GREP_PATTERN_OPTIONS)
+            skip = not eq and _long_takes_value(name, longs)
+        elif not arg[1:].isdigit():
+            skip, gave = _short_cluster(arg[1:], letters)
+            pattern_given |= program == "grep" and (gave or any(letter in "ef" for letter in arg[1:]))
+    if program == "grep" and not pattern_given:
+        found = found[1:]
+    return found
+
+
+# Whether a call with no operand reads the tree it runs in: grep searches it when recursing (-r, -R, -d recurse,
+# --directories=recurse), du always sizes it, ls -R lists it.
+READS_OWN_DIRECTORY: dict[str, Callable[[list[str]], bool]] = {
+    "grep": _has("rRd", ("recursive", "dereference-recursive", "directories")),
+    "du": _always,
+    "ls": _has("R", ("recursive",)),
 }
 
 
@@ -512,6 +616,19 @@ def _check_words(policy: tool_policy.Policy, words: list[Word], base: Path, recu
     return None
 
 
+# --- the shell's directory -----------------------------------------------------
+
+# Words that can change the directory a later call's shell starts in. Matched on the raw text, so a quoted one or
+# one in a pattern counts too: forgetting the directory needlessly only costs a cd at the start of later lines.
+_MOVES = re.compile(r"(?<![\w./-])(?:cd|pushd|popd|source|eval|exec|builtin|command|chdir)(?![\w./-])")
+_DOT = re.compile(r"(?:^|[;&|(`{]|\bthen|\bdo)\s*\.\s")
+
+
+def changes_directory(command: str) -> bool:
+    """Whether running command may leave the shell in another directory for the next call."""
+    return bool(_MOVES.search(command) or _DOT.search(command))
+
+
 # --- the judge ----------------------------------------------------------------
 
 
@@ -536,28 +653,51 @@ def _segment(policy: tool_policy.Policy, words: list[Word], base: Path) -> str |
         base, rest = target, rest[len(rest) - len(after) :]
     if not spec.paths:
         return None
-    return _check_words(policy, rest, base, spec.recursive(args))
+    recursive = spec.recursive(args)
+    if name.text in READS_OWN_DIRECTORY and READS_OWN_DIRECTORY[name.text](args) and not operands(name.text, args):
+        problem = tool_policy.read_problem(policy, base, recursive=True)
+        if problem:
+            return f"{base}: {problem}"
+    return _check_words(policy, rest, base, recursive)
 
 
-def judge(command: str, policy: tool_policy.Policy, cwd: Path) -> Verdict:
-    """Whether command only reads, and so may run without an approval; the reason says which rule decided."""
+UNKNOWN_CWD = (
+    "the shell's directory is not known after an earlier cd; start the line with cd to an absolute directory, "
+    "or write every path in full and ask"
+)
+
+
+def judge(command: str, policy: tool_policy.Policy, cwd: Path | None) -> Verdict:  # noqa: PLR0911  pylint: disable=too-many-return-statements
+    """Whether command only reads, and so may run without an approval; the reason says which rule decided.
+
+    cwd is the directory the shell is in, or None when it is not known (see changes_directory): then only a line
+    that starts with cd to an absolute directory, or to ~, can pass.
+    """
     try:
         segments = split(command)
     except Refused as why:
         return Verdict(False, str(why))
-    base = Path(os.path.realpath(cwd))
+    base = Path(os.path.realpath(cwd)) if cwd is not None else None
     names = []
     for position, words in enumerate(segments):
         if words[0].text == "cd" and not words[0].quoted:
             if position != 0 or len(words) != 2 or words[1].glob or words[1].text == "-":
                 return Verdict(False, "cd is allowed only first, with one directory")
-            target = _resolve(words[1].text, base, policy.home)
+            raw = _home(words[1].text, policy.home)
+            if base is None and not os.path.isabs(raw):
+                return Verdict(False, UNKNOWN_CWD)
+            target = _resolve(raw, base or Path("/"), policy.home)
+            # A cd that fails leaves the shell where it was, and the paths after it would be judged from the wrong one.
+            if not target.is_dir():
+                return Verdict(False, f"{target}: cd needs an existing directory")
             problem = tool_policy.read_problem(policy, target)
             if problem:
                 return Verdict(False, f"{target}: {problem}")
             base = target
             names.append("cd")
             continue
+        if base is None:
+            return Verdict(False, UNKNOWN_CWD)
         problem = _segment(policy, words, base)
         if problem:
             return Verdict(False, problem)
