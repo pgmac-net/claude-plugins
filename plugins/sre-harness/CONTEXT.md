@@ -501,3 +501,7 @@ _Avoid_: Data volume, workdir
 **Secrets contract**:
 The list of secret file names a site delivers to the secrets directory, each owned by the service identity with mode 0400. The containers read them at `/run/secrets/<name>`. It is all a second environment must supply, whatever its secret store.
 _Avoid_: Vault, env file
+
+**Triage account**:
+The cluster's ServiceAccount the gateway container reads the cluster as (ADR 0037): a ClusterRole that only reads, a long-lived token delivered as the `kube-token` secret, and a kubeconfig with no secret in it. Distinct from the service identity, which is the host's user. Remediation, when it exists, is a separate account.
+_Avoid_: Admin kubeconfig, cluster user

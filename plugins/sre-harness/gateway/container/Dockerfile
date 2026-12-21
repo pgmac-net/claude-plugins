@@ -13,7 +13,7 @@
 #   mcp-grafana                    read-only Grafana MCP, started by the grafana-mcp launcher
 #   script environments            every PEP 723 script synced at build (see below)
 # Not in the image: Pi (refused at --check), nagios-mcp (the agent uses the HTTPS server), any
-# secret (compose mounts them at /run/secrets), any kubeconfig (until homelabia#624).
+# secret (compose mounts them at /run/secrets), the kubeconfig (compose mounts it read-only, ADR 0037).
 
 ARG PYTHON_IMAGE=python:3.12-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.8@sha256:5cc1805e2426484abca4ad46ea783bab281fdb225fd82d8ce6d66a81254bac85

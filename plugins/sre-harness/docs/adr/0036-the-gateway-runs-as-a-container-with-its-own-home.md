@@ -31,7 +31,7 @@ We rejected:
 
 - An unattended reboot brings the gateway back without a login. The test: no login on the host, and a reply to a chat mention within five minutes of the Docker service being ready. The time from boot is recorded but not gated on, because the first site's disk keeps Docker itself busy for minutes after boot.
 - The cutover is idle-only and copies the harness state; the user service is stopped, kept for rollback, and removed later. Claude Code's own config is not carried over: chat threads started under `claude-code` before the cutover cannot be resumed, because their working directory changes.
-- Unattended triage cannot read the cluster until homelabia#624.
+- Unattended triage cannot read the cluster until homelabia#624. Since 0.46.0 it can, as its own read-only ServiceAccount (ADR 0037).
 - The agent can still read every mounted secret, and replace a link in the uv cache root for the container's lifetime: it runs as the gateway's user. A separate user for the agent is a follow-up, and so are hash-locked script environments (the build resolves the scripts' dependencies from the index, as `uv run` did before).
 - Releasing the gateway is releasing the image: a site upgrades by moving its digest pin.
 - Supersedes ADR 0033's "the gateway moves later".

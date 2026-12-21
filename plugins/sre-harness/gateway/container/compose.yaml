@@ -5,6 +5,9 @@
 #   .env               the image, the service identity, host paths and the agent (.env.example)
 #   compose.site.yaml  read-only mounts of the site's context repositories, if any
 #   ${SRE_GATEWAY_CONFIG_DIR}/mcp.json   the agent's MCP servers, no tokens (mcp.example.json)
+#   ${SRE_GATEWAY_CONFIG_DIR}/kubeconfig the cluster, with no secret in it: its user reads the token
+#                                        from /run/secrets/kube-token (kubeconfig.example). Empty
+#                                        when the site has no cluster: status says not configured
 #   ${SRE_GATEWAY_SECRETS_DIR}           one file per secret below, owned by the service
 #                                        identity, mode 0400; an unused one is an empty file
 #
@@ -44,9 +47,13 @@ services:
       SRE_GIT_EMAIL: ${SRE_GIT_EMAIL:-sre-harness@users.noreply.github.com}
       # How long the Agent SDK waits for the Claude Code CLI to start (ms; the SDK's floor is 60000).
       CLAUDE_CODE_STREAM_CLOSE_TIMEOUT: ${CLAUDE_CODE_STREAM_CLOSE_TIMEOUT:-180000}
+      # Read-only cluster access (homelabia#624, ADR 0037). Never required: the gateway starts, and
+      # '/sre status' says so, while the API is down.
+      KUBECONFIG: /etc/sre-gateway/kubeconfig
     volumes:
       - ${SRE_GATEWAY_HOME:?}:/var/lib/sre-harness/gateway
       - ${SRE_GATEWAY_CONFIG_DIR:?}/mcp.json:/etc/sre-gateway/mcp.json:ro
+      - ${SRE_GATEWAY_CONFIG_DIR:?}/kubeconfig:/etc/sre-gateway/kubeconfig:ro
     secrets:
       - slack-bot-token
       - slack-app-token
@@ -58,6 +65,7 @@ services:
       - grafana-read-token
       - grafana-mcp-token
       - nagiosgraph-key
+      - kube-token
     # Healthy means connected to Slack: the gateway writes a heartbeat while Socket Mode is up.
     healthcheck:
       test: ["CMD", "sre-gateway", "--healthcheck"]
@@ -95,3 +103,5 @@ secrets:
     file: ${SRE_GATEWAY_SECRETS_DIR:?}/grafana-mcp-token
   nagiosgraph-key:
     file: ${SRE_GATEWAY_SECRETS_DIR:?}/nagiosgraph-key
+  kube-token:
+    file: ${SRE_GATEWAY_SECRETS_DIR:?}/kube-token

@@ -117,7 +117,11 @@ def test_every_secret_has_a_reader():
     by_file = {name for name in secrets if name in launcher}
     # Read by name from SRE_HARNESS_SECRETS_DIR: the site's slo.token_file and graph_proxy key_file.
     token_files = {"grafana-read-token", "nagiosgraph-key"}
-    assert secrets == loaded | by_file | token_files
+    # Read by kubectl, through the kubeconfig's tokenFile (homelabia#624).
+    kubeconfig = (CONTAINER / "kubeconfig.example").read_text(encoding="utf-8")
+    by_kubeconfig = {name for name in secrets if f"tokenFile: /run/secrets/{name}\n" in kubeconfig}
+    assert by_kubeconfig == {"kube-token"}
+    assert secrets == loaded | by_file | token_files | by_kubeconfig
     assert set(compose()["services"]["gateway"]["secrets"]) == secrets
 
 

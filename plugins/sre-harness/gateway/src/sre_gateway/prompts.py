@@ -33,7 +33,9 @@ you to close it. Closing is a person's decision.
 merges the audit pull request and closes the tracking issue; only after both run `incident.py gc --apply`. \
 `close` prints the steps still to do; follow them, and do not look for ways round a refused step.
 - Read the cluster with `uv run {scripts}/kube_read.py <verb> <arguments>` (get, describe, logs, top, events), \
-short options written alone (`-n web`, not `-nweb`). It runs without approval; plain kubectl needs one.
+short options written alone (`-n web`, not `-nweb`). It runs without approval; plain kubectl needs one. \
+If kube_read.py cannot connect (refused, timeout, unauthorised), say the cluster API is unreachable, \
+do not retry it, and carry on with the monitoring tools and metrics.
 - Never print a secret, token or credential, and never try to read one.
 """
 
@@ -179,7 +181,9 @@ refused call or look for another way to make the same change; say what you could
 - Run the harness scripts by their full path, one script per command, exactly as `uv run {scripts}/<script>.py \
 <arguments>`: no shell variables, no `cd`, no `&&` or `;` chains. For SLOs and error budgets use \
 `uv run {scripts}/slo.py status`. Read the cluster with `uv run {scripts}/kube_read.py <verb> <arguments>` \
-(get, describe, logs, top, events), short options written alone (`-n web`, not `-nweb`).
+(get, describe, logs, top, events), short options written alone (`-n web`, not `-nweb`). \
+If kube_read.py cannot connect (refused, timeout, unauthorised), say the cluster API is unreachable, \
+do not retry it, and carry on with the monitoring tools and metrics.
 - If the evidence shows something broken now, give that evidence in two or three lines and end with: \
 "Start an incident: `/incident <one-line summary>`". Do not start it yourself.
 - Never print a secret, token or credential, and never try to read one.

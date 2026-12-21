@@ -457,3 +457,23 @@ async def test_an_id_is_not_used_again_for_another_conversation(state):
     await ask("sre", "second?")
     assert next(iter(gateway.sessions.values())).sid != first
     await gateway.shutdown()
+
+
+# --- the cluster (homelabia#624) ------------------------------------------------------------
+
+
+async def test_status_says_when_no_cluster_is_configured(state):
+    gateway, _c, _t, _log, ask = await started(state, [])
+    assert "Cluster: not configured" in await ask("sre", "status")
+    await gateway.shutdown()
+
+
+async def test_status_says_who_the_gateway_is_on_the_cluster(state, monkeypatch):
+    async def reachable():
+        return "reachable as system:serviceaccount:observability:sre-harness-triage"
+
+    monkeypatch.setattr(commands.cluster, "state", reachable)
+    gateway, _c, _t, _log, ask = await started(state, [])
+    said = await ask("sre", "status")
+    assert "Cluster: reachable as system:serviceaccount:observability:sre-harness-triage" in said
+    await gateway.shutdown()
