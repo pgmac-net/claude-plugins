@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Send the alerting canary notification through cmd.cgi (homelabia#649).
 
-The HTTP replacement for send_alerting_canary.sh, which writes to the command pipe. It asks
-Nagios, as the CGI login --user, to send a custom notification for <host>;alerting-canary.
-Nagios then notifies the canary contact, and the notify scripts record each successful delivery
-for alerting_probe.py to read.
+It replaced send_alerting_canary.sh, which wrote to the command pipe (removed after the
+homelabia#649 cutover soaked). It asks Nagios, as the CGI login --user, to send a custom
+notification for <host>;alerting-canary. Nagios then notifies the canary contact, and the notify
+scripts record each successful delivery for alerting_probe.py to read.
 
 The login is the canary contact's own (nagios-config alerting-canary.cfg), so cmd.cgi accepts
 this one command for this one service and refuses it everywhere else. cmd.cgi answers 200 even

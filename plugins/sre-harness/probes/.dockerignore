@@ -6,4 +6,3 @@
 !healthcheck.py
 !nagios_cgi.py
 !send_alerting_canary.py
-!send_alerting_canary.sh
