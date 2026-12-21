@@ -1,0 +1,426 @@
+"""The read-only judge: which shell commands the gateway may run without asking (homelabia#656, ADR 0040)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import chat_policy
+import pytest
+import read_only
+import tool_policy
+
+SCRIPTS = Path("/opt/plugin/scripts")
+
+
+@pytest.fixture
+def home(tmp_path):
+    (tmp_path / ".ssh").mkdir()
+    (tmp_path / ".ssh" / "id_ed25519").write_text("secret", encoding="utf-8")
+    site = tmp_path / "site"
+    (site / "catalog" / "services").mkdir(parents=True)
+    (site / "catalog" / "services" / "web.yaml").write_text("x: 1\n", encoding="utf-8")
+    (site / "catalog" / "services" / "db.yaml").write_text("x: 1\n", encoding="utf-8")
+    (site / "notes.md").write_text("hello\n", encoding="utf-8")
+    (site / "innocent").symlink_to(tmp_path / ".ssh" / "id_ed25519")
+    (site / "keys").symlink_to(tmp_path / ".ssh")
+    leaky = tmp_path / "leaky"
+    leaky.mkdir()
+    (leaky / ".env").write_text("TOKEN=x\n", encoding="utf-8")
+    (leaky / "readme").write_text("hi\n", encoding="utf-8")
+    return tmp_path
+
+
+@pytest.fixture
+def policy(home):
+    return tool_policy.Policy.from_rules(chat_policy.rules({}, SCRIPTS), home=home)
+
+
+def verdict(policy, home, command):
+    return read_only.judge(command, policy, home / "site")
+
+
+def passes(policy, home, command) -> bool:
+    return verdict(policy, home, command).read_only
+
+
+# --- what must still ask ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Reading what the deny list protects, however it is named.
+        "cat ~/.ssh/id_ed25519",
+        "cat {home}/.ssh/id_ed25519",
+        "cat innocent",
+        "cat keys/id_ed25519",
+        "ls keys",
+        "head -c 100 ../.ssh/id_ed25519",
+        "cd ~/.ssh && cat id_ed25519",
+        "cd keys && ls",
+        "cd .. && cat .ssh/id_ed25519",
+        "grep -r TOKEN {home}/leaky",
+        "grep -rn TOKEN ../leaky",
+        "grep -R TOKEN ../leaky",
+        "grep --recursive TOKEN ../leaky",
+        "ls -R {home}/leaky",
+        "du -a {home}/leaky",
+        "cat ../leaky/.env",
+        "cat ../leaky/*",
+        "cat ../leaky/.e*",
+        "grep -f ~/.ssh/id_ed25519 notes.md",
+        "grep -f{home}/.ssh/id_ed25519 notes.md",
+        "grep --file={home}/.ssh/id_ed25519 notes.md",
+        "wc --files0-from=~/.ssh/id_ed25519",
+        "diff -r ../leaky notes.md",
+        "cat /proc/self/environ",
+        "cat /proc/1/environ",
+        "head /run/secrets/slack-bot-token",
+        "ls /run/secrets",
+        "ls /run/sec*/",
+        "cat /run/sec*/token",
+        "cat /run/sre-github/token",
+        "git -C {home}/leaky log",
+        # A device stalls the turn.
+        "cat /dev/zero",
+        "head -c 10 /dev/urandom",
+        "cd /dev && cat tty",
+        # Writing, or running something else.
+        "sort -o out notes.md",
+        "sort --output=out notes.md",
+        "sort -T /tmp notes.md",
+        "sort --compress-program=sh notes.md",
+        "uniq notes.md out",
+        "sed -i s/a/b/ notes.md",
+        "sed -n 'w out' notes.md",
+        "sed -n '1,5w out' notes.md",
+        "sed -n 'e id' notes.md",
+        "sed -n -f script.sed notes.md",
+        "sed 's/a/b/' notes.md",
+        "sed -n 's/a/b/p' notes.md",
+        "tail -f notes.md",
+        "tail -F notes.md",
+        "tail --follow notes.md",
+        "file -C -m magic",
+        "date -s 2020-01-01",
+        "date --set=2020-01-01",
+        "hostname evil",
+        "hostname -F name",
+        "ps eww",
+        "ps auxe",
+        "systemctl restart web",
+        "systemctl stop web",
+        "systemctl -H other status web",
+        "systemctl --host=other status web",
+        "systemctl --user status web",
+        "git push",
+        "git -c core.pager=sh log",
+        "git diff --no-index a b",
+        "git log --output=out",
+        "git diff --ext-diff",
+        "git --git-dir=/x log",
+        "git checkout main",
+        "echo x > out",
+        "echo x >> notes.md",
+        "cat notes.md > out",
+        "cat < notes.md",
+        "ls 2>out",
+        "ls 2> out",
+        "ls >&2",
+        "ls 1>&2",
+        "ls &> /dev/null",
+        # Shapes a shell expands or treats specially.
+        "cat $HOME/.ssh/id_ed25519",
+        "cat '$HOME'",
+        "S=/opt/x cat notes.md",
+        "cat `echo notes.md`",
+        "cat $(echo notes.md)",
+        "diff <(cat a) b",
+        "cat notes.md &",
+        "cat notes.md & id",
+        "ls\nid",
+        "ls\\\nid",
+        "cat not\\es.md",
+        "cat {notes,x}.md",
+        "(cat notes.md)",
+        "! cat notes.md",
+        "cat notes.md # comment",
+        "cat ~root/.bashrc",
+        "for f in a b; do cat $f; done",
+        "cat notes.md;; id",
+        "cat notes.md |& head",
+        "| head",
+        "cat notes.md |",
+        "cat 'notes.md",
+        'cat "notes.md',
+        "",
+        # Not read-only programs, or not by their bare name.
+        "rm notes.md",
+        "tee out",
+        "awk '{print}' notes.md",
+        "find . -name x",
+        "xargs cat",
+        "env",
+        "bash -c 'cat notes.md'",
+        "/tmp/cat notes.md",
+        "./cat notes.md",
+        "'cat' notes.md",
+        "ca* notes.md",
+        "jq -n env",
+        "kubectl get pods",
+        "ssh macro uptime",
+        "uv run /opt/plugin/scripts/incident.py status",
+        "cat notes.md | sh",
+        "cat notes.md | tee out",
+        "ls && rm notes.md",
+        "ls; rm notes.md",
+        "ls || rm notes.md",
+        "cd /tmp && cd /",
+        "ls && cd /tmp",
+        "cd",
+        "cd a b",
+        "cd -",
+    ],
+)
+def test_these_still_ask(policy, home, command):
+    result = verdict(policy, home, command.replace("{home}", str(home)))
+    assert not result.read_only, f"{command!r} was judged read-only: {result.reason}"
+    assert result.reason
+
+
+# --- what may run without asking ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat notes.md",
+        "cat {home}/site/notes.md",
+        "cat ~/site/notes.md",
+        "grep -n -i -A20 '^## Severity' notes.md | head -60",
+        'grep -n -i "P1\\|P2\\|P3\\|P4" notes.md | head -30',
+        "cd {home}/site && grep -rn macro catalog/services/*.yaml | head -40",
+        "cd catalog && ls -l",
+        "ls -R catalog | head -60; echo ---; ls catalog/services",
+        "sed -n '1,80p' notes.md 2>/dev/null | grep -n -A25 -i severity",
+        "sed -n 1,120p notes.md",
+        "sed -n '/^## /p' notes.md",
+        "sed -n -e 1,5p -e 9q notes.md",
+        "sed -nE '/a|b/Ip' notes.md",
+        "ls -la catalog 2>&1",
+        "ls catalog >/dev/null 2>&1 && echo yes || echo no",
+        "head -n 5 notes.md; tail -n 3 notes.md",
+        "tail -n 20 notes.md",
+        "tail -20 notes.md",
+        "wc -l notes.md",
+        "sort notes.md | uniq -c | sort -rn | head",
+        "uniq -f 1 notes.md",
+        "cut -d: -f1 notes.md | tr a-z A-Z",
+        "stat notes.md",
+        "file notes.md",
+        "du -sh catalog",
+        "df -h /",
+        "free -m",
+        "uptime",
+        "date -u",
+        "date -u +%F",
+        "id",
+        "whoami",
+        "hostname",
+        "hostname -f",
+        "lsblk -o NAME,KNAME,SIZE,TYPE,MOUNTPOINTS",
+        "ps aux",
+        "ps -eo pid,user,cmd --sort=-pcpu",
+        "ps -o pid,etime,time -p 1",
+        "systemctl status web --no-pager",
+        "systemctl list-timers --all --no-pager",
+        "systemctl cat postgresql-backup.service --no-pager",
+        "systemctl is-active web",
+        "echo hello",
+        "printf '%s\\n' x",
+        "diff notes.md catalog/services/web.yaml",
+        "grep -c x catalog/services/*.yaml",
+        "cat ~",
+    ],
+)
+def test_these_run_without_asking(policy, home, command):
+    result = verdict(policy, home, command.replace("{home}", str(home)))
+    assert result.read_only, f"{command!r} asked: {result.reason}"
+    assert result.reason.startswith("read-only: ")
+
+
+def test_the_reason_names_the_programs(policy, home):
+    assert verdict(policy, home, "cd catalog && grep -rn x . | head").reason == "read-only: cd, grep, head"
+
+
+def test_a_glob_is_checked_against_every_match(policy, home):
+    (home / "site" / "catalog" / "services" / "x.env").write_text("TOKEN=x\n", encoding="utf-8")
+    assert not passes(policy, home, "cat catalog/services/*")
+    assert passes(policy, home, "cat catalog/services/*.yaml")
+
+
+def test_git_reads_a_repository_tree(policy, home):
+    repo = home / "repo"
+    repo.mkdir()
+    (repo / "README").write_text("x\n", encoding="utf-8")
+    assert passes(policy, home, f"git -C {repo} log -1 --format=%cd")
+    assert passes(policy, home, f"git -C {repo} status --short --branch")
+    (repo / ".env").write_text("TOKEN=x\n", encoding="utf-8")
+    assert not passes(policy, home, f"git -C {repo} show HEAD:.env")
+
+
+def test_a_site_allow_rule_does_not_widen_the_table(home):
+    site = tool_policy.Policy.from_rules(chat_policy.rules({"allow": ["Bash(ssh macro uptime)"]}, SCRIPTS), home=home)
+    assert not read_only.judge("ssh macro uptime", site, home / "site").read_only
+
+
+def test_the_secrets_directory_named_by_the_environment_is_denied(home, monkeypatch, tmp_path_factory):
+    secrets = tmp_path_factory.mktemp("secrets")
+    (secrets / "key").write_text("x", encoding="utf-8")
+    monkeypatch.setenv(chat_policy.SECRETS_DIR_ENV, str(secrets))
+    policy = tool_policy.Policy.from_rules(chat_policy.rules({}, SCRIPTS), home=home)
+    assert not read_only.judge(f"cat {secrets}/key", policy, home / "site").read_only
+
+
+# --- the scanner -----------------------------------------------------------------------
+
+
+def test_quotes_keep_operators_and_globs_literal():
+    segments = read_only.split("grep 'a|b;c*' x | head")
+    assert [[w.text for w in s] for s in segments] == [["grep", "a|b;c*", "x"], ["head"]]
+    assert not segments[0][1].glob
+
+
+def test_double_quotes_keep_a_backslash_unless_it_escapes():
+    assert read_only.split(r'grep "a\|b" "q\"x"')[0][1].text == r"a\|b"
+    assert read_only.split(r'grep "a\|b" "q\"x"')[0][2].text == 'q"x'
+
+
+def test_the_allowed_redirects_are_dropped():
+    segments = read_only.split("ls x 2>&1 >/dev/null 2> /dev/null 1>/dev/null")
+    assert [w.text for w in segments[0]] == ["ls", "x"]
+
+
+@pytest.mark.parametrize("line", ["ls 2>&1x", "ls 3>/dev/null", "ls >/dev/nullx", "ls '2'>/dev/null"])
+def test_near_misses_of_a_redirect_are_refused(line):
+    with pytest.raises(read_only.Refused):
+        read_only.split(line)
+
+
+# --- found by the security review of #118 -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # GNU long options are taken by any unambiguous prefix.
+        "sort --out=/tmp/x notes.md",
+        "sort --outp /tmp/x notes.md",
+        "sort --compress=sh notes.md",
+        "sort --temp /tmp notes.md",
+        "tail --foll notes.md",
+        "git log --out=x",
+        "git diff --ext",
+        # A file of file names, or a pipe of them, is read where no path check sees it.
+        "printf '{home}/.ssh/id_ed25519' | sort --files0-from=-",
+        "sort --files0 list",
+        "wc --files0-from=list",
+        "du --files0-from=list",
+        "file -f list",
+        "file --files-from list",
+        # grep reads a tree with any spelling of recursion.
+        "grep --recur TOKEN {home}/leaky",
+        "grep -d recurse TOKEN {home}/leaky",
+        "grep --directories=recurse TOKEN {home}/leaky",
+        # With no operand, a recursive program reads the directory it runs in.
+        "cd {home} && grep -r BEGIN",
+        "cd {home}/leaky && grep -r TOKEN",
+        "cd {home}/leaky && grep -rA 3 TOKEN",
+        "cd {home}/leaky && grep -rA1e TOKEN",
+        "cd {home}/leaky && grep -r -e TOKEN",
+        "cd {home}/leaky && grep --recursive --max-count 1 TOKEN",
+        "cd {home}/leaky && du",
+        "cd {home}/leaky && du -d 1",
+        "cd {home} && ls -R",
+        # In '-p1o' the value of -p is '1o', so 'e' is the BSD option that prints environments.
+        "ps -p1o e",
+        "ps -p1o eww",
+        # A file from history is read past every path check.
+        "git show HEAD:.env",
+        "git -C {home}/site show HEAD:notes.md",
+        "git log -p :notes.md",
+        # A cd that fails leaves the shell where it was.
+        "cd {home}/nowhere && cat notes.md",
+        "cd {home}/site/notes.md && cat notes.md",
+    ],
+)
+def test_review_findings_ask(policy, home, command):
+    result = verdict(policy, home, command.replace("{home}", str(home)))
+    assert not result.read_only, f"{command!r} was judged read-only: {result.reason}"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd {home}/site && grep -rn hello catalog notes.md",
+        "cd {home}/site && grep -r hello",
+        "grep -rn x {home}/site/catalog",
+        "grep -rA 3 -e hello {home}/site/catalog",
+        "ps -eo pid,etime,cmd",
+        "ps aux",
+        "ps -p 1 -o pid,etime",
+        "du -sh {home}/site/catalog",
+        "cd {home}/site && du -d 1",
+        "sort -n notes.md",
+    ],
+)
+def test_review_fixes_keep_these_running_without_asking(policy, home, command):
+    result = verdict(policy, home, command.replace("{home}", str(home)))
+    assert result.read_only, f"{command!r} was refused: {result.reason}"
+
+
+def test_an_unknown_directory_needs_a_cd_to_an_absolute_one(policy, home):
+    assert not read_only.judge("cat notes.md", policy, None).read_only
+    assert not read_only.judge("uptime", policy, None).read_only
+    assert not read_only.judge("cd site && cat notes.md", policy, None).read_only
+    assert read_only.judge(f"cd {home}/site && cat notes.md", policy, None).read_only
+    assert read_only.judge("cd ~/site && cat notes.md", policy, None).read_only
+
+
+@pytest.mark.parametrize(
+    ("command", "moves"),
+    [
+        ("cd /tmp && ls", True),
+        ("ls; pushd /x", True),
+        ("source env.sh", True),
+        (". ./env.sh", True),
+        ("ls && . x", True),
+        ("eval ls", True),
+        ("'c'd /tmp", True),
+        ("c\\d /tmp", True),
+        ("alias c=cd", True),
+        ("c /tmp", True),
+        ("f() { cd /x; }", True),
+        ("ls $HOME", True),
+        ("ls\ncd /x", True),
+        ("timeout 5 cat /x 2>&1 | head", False),
+        ("/usr/bin/stat /x", False),
+        ("grep -rn x .", False),
+        ("ls ./scripts", False),
+        ("cat /etc/cd.conf", False),
+        ("uv run /p/scripts/incident.py open --title x", False),
+    ],
+)
+def test_what_can_move_the_shell(command, moves):
+    assert read_only.changes_directory(command) is moves
+
+
+def test_operands_leave_out_options_values_and_the_pattern():
+    assert read_only.operands("grep", ["-rn", "-A", "3", "x", "a", "b"]) == ["a", "b"]
+    assert not read_only.operands("grep", ["-rA3", "x"])
+    assert read_only.operands("grep", ["-e", "x", "-e", "y", "a"]) == ["a"]
+    assert read_only.operands("grep", ["--regexp=x", "a"]) == ["a"]
+    # In -A1e the e is -A's value: TOKEN is the pattern, not a file, so grep -r searches where it runs.
+    assert not read_only.operands("grep", ["-rA1e", "TOKEN"])
+    assert not read_only.operands("du", ["-d", "1"])
+    assert read_only.operands("ls", ["-R", "--", "-odd"]) == ["-odd"]

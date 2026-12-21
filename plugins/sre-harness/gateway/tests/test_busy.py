@@ -156,7 +156,12 @@ async def test_a_running_turn_is_busy_and_clears_when_it_ends(state):
 
 
 async def test_a_pending_approval_is_busy_and_clears_when_answered(state):
-    script = [[Text("blast radius is web only."), ("ask", "Bash", {"command": "touch x"}, "t-9")]]
+    script = [
+        [
+            Text("blast radius is web only."),
+            ("ask", "Bash", {"command": "touch x", "description": "test: why it runs here"}, "t-9"),
+        ]
+    ]
     gateway, chat, _t, _records, session, _log = await opened(state, script)
     await gateway.on_message(Incoming(session.conv.channel, OWNER, "fix it", "50.0"))
     await settle()

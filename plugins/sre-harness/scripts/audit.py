@@ -415,9 +415,13 @@ def cmd_record(args: argparse.Namespace, state: dict[str, Any], _doc: dict[str, 
     return 0
 
 
-CHAT_OUTCOMES = ("approved", "denied", "expired", "refused")
-# Outcomes no person gave: a request that timed out, or a call the session's policy refused without asking.
-UNATTENDED_OUTCOMES = ("expired", "refused")
+CHAT_OUTCOMES = ("approved", "denied", "expired", "refused", "auto-approved")
+# Outcomes no person gave: a request that timed out, a call the session's policy refused without asking, or
+# one the gateway judged read-only and ran without asking (homelabia#656, ADR 0040).
+UNATTENDED_OUTCOMES = ("expired", "refused", "auto-approved")
+# The event each outcome is written as. Only "approval" ever credits a mutation (unauthorised_mutations), so a
+# call judged read-only that turned out to change something is still reported.
+OUTCOME_EVENTS = {"approved": "approval", "auto-approved": "auto_approval"}
 
 
 @dataclass(frozen=True)
@@ -445,8 +449,8 @@ def record_chat_decision(incident_id: str, decision: ChatDecision) -> dict[str, 
         raise ValueError(f"outcome must be one of {CHAT_OUTCOMES}")
     if decision.outcome not in UNATTENDED_OUTCOMES and not decision.approver:
         raise ValueError("an approval or denial needs the approver's identity")
-    if decision.outcome == "refused" and decision.approver:
-        raise ValueError("a refusal by policy names no approver")
+    if decision.outcome in ("refused", "auto-approved") and decision.approver:
+        raise ValueError("a decision by policy names no approver")
     if audit_hook.is_closed(incident_id):
         raise SiteError(closed_message(incident_id))
     env_values = redact.env_secrets(extra_names=audit_hook.credential_names(incident_id))
@@ -458,7 +462,7 @@ def record_chat_decision(incident_id: str, decision: ChatDecision) -> dict[str, 
         "incident": incident_id,
         "capture": "gateway",
         "via": "chat",
-        "event": "approval" if decision.outcome == "approved" else "denial",
+        "event": OUTCOME_EVENTS.get(decision.outcome, "denial"),
         "outcome": decision.outcome,
         "tool": decision.tool,
         "tool_use_id": decision.tool_use_id[:128],

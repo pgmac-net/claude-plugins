@@ -140,6 +140,15 @@ def test_request_shows_the_command_literally_and_the_description_apart():
     assert all(view.summary not in str(block) for block in blocks if block["type"] == "section")
 
 
+def test_a_request_with_no_statement_and_no_description_says_so():
+    view = ApprovalView("r1", "Edit", "{}", None, 300)
+    header = slack._request_blocks(view, "", buttons=True)[0]["text"]["text"]  # pylint: disable=protected-access
+    assert "No statement of intent was given." in header
+    with_link = ApprovalView("r1", "Edit", "{}", "https://chat.example.com/x", 300)
+    header = slack._request_blocks(with_link, "", buttons=True)[0]["text"]["text"]  # pylint: disable=protected-access
+    assert "No statement" not in header and "statement of the command" in header
+
+
 def test_closed_request_has_no_buttons():
     view = ApprovalView("r1", "Bash", "touch x", None, 300)
     blocks = slack._request_blocks(view, "Approved by someone.", buttons=False)  # pylint: disable=protected-access

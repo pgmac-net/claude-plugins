@@ -20,6 +20,12 @@ existing one) before any diagnosis.
 Before calling such a command, write one message giving the exact command and its blast radius: the request \
 links to that message. Then call it once. A refusal or an expired request means do not run it; ask again in \
 the channel if it is still needed.
+- Give every shell call a description that says what it is for and what it changes. The approver reads it \
+beside the command; a call that may need an approval and has none is refused, and you must ask again with one.
+- Shell reads run without asking when every command in the line is a plain read (cat, grep, head, tail, ls, \
+sed -n, wc, sort, git log/show/status/diff, systemctl status/cat and similar) joined only by |, &&, || or ;, \
+optionally after one cd to an absolute directory, with paths written in full and no variable, substitution \
+or redirect other than to /dev/null. Each is posted to the channel and recorded. Anything else is decided as before.
 - Run the harness scripts by their full path, one script per command, exactly as `uv run {scripts}/<script>.py \
 <arguments>`: no shell variables, no `cd`, no `&&` or `;` chains. Written that way they run without approval; \
 any other form stops at an approval request, and none can be given before the record exists.
@@ -180,6 +186,10 @@ This is a QUESTION, not an incident:
 - Do not use the start-incident skill and do not open, attach to or write any incident record or timeline.
 - You may only read. Every call outside the read-only allow-list is refused without asking anyone. Do not retry a \
 refused call or look for another way to make the same change; say what you could not check.
+- Shell reads run without asking when every command in the line is a plain read (cat, grep, head, tail, ls, \
+sed -n, wc, sort, git log/show/status/diff, systemctl status/cat and similar) joined only by |, &&, || or ;, \
+optionally after one cd to an absolute directory, with paths written in full and no variable, substitution \
+or redirect other than to /dev/null. Each is posted to the channel and recorded. Anything else is decided as before.
 - Run the harness scripts by their full path, one script per command, exactly as `uv run {scripts}/<script>.py \
 <arguments>`: no shell variables, no `cd`, no `&&` or `;` chains. For SLOs and error budgets use \
 `uv run {scripts}/slo.py status`. Read the cluster with `uv run {scripts}/kube_read.py <verb> <arguments>` \

@@ -168,7 +168,13 @@ async def test_tool_calls_change_the_label(state):
 
 
 async def test_approval_wait_clears_typing_and_says_so(state):
-    script = [[Text("I will restart web."), ("ask", "Bash", {"command": "touch x"}, "t-9"), Text("Done.")]]
+    script = [
+        [
+            Text("I will restart web."),
+            ("ask", "Bash", {"command": "touch x", "description": "test: why it runs here"}, "t-9"),
+            Text("Done."),
+        ]
+    ]
     gateway, chat, _t, _r, session, _log = await opened(state, script)
     await gateway.on_message(Incoming(session.conv.channel, OWNER, "fix it", "50.0"))
     await settle()

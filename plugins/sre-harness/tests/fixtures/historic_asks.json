@@ -1,0 +1,1332 @@
+[
+ {
+  "command": "for t in 1796111209 1796110968 1795225557 1795208524 1795220890 1795191124; do date -u -d @$t +'x'; done; date -u -d 'x' +'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "S=sitename14/example/claude-plugins/plugins/sre-harness/scripts\n…",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh issue close 14 --repo example-net/sre-catalog --reason completed",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run sitename14/example/claude-plugins/plugins/sre-harness/scripts/audit.py commit",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "kubectl get nodes",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "touch /tmp/sre-gateway-drill-expired",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "touch /tmp/sre-gateway-drill-denied",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh issue close 15 --repo example-net/sre-catalog",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run sitename14/example/claude-plugins/plugins/sre-harness/scripts/audit.py commit --help",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ssh hostb 'x' > sitename14/incident-evidence/catalog-173/hostb-sa08.txt",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "LC_ALL=C sar -A -f /var/log/sysstat/sa08 > sitename14/incident-evidence/catalog-173/hostb-sa08.txt",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sargraph list sitename14/incident-evidence/catalog-173/hostb-sa08.txt | grep -E 'x' | head -40",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sargraph graph sitename14/incident-evidence/catalog-173/hostb-sa08.txt -m 'x' -m 'x' -m 'x' -m 'x' -m 'x' --from 00:00 --to 06:30 --title 'x' -o sitename14/incident-evidence/catalog-173/hostb-sar-sda.png -o sitename14/incident-evidence/catalog-173/hostb-sar-sda.svg",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ssh wazuh-indexer 'x' > sitename14/incident-evidence/catalog-176/wazuh-indexer-sa08.txt",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ssh wazuh-indexer 'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ssh wazuh-indexer 'x' > sitename14/incident-evidence/catalog-176/wazuh-indexer-sa07.txt",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sargraph list sitename14/incident-evidence/catalog-176/wazuh-indexer-sa07.txt | grep 'x' | grep -v loop; head -3 sitename14/incident-evidence/catalog-176/wazuh-indexer-sa07.txt",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sargraph list sitename14/incident-evidence/catalog-176/wazuh-indexer-sa07.txt | grep 'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sargraph graph sitename14/incident-evidence/catalog-176/wazuh-indexer-sa07.txt -m 'x' -m 'x' -m 'x' -m 'x' -m 'x' --from 2026-12-07T14:00 --title 'x' -o sitename14/incident-evidence/catalog-176/wazuh-indexer-disk-today.png -o sitename14/incident-evidence/catalog-176/wazuh-indexer-disk-today.svg",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run sitename14/example/claude-plugins/plugins/sre-harness/scripts/chart.py note $(sha256sum sitename14/incident-evidence/catalog-176/wazuh-indexer-disk-today.png | cut -c1-64) --incident catalog-176 --title 'x' --source 'x' --how 'x' --shows 'x' --conclusion 'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "kubectl --context sitename3 get nodes",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "date -u; date; echo ---; ls ~/incident-evidence 2>&1 | head",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "mkdir -p ~/incident-evidence/catalog-191 && uv run /opt/sre-harness/plugin/scripts/chart.py nagios hostb 'x' --period month --incident catalog-191 -o ~/incident-evidence/catalog-191/hostb-root-partition-month.png",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls -l [REDACTED:env SRE_HARNESS_SECRETS_DIR]/nagiosgraph-key 2>&1; id",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/kube_read.py get nodes 2>&1 | head -40",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "command -v sargraph; ls ~/.local/bin 2>&1 | head; ls /var/log/sysstat /var/log/sa 2>&1 | head",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls -R /var/lib/sre-harness/gateway/example/sre-catalog/catalog | head -60; echo ---; ls /var/lib/sre-harness/gateway/example/sre-catalog/procedures /var/lib/sre-harness/gateway/example/sre-catalog",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "ls /var/lib/sre-harness/gateway/example/sre-catalog/catalog/services /var/lib/sre-harness/gateway/example/sre-catalog/catalog/systems; echo ---; grep -rl \"hostb\" /var/lib/sre-harness/gateway/example/sre-catalog/catalog/services /var/lib/sre-harness/gateway/example/sre-catalog/catalog/generated/hosts 2>/dev/null",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rn 'x' catalog/services/*.yaml | head -40",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/slo.py status --service component:monitoring; echo ===; uv run /opt/sre-harness/plugin/scripts/slo.py status --service component:n8n; echo ===; uv run /opt/sre-harness/plugin/scripts/slo.py status --service component:security-scanning",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls ~/example/incidents/src/runbooks 2>&1 | head -50",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rln 'x' catalog/services/ ; echo ---; grep -rn 'x' catalog/systems/*.yaml | head",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/chart.py prom 'x' --since 14d --title 'x' --incident catalog-191 -o ~/incident-evidence/catalog-191/hostb-root-free-pct.png 2>&1 | tail -5",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/chart.py prom 'x' --since 7d --title 'x' --incident catalog-191 -o ~/incident-evidence/catalog-191/hostb-root-free-pct.png 2>&1 | tail -5",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "for e in 1797505200 1797508800 1797512400 1797516000 1797773690000 1797508477; do s=$((e/1000)); echo 'x'; done",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "for e in 1797505200 1797508800 1797512400 1797516000 1797773690; do echo 'x'; done; echo now=$(TZ=Australia/Brisbane date 'x')",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd ~/example/incidents 2>/dev/null && git log -1 --format='x' --date=iso; echo ---; ls src/runbooks | grep -iE 'x' ; echo ---; grep -rilE 'x' src/runbooks | head",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/chart.py --help 2>&1 | head -40",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "for e in 1796453453 1795994147 1797508477 1797773690; do echo 'x'; done; echo ---; grep -n 'x' /var/lib/sre-harness/gateway/example/sre-catalog/catalog/services/security-scanning.yaml",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sed -n '1,80p' ~/example/incidents/src/doc-templates/pir-template.md 2>/dev/null | grep -n -A25 -i \"severity\"",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -n -i -A20 \"^## Severity\" ~/example/incidents/src/doc-templates/pir-template.md | head -60",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -n -i \"P1\\|P2\\|P3\\|P4\" ~/example/incidents/src/doc-templates/pir-template.md | head -30",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -rn -i \"disk\\|space\" ~/example/incidents/src/runbooks/index.md | head -20",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "ls /var/lib/sre-harness/gateway/example/sre-catalog/slo/ 2>&1; grep -rn \"freeze\" /var/lib/sre-harness/gateway/example/sre-catalog/slo/* 2>/dev/null | head",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "python3 -c 'x' 2>&1",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && for f in dns security-scanning; do echo 'x'; grep -n 'x' catalog/services/$f.yaml; done; echo ---; grep -rn -i 'x' analyses/stpa/cluster-storage.md | head -20",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sed -n '1,60p' /opt/sre-harness/plugin/skills/start-incident/references/assist.md",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -n \"dependsOn\" -A12 /var/lib/sre-harness/gateway/example/sre-catalog/catalog/services/dns.yaml | head -20; echo ---; grep -o \"slo_[a-z_]*\" /var/lib/sre-harness/gateway/example/sre-catalog/slo/rules.yaml | sort -u | head -20",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "cd /opt/sre-harness/plugin/skills/start-incident/references && wc -l *.md && cat incident-record.md",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/assist.py severity --impact 'x' --affected 'x' 2>&1 | tail -20",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/assist.py runbooks --symptoms 'x' 2>&1 | tail -20",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls -la /tmp/ 2>&1 | head -30; echo ---; ls -la ~/incident-evidence/catalog-191/ 2>&1",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/chart.py nagios hostb 'x' --period month --incident catalog-191 -o ~/incident-evidence/catalog-191/hostb-root-partition-month.png; echo 'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/chart.py prom 'x' --since 7d --title 'x' --incident catalog-191 -o ~/incident-evidence/catalog-191/hostb-root-free-pct-7d.png; echo 'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "grep -rn -ilE \"disk space|free space|root partition|disk full\" ~/example/incidents/src/runbooks/*.md | head",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -n -iE \"disk space|free space|root partition|disk full\" /var/lib/sre-harness/gateway/example/incidents/src/runbooks/security-scanning-coverage-stale.md",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -rn \"hostb\" /var/lib/sre-harness/gateway/example/sre-catalog/catalog/generated/checks/monitored-micro.yaml 2>/dev/null | head; echo ---; ls /var/lib/sre-harness/gateway/example/sre-catalog/procedures/scripts",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "python3 -c \"\n…",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "python3 -c 'x' 2>&1; uv run --with pillow python3 -c 'x' 2>&1 | tail -2",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "python3 /tmp/px.py /var/lib/sre-harness/gateway/incident-evidence/catalog-191/hostb-root-partition-month.png | cut -c1-700",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "python3 /tmp/c1.py /var/lib/sre-harness/gateway/incident-evidence/catalog-191/hostb-root-partition-month.png; echo ===; python3 /tmp/c1.py /var/lib/sre-harness/gateway/incident-evidence/catalog-191/hostb-root-free-pct-7d.png",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "python3 /tmp/g1.py",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "python3 /tmp/g2.py /var/lib/sre-harness/gateway/incident-evidence/catalog-191/hostb-root-partition-month.png 0:211 2 | cut -c1-350",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "python3 /tmp/g3.py",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "python3 /tmp/g4.py | head -80",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "python3 /tmp/g5.py",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "python3 /tmp/g6.py",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "for e in 1797508477 1797505200 1797514200; do echo 'x'; done",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls -la /var/lib/sre-harness/gateway/incident-evidence/catalog-191/; find / -name 'x' -not -path 'x' 2>/dev/null | head",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls ~/; ls /var/lib/sre-harness/gateway/ 2>&1 | head -20",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/chart.py page --incident catalog-191 2>&1 | head -60",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/timeline.py export --incident catalog-191 2>&1 | tail -60",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/share.py --help 2>&1 | head -30; echo ===; uv run /opt/sre-harness/plugin/scripts/timeline.py --help 2>&1 | head -40",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls /opt/sre-harness/plugin/scripts/",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/timeline_graphic.py --help 2>&1 | head -40",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/timeline_graphic.py render --help 2>&1 | head -40",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/timeline_graphic.py render --incident catalog-191 -o ~/incident-evidence/catalog-191/timeline.png 2>&1 | tail -5",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls -l /var/lib/sre-harness/gateway/incident-evidence/catalog-191/",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -n \"timeline\" /opt/sre-harness/plugin/scripts/chart_records.py | head -20; echo ===; grep -rn \"timeline_graphic\\|timeline.png\" /opt/sre-harness/plugin/scripts/audit.py | head -20",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -rn \"timeline_graphic\\|timeline graphic\\|timeline.png\" /opt/sre-harness/plugin/skills/ /opt/sre-harness/plugin/scripts/*.py 2>/dev/null | grep -v \"^/opt/sre-harness/plugin/scripts/timeline_graphic.py\" | head -30",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "sed -n '40,90p' /opt/sre-harness/plugin/scripts/chat_policy.py",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -n \"timeline\\|kind\\|def \\|shared\" /opt/sre-harness/plugin/scripts/share.py | head -40",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -n \"chart_records\\|record\\|import\" /opt/sre-harness/plugin/scripts/timeline_graphic.py | head -30",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "sed -n 1,120p /opt/sre-harness/plugin/scripts/timeline_graphic.py",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "sed -n 300,400p /opt/sre-harness/plugin/scripts/timeline_graphic.py",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "ls -la /var/lib/sre-harness/gateway/ 2>/dev/null; ls -la ~/.local/state 2>/dev/null | head; ls /var/lib/sre-harness/gateway/example/sre-catalog/audit 2>/dev/null | head",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -rn \"timeline\" /opt/sre-harness/plugin/scripts/incident.py | head -40",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "find ~/.local/state/sre-harness -maxdepth 3 2>/dev/null | head -40; echo ===; find ~/.local/state/sre-harness -name 'x' 2>/dev/null | head -20",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "grep -rn \"timeline\\|kind\" /opt/sre-harness/plugin/scripts/chart_records.py | head -40",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -rn \"timeline\" /opt/sre-harness/plugin/scripts/chart_records.py /opt/sre-harness/plugin/scripts/audit.py /opt/sre-harness/plugin/scripts/incident_summary.py | head -30",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "sed -n 80,110p /opt/sre-harness/plugin/gateway/src/sre_gateway/harness.py; echo ===; sed -n 200,240p /opt/sre-harness/plugin/gateway/src/sre_gateway/timeline_image.py",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "sed -n 1,200p /opt/sre-harness/plugin/gateway/src/sre_gateway/timeline_image.py",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "ls -lt /var/lib/sre-harness/gateway/.local/state/sre-harness/gateway/ 2>/dev/null | head -20; find / -name 'x' -newermt 'x' -not -path 'x' -not -path 'x' 2>/dev/null | head -10",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "grep -n \"def \\|jsonl\\|records_path\\|STATE\\|glob\" /opt/sre-harness/plugin/scripts/chart_records.py | head -40",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "sed -n 40,130p /opt/sre-harness/plugin/scripts/chart_records.py",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "sed -n 254,350p /opt/sre-harness/plugin/scripts/chart_records.py",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "sed -n 188,254p /opt/sre-harness/plugin/scripts/chart_records.py; echo ===; ls -la ~/.local/state/sre-harness/charts/catalog-191/ 2>/dev/null",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls ~/.local/state/sre-harness/images/catalog-191/; echo ===; ls ~/.local/state/sre-harness/charts/catalog-191/",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd ~/.local/state/sre-harness && ls images/catalog-191/ | sed 'x' | sort > /tmp/img.txt && ls charts/catalog-191/*.json | xargs -n1 basename | sed 'x' | sort > /tmp/rec.txt && python3 -c \"\n…",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "grep -n \"def cmd_list\" -A 40 /opt/sre-harness/plugin/scripts/chart.py",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "python3 - <<'x'\n…",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd /opt/sre-harness/plugin/scripts && python3 -c \"\n…",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "grep -n \"unlink\\|remove\\|delete\\|prune\" /opt/sre-harness/plugin/scripts/chart_records.py /opt/sre-harness/plugin/scripts/chart.py | head -20",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "sed -n 398,470p /opt/sre-harness/plugin/scripts/chart_records.py",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "ls -l ~/.local/state/sre-harness/charts/catalog-191/ | grep -i d21d",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "grep -n \"def \\|charts\" /opt/sre-harness/plugin/scripts/state_gc.py | head -40",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -n \"chart\" /opt/sre-harness/plugin/scripts/audit.py | head -40",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/chart.py list --incident catalog-191 | python3 -c 'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/chart.py page --incident catalog-191 | tail -40",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "grep -n \"rm \\|DELE\\|deny\\|DENY\\|Protected\\|state\" /opt/sre-harness/plugin/scripts/shell_mutations.py | head -40",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "sed -n 781,815p /opt/sre-harness/plugin/scripts/audit.py",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "rm /var/lib/sre-harness/gateway/.local/state/sre-harness/charts/catalog-191/d21d2e3cdda4ca9b6892bbc6a341c2d43fbfd4cf4b8cf297aa2087a7a4bb05bc.json",
+  "auto_approved": false,
+  "mutates": true
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/incident.py show --incident catalog-191 2>&1 | head -40",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/incident.py status --incident catalog-191 2>&1 | head -40",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "grep -rn -i \"drill\" /var/lib/sre-harness/gateway/example/sre-catalog/procedures/*.md | head -20",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -rn -i \"drill\" /var/lib/sre-harness/gateway/example/sre-catalog/site.yaml /var/lib/sre-harness/gateway/example/sre-catalog/procedures/README.md /var/lib/sre-harness/gateway/example/sre-catalog/CONTEXT.md 2>/dev/null | head -30",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -rn -i \"drill\" /var/lib/sre-harness/gateway/example/sre-catalog/procedures/review-pir.md /var/lib/sre-harness/gateway/example/sre-catalog/procedures/review-action-items.md /var/lib/sre-harness/gateway/example/sre-catalog/CONTEXT.md | head -30",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/audit.py show --incident catalog-191 2>&1 | tail -20",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls /var/lib/sre-harness/gateway/example/sre-catalog/audit/ | head -30",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/timeline.py export --incident catalog-191 2>&1 | tail -12",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/audit.py verify --incident catalog-191 2>&1 | tail -40",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/audit.py verify --incident catalog-191 2>&1 | python3 -c \"\n…",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cat /var/lib/sre-harness/gateway/example/sre-catalog/audit/README.md",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "ls ~/.local/state/sre-harness/ ; echo ===; ls ~/example/ 2>&1; echo ===; ls /var/lib/sre-harness/gateway/example/sre-catalog/audit/*.charts.md | tail -10",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "for f in ~/.local/state/sre-harness/incidents/*.json; do python3 -c \"\n…",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "for f in ~/.local/state/sre-harness/retired/*.json; do python3 -c \"\n…",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls ~/example/incidents/src/incidents/ | tail -20; echo ===; grep -rln \"drill\" ~/example/incidents/src/incidents/*.md 2>/dev/null | head",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "sed -n 1,60p /var/lib/sre-harness/gateway/example/sre-catalog/procedures/review-action-items.md",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/timeline.py export --incident catalog-191 2>&1 | tail -6",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "grep -n \"def cmd_close\" -A 30 /opt/sre-harness/plugin/scripts/incident.py",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "ls /var/lib/sre-harness/gateway/example/sre-catalog/reports/ 2>/dev/null | head; echo ===; find /var/lib/sre-harness/gateway/example/sre-catalog -iname 'x' | head -20",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/timeline.py export --incident catalog-191 2>&1 | grep -E 'x' | head",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls /var/lib/sre-harness/gateway/example/sre-catalog/audit/ | grep -E 'x'; echo ===; cd /var/lib/sre-harness/gateway/example/sre-catalog && git log --oneline -15 -- audit/ | cat",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rn -i 'x' CONTEXT.md docs/*.md 2>/dev/null | head -30",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && head -3 audit/catalog-179.jsonl | python3 -c \"\n…",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rln 'x' --exclude-dir=audit . 2>/dev/null | head -20",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rn -i 'x' --include='x' . 2>/dev/null | grep -v 'x' | head -30",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "grep -rn -i \"drill\" /opt/sre-harness/plugin/docs/*.md /opt/sre-harness/plugin/CONTEXT.md 2>/dev/null | head -30",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "sed -n 225,250p /opt/sre-harness/plugin/CONTEXT.md; echo ===; grep -n \"drill\" /opt/sre-harness/plugin/CONTEXT.md | head -20",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "uv run /opt/sre-harness/plugin/scripts/audit.py commit --incident catalog-191 2>&1 | tail -20",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls ~/example 2>/dev/null; echo ---; ls ~/example/sitename13 2>/dev/null | head -40",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "echo $HOME; ls -d ~/example/sitename13; readlink -f ~/example/sitename13",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls /opt/sre-harness/plugin/scripts/ | head -80; echo ---; ls /opt/sre-harness/plugin/docs 2>/dev/null | head -40",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "cd /opt/sre-harness/plugin && head -60 scripts/github_app.py",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd /opt/sre-harness/plugin && grep -n 'x' scripts/audit.py | head -60",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && git log --oneline -12 -- audit/ | cat; echo === ; ls -la audit/ | tail -20",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls /opt/sre-harness/plugin/docs/adr/; echo ===; grep -rn \"623\\|sign\" /opt/sre-harness/plugin/docs/adr/0038* 2>/dev/null | head -40",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && git log -3 --format='x' -- audit/ | cat; echo ===; git log --oneline -5 | cat; echo === ; git remote -v; echo === ; git cat-file -p 1e49b8e | head -20",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "which gh git openssl; ls /usr/local/bin/gh /usr/local/libexec/gh 2>/dev/null; ls /run/sre-github 2>/dev/null",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh api repos/example-net/sre-catalog/commits/1e49b8ecdaf460ece590aab7d50bc94832debd0c --jq 'x' 2>&1 | head -30",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh api repos/example-net/sre-catalog/pulls/192 --jq 'x' 2>&1 | head -20",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh api repos/example-net/sre-catalog/pulls/192/commits --jq 'x' 2>&1 | head -40",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "for n in 192 180 177 174 170 167 164; do echo 'x'; gh api repos/example-net/sre-catalog/pulls/$n/commits --jq 'x' 2>&1 | head -5; done",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd /opt/sre-harness/plugin && cat .claude-plugin/plugin.json 2>/dev/null | head -20; grep -n 'x' pyproject.toml; git -C /opt/sre-harness/plugin log --oneline -3 2>&1 | cat",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh api repos/example-net/sre-catalog/rulesets --jq 'x' 2>&1 | head",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd /opt/sre-harness/plugin && sed -n 740,830p scripts/audit.py",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cat [REDACTED:env SRE_GITHUB_TOKEN_FILE].json 2>&1 | head -20; echo ===; ls -l /run/sre-github/ 2>&1",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh api repos/example-net/sre-catalog/rulesets 2>&1 | head -40; echo 'x'; gh api repos/example-net/sre-catalog/rules/branches/main 2>&1 | head -60",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog/audit && python3 - <<'x'\n…",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh api -X GET search/commits -f q='x' --jq 'x' 2>&1 | head -5; echo 'x'; gh api repos/example-net/sre-catalog/commits?per_page=10 --jq 'x' 2>&1",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh api -i repos/example-net/sre-catalog/rulesets 2>&1 | head -25; echo 'x'; gh api repos/example-net/sre-catalog/branches/audit%2Fcatalog-191 --jq 'x' 2>&1 | head",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls ~/example/sre-catalog 2>&1 | head -3; git -C ~/example/sre-catalog remote -v 2>&1 | head -3; echo ===; ls /opt/sre-harness/plugin/scripts/ | grep spike",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh issue view 623 -R example-net/sitename13 --json number,title,state,body,comments 2>&1 | head -c 6000",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "git -C /var/lib/sre-harness/gateway/example/sre-catalog config --get user.name; git -C /var/lib/sre-harness/gateway/example/sre-catalog config --get user.email; echo ===; grep -rn 'x' ~/example/ansible/vars/sre_gateway.yml 2>/dev/null | head -30",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls ~/example/ansible | head; ls ~/example/ansible/vars 2>/dev/null | head -20; ls ~/example/ansible/docs 2>/dev/null | grep -i \"gateway\\|github\\|app\" | head",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "cd /opt/sre-harness/plugin && sed -n 'x' scripts/github_app.py | sed -n 1,120p",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd /opt/sre-harness/plugin && sed -n 640,745p scripts/audit.py",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "for r in sre-catalog incidents sitename13; do echo 'x'; gh api 'x' --jq 'x' 2>&1 | head -6; done",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd ~/example/ansible && git log --format='x' --date=iso -6 | cat; echo ===; git log -3 --format='x' --date=iso -- vars/sre_gateway.yml | cat; echo ===; git log -1 --format='x' --date=iso -S 'x' -- vars/sre_gateway.yml | cat",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh api repos/example-net/incidents/rulesets 2>&1 | head -5; echo 'x'; for r in sre-catalog incidents sitename13; do echo 'x'; gh api 'x' --jq 'x' 2>&1 | head -10; done",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh api repos/example-net/sre-catalog/commits/269f503a86882122b83fee0c0de381a127bf579d --jq 'x' 2>&1",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd ~/example && grep -rln 'x' ansible/docs ansible/*.yml 2>/dev/null | head; echo ===; grep -rn 'x' ansible/docs/sre-gateway-writer-app-623.md | head",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh api /installation/repositories --jq 'x' 2>&1 | head -5",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "for r in sre-catalog incidents sitename13; do echo 'x'; gh api 'x' --jq 'x' 2>&1 | head -5; done",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh api 'x' --jq 'x' 2>&1 | head -10",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls ~/example/incidents/src/runbooks/ 2>/dev/null | head -30; echo ===; grep -rln -i \"audit\\|sign\\|github app\\|gateway\" ~/example/incidents/src/runbooks/ 2>/dev/null | head",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "gh api user --jq 'x' 2>&1 | head -5; echo 'x'; gh api graphql -f query='x' 2>&1 | head -5",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd ~/example/ansible && git log -p --format='x' --date=iso -4 -- vars/sre_gateway.yml | grep -E 'x' | head -20",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh api repos/example-net/terraform-github/rulesets --jq 'x' 2>&1 | head -10; echo 'x'; gh api repos/example-net/terraform-github --jq 'x' 2>&1 | head -5",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "for r in sre-catalog incidents sitename13; do echo 'x'; gh api repos/example-net/$r/branches/main/protection --jq 'x' 2>&1 | head -3; done",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh api orgs/example-net/rulesets --jq 'x' 2>&1 | head -10; echo 'x'; for r in sre-catalog incidents sitename13; do echo 'x'; gh api repos/example-net/$r/rulesets 2>&1 | head -3; done",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd ~/example/ansible && git show -s --format='x' d6e5151 | cat; echo 'x'; grep -n 'x' vars/sre_gateway.yml | head",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "grep -rli 'x' ~/example/incidents/src/runbooks/*.md | xargs -n1 basename | head; echo 'x'; grep -n -i 'x' ~/example/incidents/src/runbooks/index.md | head",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh api -X GET search/commits -f q='x' --jq 'x' 2>&1 | head -3; echo 'x'; gh api -X GET search/commits -f q='x' --jq 'x' 2>&1 | head -10",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls /var/lib/sre-harness/gateway/example/sre-catalog/catalog/services/; echo ===; grep -rln \"sre-harness\\|gateway\" /var/lib/sre-harness/gateway/example/sre-catalog/catalog/services/ | head",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "gh api repos/example-net/sre-catalog/pulls/194 --jq 'x' 2>&1 | head -20",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd /var/lib/sre-harness/gateway/example/sre-catalog && grep -rln 'x' catalog/ | head; echo ===; grep -rn 'x' catalog/services/virtualisation-host.yaml | head -5",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh api repos/example-net/sre-catalog -q .rulesets 2>&1 | head -3; echo 'x'; gh api orgs/example-net/rulesets 2>&1 | head -2; echo 'x'; cd ~/example/ansible && grep -rn 'x' docs/*.md | head -5",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "cd ~/example/ansible && git log -1 --format='x' e0551e2 | cat; echo 'x'; git log --format='x' -1 d6e5151 | cat",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh api repos/example-net/sitename13/issues/504/timeline --jq 'x' 2>&1 | head -5",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "grep -n -i \"drill\" /var/lib/sre-harness/gateway/example/sre-catalog/procedures/*.md | head -30",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -rn -i \"drill\" /var/lib/sre-harness/gateway/example/sre-catalog/procedures/review-pir.md /var/lib/sre-harness/gateway/example/sre-catalog/procedures/review-action-items.md | head -20; echo ===; ls /var/lib/sre-harness/gateway/example/sre-catalog/procedures/",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "kubectl --context sitename3 get pod seerr-seerr-chart-0 -n media --request-timeout=20s",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls -la /tmp",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "uv run sitename14/example/claude-plugins/plugins/sre-harness/scripts/incident.py --help",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ssh sitename6 'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "grep -n 'x' sitename14/example/sre-catalog/site.yaml | head; find / -name 'x' -not -path 'x' 2>/dev/null | head -3",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run sitename14/example/claude-plugins/plugins/sre-harness/scripts/timeline.py add --type summary --text \"BROKEN: dqlite write-lock contention on sitename6 (cluster-control-plane, Tier 1). microk8s-dqlite-lock + microk8s-kine WARNING since 07:24 UTC 20 Nov (last OK 07:20). P3 provisional. EVIDENCE: sitename6 lock_errors=10, kine db_locked=10 / txn_failed=8; sitename5/sitename7 OK; all nodes Ready, 0 pending pods, DB 138MB, dqlite CPU 8.8%. calico-kube-controllers readiness failed 'x' 7m before alert. sitename6 kubelite/containerd restarted ~04:40 UTC (not a reboot; reboot-required pending on all nodes). LIKELY CAUSE (low-medium confidence): transient SQLITE_BUSY amplified by k8s-dqlite retry bug (microk8s#5153), on a node whose kubelite restarted ~2.7h earlier; degraded sitename8 storage (incidents-102) a possible fsync-latency contributor. Not confirmed: kubelite/k8s-dqlite journals and freelist not readable in triage. RELATED: incidents-102. PROPOSED FIX: (1) Recommended: no change, watch 15-30 min; runbook says let the backlog absorb and do NOT restart kubelite/dqlite or apply the pending reboots while WARNING. Command: none (re-check microk8s-dqlite-lock/kine). Blast radius: none. Rollback: n/a. (2) Cut write load: list then delete finished jobs: kubectl delete job --all-namespaces --field-selector=status.conditions[0].type=Complete (and =Failed). Blast radius: removes finished Job objects and their pod logs cluster-wide; CronJobs unaffected. Rollback: none, history lost; list first. (3) Only if it goes CRITICAL or kubelite shows 'x'/closed kine connections: on sitename6 (not kcm leader): ssh sitename6 'x', then kubectl cordon sitename6, restart snap.microk8s.daemon-kubelite.service, wait Ready, uncordon. Blast radius: all sitename6 workloads restart, one of three dqlite voters briefly out (quorum then rests on sitename5+sitename7 on degraded sitename8). Rollback: none beyond uncordon; one node only. Awaiting a …[truncated; original 2011 chars, sha256 c289f598584054de591bb25f373f254cd3c1878a8fcc3a5d78a0de8451249f4b]",
+  "auto_approved": false,
+  "mutates": true
+ },
+ {
+  "command": "python3 -I -c \"\n…",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "kubectl --context sitename3 get nodes --request-timeout=20s",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "uv run sitename14/example/claude-plugins/plugins/sre-harness/scripts/timeline.py add --incident catalog-70 --type summary --text \"BROKEN: nothing user-facing. sitename5, sitename6 and sitename7 all have /var/run/reboot-required for ~24h (created ~2026-11-20 02:10 AEST; Nagios CRITICAL since 2026-11-21 ~02:12 AEST once the file was older than 86400s). P4. EVIDENCE: Nagios reboot check CRITICAL on all 3 nodes with the same file age; all nodes Ready, all pods Running/Completed, Jiva healthy. LIKELY CAUSE (high confidence): an automatic package upgrade (probably unattended-upgrades) installed packages that need a reboot, and nobody has rebooted. Not checked: which packages (/var/run/reboot-required.pkgs needs ssh, which triage cannot use) or whether ansible k8s-reboot.yml (PGM-226) exists. PROPOSED FIX: (1) Acknowledge now and plan the reboot for a maintenance window. Command: ssh hostb 'x' for N=1,2,3. Blast radius: alert silenced until state changes. Rollback: REMOVE_SVC_ACKNOWLEDGEMENT. (2) Rolling reboot, one node at a time, as the 2026-06-05 PIR requires: first ssh k8s0N cat /var/run/reboot-required.pkgs; then microk8s kubectl drain k8s0N --ignore-daemonsets --delete-emptydir-data; on the node, sudo crictl stopp $(sudo crictl pods -q) and sudo crictl rmp $(sudo crictl pods -q); sudo reboot; wait for Ready, calico-node restarted and all Jiva replicas Running; run the k8s-upgrade-validation.md checklist; microk8s kubectl uncordon k8s0N; wait, then do the next node. Do sitename7 (all Jiva ctrl pods) last. Blast radius: one node's pods reschedule; Jiva runs on 2/3 replicas during each reboot; PVC apps pause briefly when ctrl pods move; risk of a repeat of the June cascade if nodes overlap. Rollback: a reboot cannot be undone; abort between nodes and uncordon. Never reboot more than one node at a time. (3) Do n…[truncated; original 2083 chars, sha256 c3d8f44301d0afca4703cc97a6700e34f4911df2fae67a361eda36ebe84877b5]",
+  "auto_approved": false,
+  "mutates": true
+ },
+ {
+  "command": "ssh hostb 'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "for t in 1795282762 1795282221 1795200018 1795282754 1795282509 1795280885 1792403876 1794925467 1795236475; do echo 'x'; done",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sitename14/.local/bin/sargraph --help",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ls -la sitename14/incident-evidence/",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "mkdir -p sitename14/incident-evidence/catalog-86",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "scp 'x' sitename14/incident-evidence/catalog-86/",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "hostname; ls -la /var/log/sysstat/",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "timedatectl show -p Timezone; cat /sys/block/sda/queue/scheduler",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sitename14/.local/bin/sargraph list /var/log/sysstat/sa24 | sed 'x' | sort -u | grep -E 'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sitename14/.local/bin/sargraph list /var/log/sysstat/sa24 | grep -E 'x' | grep -v loop",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sitename14/.local/bin/sargraph graph /var/log/sysstat/sa24 -m 'x' -m 'x' -m 'x' -m 'x' -m 'x' -m 'x' --from 2026-11-24T00:00 --to 2026-11-24T07:00 --title 'x' -o sitename14/incident-evidence/catalog-86/hostb-night-24.svg -o sitename14/incident-evidence/catalog-86/hostb-night-24.png",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sitename14/.local/bin/sargraph graph /var/log/sysstat/sa13 /var/log/sysstat/sa14 /var/log/sysstat/sa15 /var/log/sysstat/sa16 /var/log/sysstat/sa17 /var/log/sysstat/sa18 /var/log/sysstat/sa19 /var/log/sysstat/sa20 /var/log/sysstat/sa21 /var/log/sysstat/sa22 /var/log/sysstat/sa23 /var/log/sysstat/sa24 -m 'x' -m 'x' -m 'x' --from 2026-11-13T00:00 --to 2026-11-24T18:00 --title 'x' -o sitename14/incident-evidence/catalog-86/hostb-overview-13-24.svg -o sitename14/incident-evidence/catalog-86/hostb-overview-13-24.png",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sitename14/.local/bin/sargraph graph /var/log/sysstat/sa18 -m 'x' -m 'x' -m 'x' -m 'x' -m 'x' -m 'x' --from 2026-11-18T00:00 --to 2026-11-18T07:00 --title 'x' -o sitename14/incident-evidence/catalog-86/hostb-night-18.svg -o sitename14/incident-evidence/catalog-86/hostb-night-18.png",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sitename14/.local/bin/sargraph graph /var/log/sysstat/sa19 -m 'x' -m 'x' -m 'x' -m 'x' -m 'x' -m 'x' --from 2026-11-19T00:00 --to 2026-11-19T07:00 --title 'x' -o sitename14/incident-evidence/catalog-86/hostb-night-19.svg -o sitename14/incident-evidence/catalog-86/hostb-night-19.png",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sitename14/.local/bin/sargraph graph /var/log/sysstat/sa23 -m 'x' -m 'x' -m 'x' -m 'x' -m 'x' -m 'x' --from 2026-11-23T00:00 --to 2026-11-23T07:00 --title 'x' -o sitename14/incident-evidence/catalog-86/hostb-night-23.svg -o sitename14/incident-evidence/catalog-86/hostb-night-23.png",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sitename14/.local/bin/sargraph graph /var/log/sysstat/sa22 -m 'x' -m 'x' -m 'x' -m 'x' -m 'x' -m 'x' --from 2026-11-22T00:00 --to 2026-11-22T07:00 --title 'x' -o sitename14/incident-evidence/catalog-86/hostb-night-22.svg -o sitename14/incident-evidence/catalog-86/hostb-night-22.png",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "systemctl list-timers --all --no-pager",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -h ' upgrade \\| install ' /var/log/dpkg.log | grep '2026-11-1[6-9]'",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -rHv '^#' /etc/crontab /etc/cron.d/",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "systemctl cat postgresql-backup.service --no-pager",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -h -o 'Butler: .*[Tt]ask.*' \"/var/lib/plexmediaserver/Library/Application Support/Plex Media Server/Logs/Plex Media Server.log\" | cut -c1-120 | sort | uniq -c | sort -rn | head -25",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -h -i 'butler' \"/var/lib/plexmediaserver/Library/Application Support/Plex Media Server/Logs/Plex Media Server.log\" | cut -c1-25,40-150 | grep -v -i token | tail -30",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -h -E 'Butler.*(Starting|Started|Finished|finished|Running|Completed|ending)' \"/var/lib/plexmediaserver/Library/Application Support/Plex Media Server/Logs/Plex Media Server.log\" \"/var/lib/plexmediaserver/Library/Application Support/Plex Media Server/Logs/Plex Media Server.1.log\" \"/var/lib/plexmediaserver/Library/Application Support/Plex Media Server/Logs/Plex Media Server.2.log\" | grep -v -i token | cut -c1-25,40-140 | tail -40",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -h -i 'butler' \"/var/lib/plexmediaserver/Library/Application Support/Plex Media Server/Logs/Plex Media Server.log\" | grep -v -i -E 'token|MusicAnalysis\\] (Error|Track|Analysis)' | cut -c1-25,40-140 | tail -40",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "ssh sitename8 'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "kubectl --context sitename3 run cache-canary -n default --image=busybox:1.36 --restart=Never --command -- true",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ssh sitename5 'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ssh sitename7 'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ssh -G sitename5 | grep -E 'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ssh -G sitename6 | grep -E 'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "kubectl --context sitename3 delete pod cache-canary -n default",
+  "auto_approved": false,
+  "mutates": true
+ },
+ {
+  "command": "uv run sitename14/example/claude-plugins/plugins/sre-harness/scripts/kube_read.py get pv pvc-3d132e50-904a-4a17-b914-9d0d563f1d03 -o jsonpath={.spec.claimRef.name}{'x'}{.spec.local.path}{'x'}{.spec.hostPath.path}{'x'}{.spec.nodeAffinity.required.nodeSelectorTerms[0].matchExpressions[0].values[0]}",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ssh sitename5 \"sudo microk8s kubectl -n ci exec pgawx-task-6d67d5c4bc-n9nvt -c init-database -- python3 -c \\\"import socket\n…",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "ssh sitename5 \"sudo microk8s kubectl -n ci exec deploy/awx-operator-controller-manager -c awx-manager -- python3 -c \\\"import socket\n…",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh issue create --repo example-net/ansible --title 'x' --body-file /tmp/i106-jiva-issue.md",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh issue comment 374 --repo example-net/ansible --body-file /tmp/i106-c1.md",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "gh issue comment 374 --repo example-net/ansible --body-file /tmp/i106-c2.md",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "git clone --depth 1 https://github.com/example-net/sitename4.git /tmp/i106-pgk8s",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "grep -rln -e \"AWXMeshIngress\" -e \"pgawx-ingress\" -e \"postgres-configuration-secret\" -e \"SealedSecret\" /tmp/i106-pgk8s/sitename0/ci; ls /tmp/i106-pgk8s/sitename0/ci /tmp/i106-pgk8s/sitename0/ci/templates 2>/dev/null",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "grep -n -E 'x' /tmp/i106-pgk8s/sitename0/ci/templates/awx-postgres-sealed-secret.yaml; grep -n -E 'x' /tmp/i106-pgk8s/sitename0/ci/templates/awx-postgres-sealed-secret.yaml | sed -E 'x' | head -20; cd /tmp/i106-pgk8s && git log --oneline -5 -- sitename0/ci/templates/awx-postgres-sealed-secret.yaml",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "grep -n -B3 -A20 \"AWXMeshIngress\" /tmp/i106-pgk8s/sitename0/ci/templates/awx.yaml",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "git -C /tmp/i106-pgk8s diff",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "git -C /tmp/i106-pgk8s checkout -b fix/awx-remove-mesh-ingress && git -C /tmp/i106-pgk8s commit -am \"fix(awx): remove AWXMeshIngress that clashes with pgawx-ingress\n…",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "git -C /tmp/i106-pgk8s push -u origin fix/awx-remove-mesh-ingress",
+  "auto_approved": false,
+  "mutates": true
+ },
+ {
+  "command": "gh pr create --repo example-net/sitename4 --base master --head fix/awx-remove-mesh-ingress --title 'x' --body-file /tmp/i106-pr-body.md",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "grep -h 'plexmediaserver' /var/log/dpkg.log | tail -3",
+  "auto_approved": true,
+  "mutates": false
+ },
+ {
+  "command": "sitename14/.local/bin/sargraph graph /var/log/sysstat/sa24 -m 'x' -m 'x' -m 'x' -m 'x' --from 2026-11-24T12:30 --to 2026-11-24T15:30 --title 'x' -o sitename14/incident-evidence/catalog-86/hostb-day-24-1400.svg -o sitename14/incident-evidence/catalog-86/hostb-day-24-1400.png",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sitename14/.local/bin/sargraph graph /var/log/sysstat/sa25 -m 'x' -m 'x' -m 'x' -m 'x' -m 'x' -m 'x' --from 2026-11-25T00:00 --to 2026-11-25T07:00 --title 'x' -o sitename14/incident-evidence/catalog-86/hostb-night-25.svg -o sitename14/incident-evidence/catalog-86/hostb-night-25.png",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sudo iotop -b -o -n 3 -d 5",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sitename14/.local/bin/sargraph graph /var/log/sysstat/sa27 -m 'x' -m 'x' -m 'x' -m 'x' -m 'x' -m 'x' --from 2026-11-27T08:00 --to 2026-11-27T13:00 --title 'x' -o sitename14/incident-evidence/catalog-86/hostb-io-27-day.svg -o sitename14/incident-evidence/catalog-86/hostb-io-27-day.png",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "lsblk -o NAME,KNAME,SIZE,TYPE,MOUNTPOINTS /dev/sda",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "sitename14/example/sre-catalog/procedures/scripts/nagios-graph.sh -p week -t 'x' -o sitename14/incident-evidence/catalog-86/hostb-temperature-week-nagios.png hostb 'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "manual: restart NFS service on hal via QNAP (person-run, not agent)",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "kubectl --context sitename3 -n sec rollout restart statefulset/trivy-server",
+  "auto_approved": false,
+  "mutates": true
+ },
+ {
+  "command": "kubectl --context sitename3 -n argocd patch application sec --type merge -p {'x':{'x':{'x':{'x':false}}}}",
+  "auto_approved": false,
+  "mutates": true
+ },
+ {
+  "command": "kubectl --context sitename3 -n argocd patch application trivy-server --type merge -p {'x':{'x':{'x':{'x':false}}}}",
+  "auto_approved": false,
+  "mutates": true
+ },
+ {
+  "command": "kubectl --context sitename3 -n sec patch statefulset trivy-server --type json -p [{'x':'x','x':'x','x':300}]",
+  "auto_approved": false,
+  "mutates": true
+ },
+ {
+  "command": "kubectl --context sitename3 -n argocd patch application sec --type merge -p {'x':{'x':{'x':null}}}",
+  "auto_approved": false,
+  "mutates": true
+ },
+ {
+  "command": "kubectl --context sitename3 -n sec delete pod trivy-server-0",
+  "auto_approved": false,
+  "mutates": true
+ },
+ {
+  "command": "kubectl --context sitename3 -n argocd patch application sec --type merge -p {'x':{'x':{'x':{'x':true,'x':true}}}}",
+  "auto_approved": false,
+  "mutates": true
+ },
+ {
+  "command": "journalctl --user -u sre-gateway --since 'x' --until 'x' --no-pager -o short-iso | cut -c1-400",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "journalctl --user -u sre-gateway --since 'x' --no-pager -o short-iso | cut -c1-300 | tail -40",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "systemctl --user list-timers --all --no-pager; crontab -l 2>&1 | grep -v 'x'",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "for r in sre-catalog claude-plugins incidents; do echo 'x'; ls sitename14/example/$r/.git/hooks | grep -v sample; git -C sitename14/example/$r config --get core.hooksPath; git -C sitename14/example/$r reflog --date=iso -n 8; done",
+  "auto_approved": false,
+  "mutates": false
+ },
+ {
+  "command": "for t in 1794736467 1794736941; do TZ=Australia/Brisbane date -d @$t 'x'; done; TZ=Australia/Brisbane date -d 'x' +%s",
+  "auto_approved": false,
+  "mutates": false
+ }
+]

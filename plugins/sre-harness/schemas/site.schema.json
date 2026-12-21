@@ -142,6 +142,11 @@
           },
           "description": "Chat user IDs whose approval of a tool call counts. Must be a subset of responders. Changed only by reviewed pull request."
         },
+        "auto_approve_reads": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run a shell command that only reads without asking: the plugin's fixed table of read-only programs, joined by |, &&, || or ;, every path checked against the deny list (ADR 0040). Each is recorded and posted to the conversation. Not for security triage. false: every such command asks, as before."
+        },
         "approval_ttl_seconds": {
           "type": "integer",
           "minimum": 60,

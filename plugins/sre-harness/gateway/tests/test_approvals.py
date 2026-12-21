@@ -31,7 +31,7 @@ async def ask(b, command="kubectl rollout restart deploy/web", incident="inciden
         incident=incident,
         place=Place("C1"),
         tool="Bash",
-        tool_input={"command": command},
+        tool_input={"command": command, "description": "test: why it runs here"},
         tool_use_id="toolu_1",
         statement_link="https://chat.example.com/x",
     )
@@ -207,3 +207,58 @@ async def test_a_closed_audit_log_is_refused_before_any_card():
     assert len(chat.approvals) == 1
     await b.on_click(Click(view.request_id, APPROVER, "deny"))
     await task
+
+
+# --- the intent of a command (homelabia#656) ---------------------------------------
+
+
+@pytest.mark.parametrize("description", [None, "", "   ", "run it", "check the log"])
+async def test_a_command_with_no_stated_intent_is_refused_unposted_and_recorded(description):
+    chat, records = FakeChat(), []
+    tool_input = {"command": "kubectl rollout restart deploy/web"}
+    if description is not None:
+        tool_input["description"] = description
+    answer = await broker(chat, records).ask(
+        incident="incidents-7",
+        place=Place("C1"),
+        tool="Bash",
+        tool_input=tool_input,
+        tool_use_id="toolu_1",
+        statement_link="https://chat.example.com/x",
+    )
+    assert not answer.allow
+    assert "say what this command is for" in answer.message and "ask again" in answer.message
+    assert chat.approvals == []
+    refusal = records[-1]
+    assert (refusal.outcome, refusal.approver, refusal.reason) == ("refused", None, "no statement of intent")
+
+
+async def test_a_refusal_that_cannot_be_recorded_still_refuses():
+    chat = FakeChat()
+    answer = await broker(chat, [], fail=True).ask(
+        incident="incidents-7",
+        place=Place("C1"),
+        tool="Bash",
+        tool_input={"command": "reboot"},
+        tool_use_id="toolu_1",
+        statement_link=None,
+    )
+    assert not answer.allow and chat.approvals == []
+
+
+async def test_other_tools_need_no_description():
+    chat, records = FakeChat(), []
+    b = broker(chat, records)
+    task = asyncio.create_task(
+        b.ask(
+            incident="incidents-7",
+            place=Place("C1"),
+            tool="Edit",
+            tool_input={"file_path": "/x", "old_string": "a", "new_string": "b"},
+            tool_use_id="toolu_1",
+            statement_link=None,
+        )
+    )
+    await settle()
+    assert len(chat.approvals) == 1
+    task.cancel()

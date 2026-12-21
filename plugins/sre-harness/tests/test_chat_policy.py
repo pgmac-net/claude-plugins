@@ -240,7 +240,24 @@ def test_empty_chat_means_no_gateway(site):
 def test_a_full_chat_section_is_valid(edit_site):
     report = vs.validate(edit_site(lambda doc: doc.update({"chat": chat(allow=["mcp__monitoring__get_alerts"])})))
     assert report.errors == []
-    assert report.summary["chat"] == {"adapter": "slack", "responders": 2, "approvers": 1, "site_allow_rules": 1}
+    assert report.summary["chat"] == {
+        "adapter": "slack",
+        "responders": 2,
+        "approvers": 1,
+        "site_allow_rules": 1,
+        "auto_approve_reads": True,
+    }
+
+
+def test_auto_approved_reads_can_be_turned_off(edit_site):
+    report = vs.validate(edit_site(lambda doc: doc.update({"chat": {**chat(), "auto_approve_reads": False}})))
+    assert report.errors == []
+    assert report.summary["chat"]["auto_approve_reads"] is False
+
+
+def test_auto_approve_reads_must_be_a_boolean(edit_site):
+    errors, _ = errors_and_warnings(edit_site, {**chat(), "auto_approve_reads": "no"})
+    assert any("auto_approve_reads" in err for err in errors)
 
 
 def test_a_partial_chat_section_is_refused(edit_site):
