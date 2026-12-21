@@ -15,7 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from sre_gateway import charts_view, direct_tools, harness, heartbeat, opencode, pi, prompts, timeline_image
+from sre_gateway import charts_view, cluster, direct_tools, harness, heartbeat, opencode, pi, prompts, timeline_image
 from sre_gateway.agent import AskPermission, SdkDriver
 from sre_gateway.approvals import Decision
 from sre_gateway.config import (
@@ -453,10 +453,11 @@ def main(argv: list[str] | None = None) -> int:
         if config.agent == "opencode-go":
             model = f"opencode-go/{opencode_model_id(config.model) or config.model}"
             detail = ", direct OpenCode Go"
+        kube = "configured" if cluster.configured() else "not configured"
         print(
             f"ok: site {config.doc['site']['name']}, {len(config.responders)} responder(s), "
             f"{len(config.approvers)} approver(s), runner {state}, security triage {security}, "
-            f"agent {config.agent} "
+            f"cluster {kube}, agent {config.agent} "
             f"(model {model}){detail}, plugin {harness.PLUGIN_ROOT}"
         )
         return 0

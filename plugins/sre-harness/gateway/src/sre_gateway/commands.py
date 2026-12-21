@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from sre_gateway import harness
+from sre_gateway import cluster, harness
 from sre_gateway.chat import Command, Place
 from sre_gateway.naming import chunks
 from sre_gateway.notices import QUESTION_TURNS
@@ -194,7 +194,7 @@ class CommandsMixin:
         await self._answer(command, "Shared in the hub." if posted else "The status could not be posted in the hub.")
 
     async def _facts(self) -> Facts:
-        (alerts, incidents) = await asyncio.gather(self._alert_facts(), self._incident_facts())
+        (alerts, incidents, reach) = await asyncio.gather(self._alert_facts(), self._incident_facts(), cluster.state())
         agents = [
             self._agent_line(s) for s in self.sessions.values() if s.driver is not None or s.indicator is not None
         ]
@@ -209,7 +209,7 @@ class CommandsMixin:
             incidents=incidents,
             security=self._security_facts(),
             question_block=None if self._question_room() else NO_ROOM,
-            health=self._health_facts(),
+            health=self._health_facts(reach),
         )
 
     async def _alert_facts(self) -> Alerts | None:
@@ -311,7 +311,7 @@ class CommandsMixin:
             ),
         )
 
-    def _health_facts(self) -> Health:
+    def _health_facts(self, reach: str = cluster.NOT_CONFIGURED) -> Health:
         sources = {}
         if self.runner is not None:
             enabled = self.runner.settings.enabled
@@ -319,6 +319,8 @@ class CommandsMixin:
         if self.security is not None:
             enabled = bool(self.security.config["enabled"])
             sources["Security source"] = _readable(enabled, self.security.failing, self.security.last_read)
+        # Asked when status runs, never at startup: the gateway must start while the API is down.
+        sources["Cluster"] = reach
         return Health(
             version=harness.plugin_version(),
             uptime=time.time() - self.vitals.started,

@@ -224,7 +224,7 @@ The `sre-gateway` image (ADR 0036) carries the gateway and the whole plugin, and
 4. Copy `container/compose.yaml`, write `.env` from [`container/.env.example`](container/.env.example), and run `docker compose up -d`. The entrypoint runs `--check` first; a failure stops the container with the reason in `docker logs`.
 5. The service is healthy once it is connected to Slack: `sre-gateway --healthcheck` reads a heartbeat the gateway writes every 30 s while Socket Mode is up, and fails after 120 s without one.
 
-Upgrade by moving the image's digest pin. The container has no kubeconfig and no SSH key until the gateway has its own identities (homelabia#623 to #625). If the release adds a slash command (0.17.0 adds `/sre`), add it to the Slack app too: Slash Commands > Create New Command, or paste the updated manifest under App Manifest.
+Upgrade by moving the image's digest pin. The container reads the cluster as its own read-only ServiceAccount, through the `kube-token` secret and a kubeconfig with no secret in it (`container/kubeconfig.example`, ADR 0037). A site without a cluster leaves both empty, and `/sre status` says `Cluster: not configured`. It has no SSH key, and its GitHub and model credentials are interim (homelabia#623, #625). If the release adds a slash command (0.17.0 adds `/sre`), add it to the Slack app too: Slash Commands > Create New Command, or paste the updated manifest under App Manifest.
 
 ## Running on Pi
 

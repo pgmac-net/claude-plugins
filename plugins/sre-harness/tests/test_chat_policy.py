@@ -85,6 +85,9 @@ def test_deny_list_covers_credentials_secrets_and_the_web():
     deny = chat_policy.default_deny()
     for rule in (
         "Read(~/.ssh/**)",
+        "Read(~/.kube/**)",
+        # The container's secrets, the cluster token among them (homelabia#624).
+        "Read(//run/secrets/**)",
         "Read(~/.config/sre-harness/**)",
         "Read(~/.local/state/sre-harness/**)",
         "Bash(kubectl get *secret*)",
