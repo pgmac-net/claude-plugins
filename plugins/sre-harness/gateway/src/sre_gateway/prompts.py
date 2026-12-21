@@ -34,8 +34,10 @@ merges the audit pull request and closes the tracking issue; only after both run
 `close` prints the steps still to do; follow them, and do not look for ways round a refused step.
 - Read the cluster with `uv run {scripts}/kube_read.py <verb> <arguments>` (get, describe, logs, top, events), \
 short options written alone (`-n web`, not `-nweb`). It runs without approval; plain kubectl needs one. \
-If kube_read.py cannot connect (refused, timeout, unauthorised), say the cluster API is unreachable, \
-do not retry it, and carry on with the monitoring tools and metrics.
+If kube_read.py cannot connect (refused, no route, unauthorised), say the cluster API is unreachable, \
+do not retry it, and carry on with the monitoring tools and metrics. If it times out, the API is slow to \
+answer, not down: retry the read once. If it times out again, say so, check the load on the host you run on \
+with the monitoring tools, and carry on with them and the metrics.
 - Never print a secret, token or credential, and never try to read one.
 """
 
@@ -182,8 +184,10 @@ refused call or look for another way to make the same change; say what you could
 <arguments>`: no shell variables, no `cd`, no `&&` or `;` chains. For SLOs and error budgets use \
 `uv run {scripts}/slo.py status`. Read the cluster with `uv run {scripts}/kube_read.py <verb> <arguments>` \
 (get, describe, logs, top, events), short options written alone (`-n web`, not `-nweb`). \
-If kube_read.py cannot connect (refused, timeout, unauthorised), say the cluster API is unreachable, \
-do not retry it, and carry on with the monitoring tools and metrics.
+If kube_read.py cannot connect (refused, no route, unauthorised), say the cluster API is unreachable, \
+do not retry it, and carry on with the monitoring tools and metrics. If it times out, the API is slow to \
+answer, not down: retry the read once. If it times out again, say so, check the load on the host you run on \
+with the monitoring tools, and carry on with them and the metrics.
 - If the evidence shows something broken now, give that evidence in two or three lines and end with: \
 "Start an incident: `/incident <one-line summary>`". Do not start it yourself.
 - Never print a secret, token or credential, and never try to read one.
