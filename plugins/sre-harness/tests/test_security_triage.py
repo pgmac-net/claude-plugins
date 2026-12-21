@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 
 import chat_policy
@@ -116,7 +117,8 @@ def test_an_app_and_a_user_of_the_same_name_are_different_accounts():
 
 
 def test_the_search_asks_what_kind_of_account_wrote_it():
-    assert st.QUERY.count("__typename login") == 2
+    assert st.QUERY.count("__typename login") == 3, "the viewer too: an App's own comments end in [bot]"
+    assert "__typename login" in st.VIEWER_QUERY
 
 
 def test_a_drill_issue_is_read_only_when_asked_for():
@@ -132,6 +134,23 @@ def test_triaged_means_our_own_comment_with_the_marker():
     assert not issues(node(comments=[("stranger", MARKER)]))[0].triaged
     assert not issues(node(comments=[("bot-owner", f"> {MARKER}\n\na quote, not the last line")]))[0].triaged
     assert not issues(node(comments=[("bot-owner", "<!-- sre-triage:dt:host-a:OTHER -->")]))[0].triaged
+
+
+def test_a_triage_authors_comment_counts_as_triaged():
+    """The login the gateway wrote as before the writer App (homelabia#667) keeps its triage."""
+    config = {**SETTINGS, "triage_authors": ["old-login"]}
+    (issue,) = st.parse([node(comments=[("old-login", f"text\n\n{MARKER}")])], "writer[bot]", config)
+    assert issue.triaged
+    (issue,) = st.parse([node(comments=[("stranger", f"text\n\n{MARKER}")])], "writer[bot]", config)
+    assert not issue.triaged
+    (issue,) = st.parse([node(comments=[("old-login", f"text\n\n{MARKER}")])], "writer[bot]", SETTINGS)
+    assert not issue.triaged, "only when the site names it"
+
+
+def test_a_comment_with_no_author_never_counts():
+    """A deleted account's comment has no login; an empty viewer must not match it."""
+    ghost = node(comments=[("", MARKER)])
+    assert not st.parse([ghost], "", {**SETTINGS, "triage_authors": ["old-login"]})[0].triaged
 
 
 def test_advisory_text_cannot_set_the_facts():
@@ -203,26 +222,30 @@ class Hub:  # pylint: disable=too-few-public-methods
         self.private, self.state = True, "open"
         self.comments: list[dict] = []
         self.writes: list[tuple[str, str]] = []
+        self.viewer = {"login": "bot-owner", "__typename": "User"}
+        self.login = "bot-owner"  # as REST writes the viewer's login
 
     def _keep(self, path, text, new):
         """Store a write as GitHub does: without trailing white space."""
         text = text.rstrip()
         number = 100 + len(self.comments) if new else int(path.rpartition("/")[2])
         if new:
-            self.comments.append({"id": number, "user": {"login": "bot-owner"}, "body": text})
+            self.comments.append({"id": number, "user": {"login": self.login}, "body": text})
         else:
             next(item for item in self.comments if item["id"] == number)["body"] = text
         return {"id": number, "body": text, "html_url": f"https://github.com/{path}#c{number}"}
 
     def __call__(self, args, stdin=None, timeout=None):
         assert args[0] == "api" and timeout, args
+        if args[1] == "graphql":
+            return json.dumps({"data": {"viewer": self.viewer}})
         path = next(arg for arg in args[1:] if arg.startswith(("repos/", "user")))
         if "POST" in args or "PATCH" in args:
             text = json.loads(stdin)["body"]
             self.writes.append((path, text))
             return json.dumps(self._keep(path, text, "POST" in args))
-        if path == "user":
-            return json.dumps({"login": "bot-owner"})
+        if path == "user":  # GitHub refuses it to an App's installation token
+            raise sre_common.SiteError("gh api user failed: HTTP 403: Resource not accessible by integration")
         if "/comments" in path:
             return json.dumps([self.comments])
         if "/issues/" in path:
@@ -309,6 +332,42 @@ def test_a_second_submit_edits_the_first_comment(session):
     ]
     assert submit() == 0
     assert session.writes[0][0] == "repos/example/tracker/issues/comments/6"
+
+
+def test_submit_as_an_app_never_asks_rest_who_it_is(session):
+    """An installation token is refused GET /user (homelabia#667): submit asks GraphQL instead."""
+    session.viewer, session.login = {"login": "writer", "__typename": "Bot"}, "writer[bot]"
+    assert submit() == 0
+    assert session.writes[0][0] == "repos/example/tracker/issues/1/comments"
+    assert submit(summary="Second look.") == 0
+    assert session.writes[1][0] == "repos/example/tracker/issues/comments/100", "the App edits its own comment"
+
+
+def test_an_old_identitys_triage_is_left_alone_and_a_new_one_added(session):
+    session.viewer, session.login = {"login": "writer", "__typename": "Bot"}, "writer[bot]"
+    session.comments = [{"id": 6, "user": {"login": "bot-owner"}, "body": f"x\n\n{MARKER}"}]
+    assert submit() == 0
+    assert session.writes[0][0] == "repos/example/tracker/issues/1/comments"
+
+
+def test_a_user_of_the_apps_bare_name_is_not_us(session):
+    session.viewer, session.login = {"login": "writer", "__typename": "Bot"}, "writer[bot]"
+    session.comments = [{"id": 7, "user": {"login": "writer"}, "body": f"x\n\n{MARKER}"}]
+    assert submit() == 0
+    assert session.writes[0][0] == "repos/example/tracker/issues/1/comments"
+
+
+def test_no_viewer_means_nothing_is_posted(session, capsys):
+    session.viewer = None
+    assert submit() != 0
+    assert not session.writes
+    assert "who we are" in capsys.readouterr().err
+
+
+def test_nothing_asks_rest_for_the_current_user():
+    """REST 'user' fails under the writer App; every 'who are we' goes through GraphQL's viewer."""
+    source = inspect.getsource(st)
+    assert '_gh_json(["user"])' not in source and '"api", "user"' not in source
 
 
 @pytest.mark.parametrize("ref", ["example/tracker#2", "example/other#1", "elsewhere/x#1", "nonsense"])
@@ -810,6 +869,19 @@ def test_a_comment_beyond_the_last_hundred_is_found(monkeypatch):
             page = {"nodes": [busy], "pageInfo": {"hasNextPage": False}}
             return json.dumps({"data": {"viewer": {"login": "bot-owner"}, "search": page}})
         return json.dumps([[{"user": {"login": "bot-owner"}, "body": MARKER}]])
+
+    monkeypatch.setattr(sre_common, "run_gh", gh)
+    assert st.fetch(SETTINGS)[0].triaged
+
+
+def test_an_apps_own_comment_counts_when_fetched(monkeypatch):
+    """GraphQL gives the App viewer and its comments without '[bot]': both get it back, so they match."""
+    mine = node(1)
+    mine["comments"]["nodes"] = [{"author": {"login": "writer", "__typename": "Bot"}, "body": MARKER}]
+
+    def gh(_args, _stdin=None, _timeout=None):
+        page = {"nodes": [mine], "pageInfo": {"hasNextPage": False}}
+        return json.dumps({"data": {"viewer": {"login": "writer", "__typename": "Bot"}, "search": page}})
 
     monkeypatch.setattr(sre_common, "run_gh", gh)
     assert st.fetch(SETTINGS)[0].triaged

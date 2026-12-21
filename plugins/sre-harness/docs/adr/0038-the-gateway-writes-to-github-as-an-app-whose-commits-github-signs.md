@@ -48,3 +48,8 @@ The gateway waits for the minter to start, not for it to be healthy. With GitHub
 - The key is rotated by generating a new one in the App's settings, putting it in the deployment's secret store, redeploying, then deleting the old key in the App's settings. Nothing else changes.
 - A second compose service, and a second host user, on every site.
 - The fine-grained token is deleted once the App is verified.
+
+**Amendment (homelabia#667, 0.49.1): security triage under the App.** The move changed who "we" are on GitHub, and security triage depended on it twice:
+- An issue counted as triaged only if its triage comment was the viewer's. Every comment written before the move was the old login's, so every triaged issue looked new, was picked again and given up on after three sessions (28 issues on the first night). `security_triage.triage_authors` in `site.yaml` names logins whose triage comments also count. They are never edited: a new submit on such an issue adds the App's own comment.
+- `submit` asked REST `GET /user` who it was. GitHub refuses that to an installation token, so nothing could be posted. It now asks GraphQL's `viewer`, as the search does, and the search asks for the viewer's `__typename` so the App's login keeps its `[bot]` suffix and matches its own comments.
+- The security probe counts triage comments by its own `--triage-authors`; the deployment lists both logins there.
