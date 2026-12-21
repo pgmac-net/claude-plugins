@@ -81,8 +81,10 @@ class ApprovalBroker:
         record: Recorder,
         scrub: Callable[[str], str],
         closed: Callable[[str], bool] = lambda _incident: False,
+        changed: Callable[[], None] = lambda: None,
     ):
         self._closed = closed
+        self._changed = changed
         self._chat = chat
         self._approvers = approvers
         self._ttl = ttl_seconds
@@ -137,12 +139,14 @@ class ApprovalBroker:
         )
         pending = _Pending(view, incident, tool_input, tool_use_id, place)
         self._pending[view.request_id] = pending
+        self._changed()
         try:
             pending.posted = await self._chat.post_approval(place, view)
         except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
             log.exception("could not post an approval request")
             pending.closed = True
             self._pending.pop(view.request_id, None)
+            self._changed()
             return PermissionAnswer(False, "Refused: the approval request could not be posted to chat.")
         try:
             pending.link = await self._chat.permalink(pending.posted)
@@ -154,6 +158,7 @@ class ApprovalBroker:
             return await self._expire(pending)
         finally:
             self._pending.pop(view.request_id, None)
+            self._changed()
 
     async def _expire(self, pending: _Pending) -> PermissionAnswer:
         if pending.closed:

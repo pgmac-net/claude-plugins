@@ -15,7 +15,18 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from sre_gateway import charts_view, cluster, direct_tools, harness, heartbeat, opencode, pi, prompts, timeline_image
+from sre_gateway import (
+    busy,
+    charts_view,
+    cluster,
+    direct_tools,
+    harness,
+    heartbeat,
+    opencode,
+    pi,
+    prompts,
+    timeline_image,
+)
 from sre_gateway.agent import AskPermission, SdkDriver
 from sre_gateway.approvals import Decision
 from sre_gateway.config import (
@@ -404,12 +415,23 @@ def not_dumpable() -> bool:
         return False
 
 
+def state_path(env: dict[str, str]) -> Path:
+    """The gateway's state directory, where the heartbeat and the busy file are."""
+    return Path(env[STATE_ENV]).expanduser() if env.get(STATE_ENV) else harness.sre_common.state_dir(env) / "gateway"
+
+
 def healthcheck(env: dict[str, str]) -> int:
     """The container healthcheck: the heartbeat in the gateway's state directory is fresh (ADR 0036)."""
-    state = Path(env[STATE_ENV]).expanduser() if env.get(STATE_ENV) else harness.sre_common.state_dir(env) / "gateway"
-    ok, line = heartbeat.healthy(state / heartbeat.FILE, time.time())
+    ok, line = heartbeat.healthy(state_path(env) / heartbeat.FILE, time.time())
     print(line)
     return 0 if ok else 1
+
+
+def busy_check(env: dict[str, str]) -> int:
+    """For a deploy: 0 if nothing is in flight, 3 if a turn, an approval or a question is, 4 if it cannot tell."""
+    code, line = busy.check(state_path(env), time.time())
+    print(line)
+    return code
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -421,9 +443,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="exit 0 if the chat connection beat in the last 120 s, else 1; reads no site and no tokens",
     )
+    parser.add_argument(
+        "--busy",
+        action="store_true",
+        help="exit 0 if nothing is in flight, 3 if a turn, approval or question is, 4 if it cannot tell (ADR 0039)",
+    )
     args = parser.parse_args(argv)
     if args.healthcheck:
         return healthcheck(dict(os.environ))
+    if args.busy:
+        return busy_check(dict(os.environ))
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
     )

@@ -16,13 +16,10 @@ import re
 import secrets
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from sre_gateway import attachments, charts_view, harness, images, prompts, questions, timeline_image
 from sre_gateway.agent import (
-    AgentDriver,
     DriverFactory,
     Notice,
     PermissionAnswer,
@@ -32,10 +29,10 @@ from sre_gateway.agent import (
     TurnEnd,
 )
 from sre_gateway.approvals import ApprovalBroker, Decision, Recorder
-from sre_gateway.attachments import Limits
+from sre_gateway.busy import BusyMixin
 from sre_gateway.chat import ChatAdapter, Click, Command, Incoming, NameTaken, Place, Posted
 from sre_gateway.commands import CommandsMixin, Vitals
-from sre_gateway.indicator import THINKING, IndicatedChat, Indicator, activity_for
+from sre_gateway.indicator import THINKING, IndicatedChat, activity_for
 from sre_gateway.naming import channel_name, chunks
 from sre_gateway.notices import (
     QUESTION_BUSY,
@@ -48,6 +45,7 @@ from sre_gateway.notices import (
 )
 from sre_gateway.runner import Alert, Runner
 from sre_gateway.security import NO_CONVERSATION, SECURITY, SecurityDesk, SecurityMixin
+from sre_gateway.session import QUESTION, Session, Settings
 from sre_gateway.stalled import StalledMixin
 from sre_gateway.store import Conversation, Store
 from sre_gateway.timeline_image import TimelineMixin
@@ -65,71 +63,15 @@ TRIAGE, CHAT = "triage-only", "chat"
 RUNNER_NAME = "the alert source"
 DRILL_ALERT = re.compile(r"^alert\s+(\S+)\s*(.*)$", re.IGNORECASE | re.DOTALL)
 DRILL_SECURITY = re.compile(r"^security\s+(\S+)$", re.IGNORECASE)
-QUESTION = "question"
 ENDED_QUESTIONS_KEPT = 200
 
 PolicyChange = harness.audit.PolicyChange
 PolicyRecorder = Callable[[PolicyChange], None]
 
 
-@dataclass(frozen=True)
-class Settings:  # pylint: disable=too-many-instance-attributes
-    hub: str
-    responders: frozenset[str]
-    approvers: frozenset[str]
-    approval_ttl: int
-    idle_seconds: int
-    max_sessions: int
-    state_dir: Path
-    agent: str = "claude-code"
-    question_idle_seconds: int = 300
-    timezone: str = "UTC"
-    attachments: Limits = Limits()
-    # incident.evidence_dir: a copy of each image posted for an incident goes to <evidence_dir>/<incident id>/.
-    evidence_dir: Path | None = None
-    timeline: bool = True  # the pinned timeline graphic (homelabia#450)
-    charts: bool = True  # the live charts view (homelabia#477)
-    tracker_responders: tuple[str, ...] = ()  # tracker logins trusted as timeline authors
-
-
-@dataclass
-class Session:  # pylint: disable=too-many-instance-attributes
-    conv: Conversation
-    queue: asyncio.Queue = field(default_factory=asyncio.Queue)
-    driver: AgentDriver | None = None
-    busy: bool = False
-    busy_since: float = 0.0
-    # Queued for a free agent slot.
-    waiting: bool = False
-    # A short name for people, where there is no incident id yet.
-    sid: str = ""
-    # The agent reported a problem in the turn under way.
-    noticed: bool = False
-    last_text: Posted | None = None
-    last_problem: str | None = None
-    calls: dict[str, ToolCall] = field(default_factory=dict)
-    worker: asyncio.Task | None = None
-    release_after_turn: bool = False
-    # Messages kept while the agent could not start; they go to it ahead of the next one.
-    held: list[str] = field(default_factory=list)
-    # The working and typing indicators, from the agent's start to the end of its turn.
-    indicator: Indicator | None = None
-    # A question's turns so far, and its log; an incident has neither.
-    turns: int = 0
-    # When the agent last finished a turn or started: the longest idle is reclaimed first.
-    idle_since: float = 0.0
-    qlog: questions.QuestionLog | None = None
-
-    @property
-    def question(self) -> bool:
-        return self.conv.policy == QUESTION
-
-    @property
-    def place(self) -> Place:
-        return Place(self.conv.channel, self.conv.thread)
-
-
-class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin, charts_view.ChartsMixin, images.SharingMixin):  # pylint: disable=too-many-instance-attributes
+class Gateway(
+    CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin, charts_view.ChartsMixin, images.SharingMixin, BusyMixin
+):  # pylint: disable=too-many-instance-attributes
     def __init__(  # noqa: PLR0913  pylint: disable=too-many-arguments
         self,
         settings: Settings,
@@ -166,6 +108,7 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin, charts_
             record=record,
             scrub=scrub,
             closed=audit_closed or (lambda _incident: False),
+            changed=self._publish_busy,
         )
         self.store = Store(settings.state_dir / "conversations.json")
         self.sessions: dict[str, Session] = {}
@@ -191,6 +134,7 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin, charts_
     async def run(self) -> None:
         self.load()
         self._archiver = asyncio.create_task(self._archive_loop())
+        self._busy_task = asyncio.create_task(self._busy_loop())
         if self.runner is not None and self.runner.settings.enabled:
             self._pollers.append(asyncio.create_task(self._poll_loop()))
         if self.security is not None and self.security.config["enabled"]:
@@ -201,7 +145,8 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin, charts_
             await self.shutdown()
 
     async def shutdown(self) -> None:
-        for task in (self._archiver, *self._pollers, self.security.task if self.security else None):
+        self._stopping = True  # busy.json says idle from here (ADR 0039)
+        for task in (self._archiver, self._busy_task, *self._pollers, self.security.task if self.security else None):
             if task:
                 task.cancel()
         for session in list(self.sessions.values()):
@@ -211,12 +156,14 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin, charts_
             if session.question:
                 self._log_question(session, "ended", "the gateway stopped")
         self._save()
+        self._publish_busy()
 
     def _add(self, conv: Conversation) -> Session:
         session = Session(conv, sid=self.vitals.next_id())
         conv.last_active = conv.last_active or time.time()
         self.sessions[conv.key] = session
         session.worker = asyncio.create_task(self._work(session))
+        self._publish_busy()
         return session
 
     def _save(self) -> None:
@@ -445,6 +392,7 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin, charts_
         conv.ended = conv.archived = True
         await self._park(session)
         self.sessions.pop(conv.key, None)
+        self._publish_busy()
         self._ended_questions[conv.key] = None
         while len(self._ended_questions) > ENDED_QUESTIONS_KEPT:
             self._ended_questions.pop(next(iter(self._ended_questions)))
@@ -747,6 +695,7 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin, charts_
 
     async def _turn(self, session: Session, message: str) -> None:
         session.busy, session.busy_since, session.noticed = True, time.time(), False
+        self._publish_busy()
         try:
             assert session.driver is not None  # noqa: S101 - _ensure_driver ran
             async for event in session.driver.turn(message):
@@ -756,6 +705,7 @@ class Gateway(CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin, charts_
             session.idle_since = time.monotonic()
             session.conv.last_active = time.time()
             self._save()
+            self._publish_busy()
 
     async def _on_event(self, session: Session, event: object) -> None:
         if isinstance(event, Text):
