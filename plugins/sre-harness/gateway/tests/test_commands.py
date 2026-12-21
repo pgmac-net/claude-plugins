@@ -267,7 +267,9 @@ async def test_agents_are_listed_with_their_state_and_id(state):
 
 async def test_an_agent_waiting_for_an_approval_says_so(state):
     record = write_incident(state)
-    script = [open_events(record) + [("ask", "Bash", {"command": "reboot"}, "t-1")]]
+    script = [
+        open_events(record) + [("ask", "Bash", {"command": "reboot", "description": "test: why it runs here"}, "t-1")]
+    ]
     gateway, chat, _t, _log, ask = await started(state, script, "Web down")
     assert chat.approvals
     assert "`incidents-7` incident: waiting for approval for" in await ask("sre", "status")
@@ -374,7 +376,9 @@ async def test_release_refuses_a_busy_agent(state):
 
 async def test_release_refuses_an_agent_waiting_for_an_approval(state):
     record = write_incident(state)
-    script = [open_events(record) + [("ask", "Bash", {"command": "reboot"}, "t-1")]]
+    script = [
+        open_events(record) + [("ask", "Bash", {"command": "reboot", "description": "test: why it runs here"}, "t-1")]
+    ]
     gateway, chat, _t, _log, ask = await started(state, script, "Web down")
     assert "waiting for approval" in await ask("sre", "release incidents-7")
     assert chat.approvals and live(gateway) == 1

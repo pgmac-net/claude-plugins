@@ -64,6 +64,7 @@ def make(state, script, log, **overrides):
         timeline=overrides.pop("timeline", False),
         charts=overrides.pop("charts", False),
         agent=overrides.pop("agent", "claude-code"),
+        read_only=overrides.pop("read_only", None),
     )
     chat, tracker = overrides.pop("chat", FakeChat()), overrides.pop("tracker", FakeTracker())
     records = []
@@ -278,7 +279,12 @@ async def test_turn_errors_and_notices_are_posted(state):
 
 
 async def test_approval_round_trip(state):
-    script = [[Text("I will restart web: blast radius is web only."), ("ask", "Bash", {"command": "touch x"}, "t-9")]]
+    script = [
+        [
+            Text("I will restart web: blast radius is web only."),
+            ("ask", "Bash", {"command": "touch x", "description": "test: why it runs here"}, "t-9"),
+        ]
+    ]
     gateway, chat, _t, records, session, log = await opened(state, script)
     await gateway.on_message(Incoming(session.conv.channel, OWNER, "fix it", "50.0"))
     await settle()
@@ -297,7 +303,9 @@ async def test_approval_round_trip(state):
 
 async def test_no_approval_before_the_record_is_open(state):
     log = {}
-    gateway, chat, _t, _r = make(state, [[("ask", "Bash", {"command": "touch x"}, "t-1")]], log)
+    gateway, chat, _t, _r = make(
+        state, [[("ask", "Bash", {"command": "touch x", "description": "test: why it runs here"}, "t-1")]], log
+    )
     await start_incident(gateway)
     assert not log["answers"][0].allow
     assert chat.approvals == []

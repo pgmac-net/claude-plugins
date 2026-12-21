@@ -182,6 +182,14 @@ _Avoid_: Impact, risk
 A person whose identity is listed in site configuration as allowed to approve Tier 1 mutations.
 _Avoid_: Admin, operator, owner
 
+**Read-only call**:
+A shell command line that `read_only.judge` finds only reads (ADR 0040): every simple command is a program in the plugin's fixed table, used without its writing options, joined by `|`, `&&`, `||` or `;`, after at most one `cd`, with every path clear of the Read deny rules. Decided by the line's shape, never by a pattern over its text. A site cannot add to the table.
+_Avoid_: Safe command, Tier 0 command (Tier 0 is a kind of work, not a judged line)
+
+**Auto-approval**:
+The gateway running a read-only call without asking an approver, in an incident, an unattended triage or a question, never a security triage (ADR 0040). It is recorded first (an `auto_approval` audit record, or an `auto_approved` question-log line) and shown as one `Ran without asking` line. It never credits a mutation: `audit.py verify` still reports one that ran this way. Off with `chat.auto_approve_reads: false`.
+_Avoid_: Pre-approval (that is Tier 2), Allow-listing
+
 **Audit log**:
 The machine-captured, append-only record of every command, tool call, approval and denial in an incident.
 _Avoid_: History, transcript, command log

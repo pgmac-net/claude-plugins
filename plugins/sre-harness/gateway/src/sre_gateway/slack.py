@@ -405,6 +405,8 @@ def _request_blocks(view: ApprovalView, footer: str, buttons: bool) -> list[dict
     header = f"*Approval needed* for `{escape(view.tool)}`. This will run:"
     if view.statement_link:
         header += f"\n<{view.statement_link}|The agent's statement of the command and its blast radius>"
+    elif not view.description:
+        header += "\nNo statement of intent was given."
     blocks: list[dict[str, Any]] = [
         {"type": "section", "text": {"type": "mrkdwn", "text": header}},
         {

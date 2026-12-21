@@ -1,0 +1,34 @@
+# The gateway runs read-only shell commands without asking, and every approval request states its intent
+
+Across 42 past incidents, 339 tool calls stopped at an approval request. About 35 of them changed something. The rest were reads the allow-list could not see as reads: a `grep` piped into `head`, a `cd` before a `grep`, `ls` and `echo` chained with `;`. Each one cost an approver a click, and an approver who clicks Approve hundreds of times on reads stops reading what they approve. The requests that did change something were also hard to judge, because many came with no description, or with one such as "check" (homelabia#656).
+
+The ticket asked for lists of allowed commands. A survey of those 339 requests showed that a list cannot do it: a pattern rule in Claude Code matches a whole command line, so `grep` is allowed but `grep … | head` is not, and widening the rule to `grep *` admits `grep x; rm -rf y`. What decides whether a line only reads is its shape, so the gateway judges the shape.
+
+**The judge.** `scripts/read_only.py` decides, for one Bash command line, whether every command in it only reads.
+- **It parses, never matches.** A small scanner splits the line into simple commands and words, honouring quotes. It refuses anything it does not fully understand: `$` (variables and substitution), backticks, `<(`, a newline, `&`, braces, parentheses, `!`, `#`, and any redirect except `2>&1` and output to `/dev/null`. The only joins allowed are `|`, `&&`, `||` and `;`. `cd` is allowed once, first, to one directory, and that directory becomes the base for the paths after it.
+- **A fixed table of programs**, each with rules for its options: `cat`, `head`, `tail` (not `-f`), `grep`, `ls`, `wc`, `sort` (not `-o` or `-T`), `uniq` (one file at most, so no output file), `cut`, `tr`, `column`, `nl`, `stat`, `file` (not `-C`), `du`, `df`, `free`, `uptime`, `id`, `whoami`, `hostname` (no name), `date` (not `-s`), `lsblk`, `ps` (not BSD `e`, which prints the environment), `diff`, `echo`, `printf`, `sed -n` with a script of print and quit commands only, `systemctl` read verbs, and `git` `log`/`show`/`status`/`diff`/`rev-parse` without the options that run code or write a file. A program not in the table is not read-only. A site cannot add to the table: `chat.allow` still adds whole rules, as before, and the judge reads only the deny rules from it.
+- **Every path is checked against the Read deny rules** the session already has (`~/.ssh`, the gateway's secrets, `/proc`, `.env` files and the rest), after `~` is expanded and the path is resolved through symlinks. An argument that is a path for one program and a pattern for another is checked anyway: a false refusal costs one click. A recursive program (`grep -r`, `du`, `ls -R`, `git`) has the whole tree checked, and a tree over 20,000 files is refused (`tool_policy.SEARCH_SCAN_LIMIT`, the limit Grep already has). A glob is allowed only in the last part of a path; it is expanded when the judge runs, hidden files included, and every match is checked. `/dev/` is refused except `/dev/null`.
+
+**When it applies.** Only when the agent's own permission rules would have asked, so it can widen what runs but never narrows a deny. In an incident, an unattended triage and a `/sre` question. Never in a security triage, whose policy stays as ADR 0029 set it. Only for Bash.
+
+**It is never silent.**
+- **Recorded first.** In an incident, an `auto_approval` record goes in the audit log before the call is answered: redacted input, its SHA-256 and the judge's reason. If the write fails, the call goes the usual way, to an approval request or a refusal. `audit.py verify` never counts an `auto_approval` as an approval: it is a different event, so a call the judge passed that did change something is still an unauthorised mutation. A question writes an `auto_approved` line to its own log, best-effort as every question-log write is. A triage before its record exists, or a chat conversation with no incident yet, has no log; the chat line is its trace.
+- **Shown.** One line in the conversation: ``Ran without asking (read-only: grep, head): `grep -n web notes.md | head -5` ``, scrubbed like every post and cut at 200 characters.
+
+**Intent is required.** An approval request for a Bash call must carry a description of at least 15 characters. One without is refused before anything is posted, with "say what this command is for and what it changes, in the description, then ask again", and the refusal is recorded. Other tools need no description, but a request with neither a statement link nor a description now says "No statement of intent was given." Both prompts tell the agent to write the description, and that reads run without asking when written plainly, with absolute paths and no variables.
+
+**On by default.** `chat.auto_approve_reads: false` in `site.yaml` turns the judge off, and every such command asks as before. `validate_site.py` reports which it is.
+
+**Measured.** `tests/test_read_only_replay.py` replays all 339 requests, scrubbed of the site's names (266 after merging duplicates and dropping 11 whose verdict scrubbing changed). 94 would now run without asking, every one of them read by hand, and none is a mutation. One that `audit.is_mutation` flags is a `grep` whose quoted pattern held `rm `, which only reads. One passed only because the audit log had already redacted its path, the gateway's secrets directory; the live path is denied, and `test_read_only.py` pins that.
+
+**Risks accepted.**
+- `git` runs code a repository's `.git/config` names (`diff.external`, textconv drivers, fsmonitor). Writing that config needs an approved write first, and the judge refuses the options that name code on the command line.
+- `ps` shows other processes' command lines, which can hold secrets passed as arguments. It shows no environments.
+- The judge is code that decides a security boundary. It is fixed in the plugin, tested case by case (`tests/test_read_only.py`: about 130 lines that must ask and 50 that must pass), and errs towards asking.
+
+**Rejected alternatives:**
+- **Lists of allowed commands** (the ticket as written). Pattern rules match whole lines, so they cannot allow a pipe of reads without allowing a pipe into a write.
+- **Asking a model whether a command reads.** It is steerable by the text it judges, and the command text here comes from an agent that reads attacker-controlled input.
+- **Letting a site add programs to the table.** A site that lists a program with a write option would widen the boundary with no review of the option rules. Sites keep `chat.allow` for whole rules.
+- **Tier 2 for reads.** Tier 2 is for pre-approved mutations, matched exactly (ADR 0011). Reads vary too much to template.
+- **Allowing `ssh` reads on other hosts.** The remote command is a second shell, with its own quoting and its own paths. 45 of the requests were these; they are a separate ticket.

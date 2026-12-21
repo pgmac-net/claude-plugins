@@ -29,6 +29,7 @@ from sre_gateway.agent import (
     TurnEnd,
 )
 from sre_gateway.approvals import ApprovalBroker, Decision, Recorder
+from sre_gateway.auto_approve import AutoApproveMixin
 from sre_gateway.busy import BusyMixin
 from sre_gateway.chat import ChatAdapter, Click, Command, Incoming, NameTaken, Place, Posted
 from sre_gateway.commands import CommandsMixin, Vitals
@@ -69,8 +70,15 @@ PolicyChange = harness.audit.PolicyChange
 PolicyRecorder = Callable[[PolicyChange], None]
 
 
-class Gateway(
-    CommandsMixin, SecurityMixin, StalledMixin, TimelineMixin, charts_view.ChartsMixin, images.SharingMixin, BusyMixin
+class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
+    CommandsMixin,
+    SecurityMixin,
+    StalledMixin,
+    TimelineMixin,
+    charts_view.ChartsMixin,
+    images.SharingMixin,
+    BusyMixin,
+    AutoApproveMixin,
 ):  # pylint: disable=too-many-instance-attributes
     def __init__(  # noqa: PLR0913  pylint: disable=too-many-arguments
         self,
@@ -776,6 +784,10 @@ class Gateway(
         self._save()
 
     async def _ask(self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str) -> PermissionAnswer:
+        # A read-only command runs at once, recorded and shown, in every session but a security triage (ADR 0040).
+        auto = await self._auto_approve(session, tool, tool_input, tool_use_id)
+        if auto is not None:
+            return auto
         if session.conv.policy == TRIAGE:
             return self._refuse_in_triage(session, tool, tool_input, tool_use_id)
         if session.question:
@@ -809,15 +821,8 @@ class Gateway(
         if session.conv.incident:
             try:
                 self._record_decision(
-                    Decision(
-                        incident=session.conv.incident,
-                        outcome="refused",
-                        tool=tool,
-                        tool_input=tool_input,
-                        tool_use_id=tool_use_id,
-                        approver=None,
-                        link=None,
-                        reason="triage-only session",
+                    Decision.unasked(
+                        session.conv.incident, "refused", tool, tool_input, tool_use_id, "triage-only session"
                     )
                 )
             except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught

@@ -1,0 +1,173 @@
+"""The gateway runs a read-only shell command without asking, and records and shows it (homelabia#656, ADR 0040)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from fakes import settle
+from sre_gateway import harness
+from sre_gateway.auto_approve import LINE_LIMIT, ReadOnlyRules, ran_line
+from sre_gateway.chat import Incoming
+from sre_gateway.security import SECURITY
+from test_commands import started  # pylint: disable=wrong-import-order
+from test_gateway import OWNER, TOKEN, opened, write_incident  # pylint: disable=wrong-import-order
+from test_runner import FakeFeed, alert, only, opened_auto  # pylint: disable=wrong-import-order
+from test_runner import make as make_runner  # pylint: disable=wrong-import-order
+
+READ = "grep -n web notes.md | head -5"
+WRITE = "rm notes.md"
+
+
+@pytest.fixture
+def state(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    return tmp_path
+
+
+@pytest.fixture
+def rules(state):
+    site = state / "site"
+    site.mkdir()
+    (site / "notes.md").write_text("web\n", encoding="utf-8")
+    (state / ".ssh").mkdir()
+    (state / ".ssh" / "id").write_text("secret", encoding="utf-8")
+    policy = harness.tool_policy.Policy.from_rules(harness.chat_policy.rules({}), home=state)
+    return ReadOnlyRules(policy=policy, cwd=site)
+
+
+def ask(command, call_id="t-9"):
+    return ("ask", "Bash", {"command": command, "description": "check the web config for the failing host"}, call_id)
+
+
+async def incident_turn(state, rules, command):
+    gateway, chat, _t, records, session, log = await opened(state, [[ask(command)]], read_only=rules)
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "look", "50.0"))
+    await settle()
+    return gateway, chat, records, log
+
+
+# --- incidents ---------------------------------------------------------------------
+
+
+async def test_a_read_only_command_runs_without_asking_and_is_recorded_and_shown(state, rules):
+    gateway, chat, records, log = await incident_turn(state, rules, READ)
+    assert chat.approvals == []
+    assert log["answers"][-1].allow
+    decision = records[-1]
+    assert (decision.outcome, decision.approver, decision.tool_use_id) == ("auto-approved", None, "t-9")
+    assert decision.reason == "read-only: grep, head"
+    assert f"Ran without asking (read-only: grep, head): `{READ}`" in chat.texts()
+    await gateway.shutdown()
+
+
+async def test_a_mutation_still_asks(state, rules):
+    gateway, chat, records, _log = await incident_turn(state, rules, WRITE)
+    assert len(chat.approvals) == 1
+    assert not any(r.outcome == "auto-approved" for r in records)
+    assert not any("Ran without asking" in text for text in chat.texts())
+    await gateway.shutdown()
+
+
+async def test_a_read_of_a_denied_path_still_asks(state, rules):
+    gateway, chat, _records, _log = await incident_turn(state, rules, "cat ~/.ssh/id")
+    assert len(chat.approvals) == 1
+    await gateway.shutdown()
+
+
+async def test_with_the_site_switch_off_it_asks_as_before(state):
+    gateway, chat, _t, _records, session, _log = await opened(state, [[ask(READ)]], read_only=None)
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "look", "50.0"))
+    await settle()
+    assert len(chat.approvals) == 1
+    await gateway.shutdown()
+
+
+async def test_a_record_that_cannot_be_written_approves_nothing(state, rules):
+    def broken(decision):
+        if decision.outcome == "auto-approved":
+            raise OSError("log is closed")
+
+    gateway, chat, _t, _records, session, log = await opened(state, [[ask(READ)]], read_only=rules)
+    gateway._record_decision = broken  # pylint: disable=protected-access
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "look", "50.0"))
+    await settle()
+    assert len(chat.approvals) == 1, "a failed audit write must fall back to asking"
+    assert "auto-approval failed" in (session.last_problem or "")
+    assert "answers" not in log, "the agent must still be waiting on the approval"
+    assert not any("Ran without asking" in text for text in chat.texts())
+    await gateway.shutdown()
+
+
+async def test_a_security_triage_never_runs_without_asking(state, rules):
+    gateway, _chat, _t, _records, session, _log = await opened(state, [], read_only=rules)
+    session.conv.origin = SECURITY
+    answer = await gateway._auto_approve(  # pylint: disable=protected-access
+        session, "Bash", {"command": READ}, "t-1"
+    )
+    assert answer is None
+    session.conv.origin = None
+    assert await gateway._auto_approve(session, "Bash", {"command": READ}, "t-2")  # pylint: disable=protected-access
+    await gateway.shutdown()
+
+
+async def test_only_shell_commands_are_judged(state, rules):
+    gateway, _chat, _t, _records, session, _log = await opened(state, [], read_only=rules)
+    edit = {"file_path": str(rules.cwd / "notes.md"), "old_string": "web", "new_string": "x"}
+    assert await gateway._auto_approve(session, "Edit", edit, "t-1") is None  # pylint: disable=protected-access
+    assert await gateway._auto_approve(session, "Bash", {}, "t-2") is None  # pylint: disable=protected-access
+    await gateway.shutdown()
+
+
+# --- unattended triage and questions --------------------------------------------------
+
+
+async def test_an_unattended_triage_reads_without_asking_but_still_refuses_a_change(state, rules):
+    incident = write_incident(state, number=12)
+    incident["id"] = "catalog-12"
+    (state / "xdg" / "sre-harness" / "incidents" / "catalog-12.json").write_text(json.dumps(incident))
+    script = [[*opened_auto(incident), ask(READ, "t-1"), ask(WRITE, "t-2")]]
+    log: dict = {}
+    gateway, chat, records, _policies = make_runner(state, script, log, FakeFeed([alert()]), read_only=rules)
+    await gateway.poll_once()
+    await settle(60)
+    assert chat.approvals == []
+    read, write = log["answers"][-2:]
+    assert read.allow and not write.allow
+    assert [r.outcome for r in records] == ["auto-approved", "refused"]
+    await gateway.shutdown()
+
+
+async def test_a_question_reads_without_asking_and_logs_it(state, rules):
+    gateway, chat, _t, log, sre = await started(state, [[ask(READ, "t-1"), ask(WRITE, "t-2")]], read_only=rules)
+    await sre("sre", "why is web slow?")
+    await settle()
+    read, write = log["answers"][-2:]
+    assert read.allow and not write.allow
+    assert chat.approvals == []
+    records = [
+        json.loads(line)
+        for path in (state / "gateway" / "questions").glob("*.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    auto = only(r for r in records if r["event"] == "auto_approved")
+    assert (auto["tool_use_id"], auto["rule"]) == ("t-1", "read-only: grep, head")
+    assert any(r["event"] == "refused" and r["tool_use_id"] == "t-2" for r in records)
+    await gateway.shutdown()
+
+
+# --- the chat line ------------------------------------------------------------------
+
+
+def test_the_line_is_cut_short_and_keeps_the_rule():
+    line = ran_line("grep x " + "a" * 500, "read-only: grep")
+    assert line.startswith("Ran without asking (read-only: grep): `grep x a")
+    assert len(line) < LINE_LIMIT + 60 and line.endswith("…`")
+
+
+async def test_the_line_is_scrubbed_like_every_post(state, rules):
+    gateway, chat, _records, _log = await incident_turn(state, rules, f"grep -c {TOKEN} notes.md")
+    assert any("Ran without asking" in text and "[REDACTED]" in text for text in chat.texts())
+    assert not any(TOKEN in text for text in chat.texts())
+    await gateway.shutdown()

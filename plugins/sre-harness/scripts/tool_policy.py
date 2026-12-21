@@ -292,6 +292,24 @@ def _judge_path(policy: Policy, tool: str, tool_input: dict[str, Any], path: Pat
     return Verdict(ASK, f"no allow rule covers {tool} on {path}")
 
 
+def read_problem(policy: Policy, path: Path, recursive: bool = False) -> str | None:
+    """Why reading path is not allowed by the Read deny rules, or None. Used by read_only (homelabia#656).
+
+    path must already be absolute and resolved. A recursive read also fails when the tree below it holds
+    something denied, as a recursive Grep does.
+    """
+    for rule in policy.deny:
+        if rule.tool != "Read" or rule.content is None:
+            continue
+        if _path_matches(rule, path, policy.home):
+            return f"denied by Read({rule.content})"
+        if recursive:
+            problem = _search_problem(policy, rule, path, "Grep", {})
+            if problem:
+                return problem
+    return None
+
+
 # --- any tool ---------------------------------------------------------------------
 
 

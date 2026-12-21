@@ -286,6 +286,7 @@ def check_chat(doc: dict[str, Any]) -> tuple[list[str], list[str], dict[str, Any
             "responders": len(chat["responders"]),
             "approvers": len(chat["approvers"]),
             "site_allow_rules": len(chat.get("allow", [])),
+            "auto_approve_reads": chat.get("auto_approve_reads", True) is not False,
         },
     )
 

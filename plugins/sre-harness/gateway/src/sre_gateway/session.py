@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from sre_gateway import questions
 from sre_gateway.agent import AgentDriver, ToolCall
@@ -15,6 +16,9 @@ from sre_gateway.attachments import Limits
 from sre_gateway.chat import Place, Posted
 from sre_gateway.indicator import Indicator
 from sre_gateway.store import Conversation
+
+if TYPE_CHECKING:
+    from sre_gateway.auto_approve import ReadOnlyRules
 
 QUESTION = "question"
 
@@ -37,6 +41,8 @@ class Settings:  # pylint: disable=too-many-instance-attributes
     timeline: bool = True  # the pinned timeline graphic (homelabia#450)
     charts: bool = True  # the live charts view (homelabia#477)
     tracker_responders: tuple[str, ...] = ()  # tracker logins trusted as timeline authors
+    # Read-only shell commands run without asking (homelabia#656, ADR 0040); None: chat.auto_approve_reads off.
+    read_only: ReadOnlyRules | None = None
 
 
 @dataclass

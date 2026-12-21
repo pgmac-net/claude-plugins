@@ -225,7 +225,10 @@ async def test_a_responder_ends_triage_only_and_may_have_comments_updated(state)
 async def test_an_update_after_joining_asks_an_approver(state):
     incident = write_incident(state, number=12)
     log = {}
-    call = {"command": "uv run /s/security_triage.py update --issue example/tracker#1 --urgency accept"}
+    call = {
+        "command": "uv run /s/security_triage.py update --issue example/tracker#1 --urgency accept",
+        "description": "test: why it runs here",
+    }
     script = [opened_auto(incident), [ToolCall("t", "Bash", call), ("ask", "Bash", call, "t")]]
     gateway, chat, *_ = make(state, script, log, [issue(priority="urgent")])
     await poll(gateway)

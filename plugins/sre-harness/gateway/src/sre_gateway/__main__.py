@@ -29,6 +29,7 @@ from sre_gateway import (
 )
 from sre_gateway.agent import AskPermission, SdkDriver
 from sre_gateway.approvals import Decision
+from sre_gateway.auto_approve import ReadOnlyRules
 from sre_gateway.config import (
     MODEL_ENV,
     OPENCODE_BASE_URL_ENV,
@@ -121,6 +122,14 @@ def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
     if config.model:
         options["model"] = config.model
     return ClaudeAgentOptions(**options)
+
+
+def read_only_rules(chat: dict[str, Any], site_root: Path) -> ReadOnlyRules | None:
+    """What the read-only judge needs (ADR 0040), or None when the site sets chat.auto_approve_reads: false."""
+    if chat.get("auto_approve_reads", True) is False:
+        return None
+    policy = harness.tool_policy.Policy.from_rules(harness.chat_policy.rules(chat))
+    return ReadOnlyRules(policy=policy, cwd=site_root)
 
 
 def _policies(chat: dict[str, Any]) -> dict[str, Any]:
@@ -366,6 +375,7 @@ def build(config: Config) -> Gateway:
         timeline=timeline_image.enabled(dict(os.environ)),
         charts=charts_view.enabled(dict(os.environ)),
         tracker_responders=tuple(config.doc["incident"].get("responders") or ()),
+        read_only=read_only_rules(config.chat, config.site_root),
     )
     return Gateway(
         settings,

@@ -47,7 +47,7 @@ def state(monkeypatch, tmp_path):
     return tmp_path
 
 
-def make(state, script, log, feed, max_auto=1):
+def make(state, script, log, feed, max_auto=1, **extra):
     runner = Runner(
         RunnerSettings(
             enabled=True,
@@ -63,7 +63,7 @@ def make(state, script, log, feed, max_auto=1):
     )
     policies: list = []
     gateway, chat, _tracker, records = make_gateway(
-        state, script, log, max_sessions=3, runner=runner, record_policy=policies.append
+        state, script, log, max_sessions=3, runner=runner, record_policy=policies.append, **extra
     )
     return gateway, chat, records, policies
 
@@ -117,7 +117,12 @@ async def test_triage_refuses_without_asking_and_records_it(state):
     incident = write_incident(state, number=12)
     incident["id"] = "catalog-12"
     (state / "xdg" / "sre-harness" / "incidents" / "catalog-12.json").write_text(json.dumps(incident))
-    script = [[*opened_auto(incident), ("ask", "Bash", {"command": "kubectl delete pod shop-1"}, "t-1")]]
+    script = [
+        [
+            *opened_auto(incident),
+            ("ask", "Bash", {"command": "kubectl delete pod shop-1", "description": "test: why it runs here"}, "t-1"),
+        ]
+    ]
     log: dict = {}
     gateway, chat, records, _policies = make(state, script, log, FakeFeed([alert()]))
     await gateway.poll_once()

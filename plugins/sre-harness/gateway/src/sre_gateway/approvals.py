@@ -22,6 +22,13 @@ from sre_gateway.chat import ApprovalView, ChatAdapter, Click, Place, Posted
 log = logging.getLogger(__name__)
 
 SUMMARY_LIMIT = 1500
+# A person deciding needs to know what a command is for (homelabia#656): a description shorter than this
+# ("run it", "check") says nothing, so the request is refused before it is posted and the agent asks again.
+INTENT_MIN = 15
+INTENT_REFUSAL = (
+    "Refused before asking anyone: say what this command is for and what it changes, in the description, "
+    "then ask again. The approver sees the description beside the command."
+)
 WHY_LIMIT = 300
 CLOSED_REFUSAL = (
     "Refused: the audit log of {incident} is committed and closed, so no approval can be recorded. "
@@ -41,6 +48,13 @@ class Decision:
     approver: str | None
     link: str | None
     reason: str | None = None
+
+    @classmethod
+    def unasked(  # noqa: PLR0913, PLR0917  pylint: disable=too-many-arguments,too-many-positional-arguments
+        cls, incident: str, outcome: str, tool: str, tool_input: dict[str, Any], tool_use_id: str, reason: str
+    ) -> Decision:
+        """A decision the session's policy made with no request posted: no approver, no link."""
+        return cls(incident, outcome, tool, tool_input, tool_use_id, approver=None, link=None, reason=reason)
 
 
 Recorder = Callable[[Decision], None]
@@ -100,7 +114,7 @@ class ApprovalBroker:
         """When the open request in this conversation was made, or None when there is none."""
         return min((p.asked for p in self._pending.values() if p.place == place and not p.closed), default=None)
 
-    async def ask(  # noqa: PLR0913  pylint: disable=too-many-arguments
+    async def ask(  # noqa: PLR0913, PLR0911  pylint: disable=too-many-arguments,too-many-return-statements
         self,
         *,
         incident: str | None,
@@ -120,6 +134,9 @@ class ApprovalBroker:
         if self._closed(incident):
             # Nothing can be written to a committed log, so no approval can count: say so before anyone clicks.
             return PermissionAnswer(False, CLOSED_REFUSAL.format(incident=incident))
+        if tool == "Bash" and len(str(tool_input.get("description") or "").strip()) < INTENT_MIN:
+            self._refuse_unasked(incident, tool, tool_input, tool_use_id, "no statement of intent")
+            return PermissionAnswer(False, INTENT_REFUSAL)
         command, description = describe(tool, tool_input)
         summary = self._scrub(command)
         if len(summary) > SUMMARY_LIMIT:
@@ -223,6 +240,15 @@ class ApprovalBroker:
                 reason=reason,
             )
         )
+
+    def _refuse_unasked(  # noqa: PLR0913  pylint: disable=too-many-arguments,too-many-positional-arguments
+        self, incident: str, tool: str, tool_input: dict[str, Any], tool_use_id: str, reason: str
+    ) -> None:
+        """Record a call refused before any request was posted. A failure is logged: the refusal stands."""
+        try:
+            self._record(Decision.unasked(incident, "refused", tool, tool_input, tool_use_id, reason))
+        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
+            log.exception("could not record a refusal")
 
     async def _close(self, pending: _Pending, outcome: str) -> None:
         if pending.posted is None:

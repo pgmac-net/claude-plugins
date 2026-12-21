@@ -26,6 +26,10 @@ Design: [ADR 0008](../docs/adr/0008-chat-ops-with-identity-bound-approvals.md) a
    - a link to the agent's statement of the command and its blast radius
    - Approve, Deny and Deny-with-reason buttons
 
+   A shell call must say what it is for: one whose description is missing or shorter than 15 characters is refused before any request is posted, and the agent is told to ask again with one. A request for another tool with no statement link says "No statement of intent was given."
+
+   A shell command that only reads does not stop here (ADR 0040). The gateway's judge (`scripts/read_only.py`) parses the line and allows it when every command in it is a read from the plugin's fixed table (`cat`, `grep`, `head`, `tail`, `ls`, `sed -n`, `sort`, `wc`, `git log`, `systemctl status` and others, without their writing options), joined by `|`, `&&`, `||` or `;`, after at most one `cd`, with every path clear of the deny rules and no variable, substitution or redirect other than to `/dev/null`. It is recorded first (`auto_approval` in the audit log; if that fails, the call is asked as usual) and shown as one line, ``Ran without asking (read-only: grep, head): `…` ``. This applies in incidents, unattended triage and questions, never in a security triage. `chat.auto_approve_reads: false` turns it off.
+
    Only a listed approver can answer, checked against the user ID in each click. The request is single-use and expires (default 5 minutes). The decision is written to the audit log **before** the agent is answered; if it can't be written, the call is refused. No request can be made before the incident record exists.
 5. **Resolve and archive.** When the agent runs `incident.py close`, the hub hears about it. Once a person closes the tracking issue, the channel is archived. The gateway checks hourly. The issue stays the record, which matters because Slack's free plan keeps 90 days.
 
@@ -170,7 +174,7 @@ The agent runs with only the plugin's chat policy (`scripts/chat_policy.py`). Us
 
 Every agent gets `SRE_HARNESS_NO_CURRENT=1`: the sessions share one current-incident pointer, so a harness script called without `--incident <id>` is refused instead of acting on whichever incident was opened last.
 
-A question runs under the narrower question policy, and an unattended triage under the triage-only policy. In both, "everything else" is refused instead of asked.
+A question runs under the narrower question policy, and an unattended triage under the triage-only policy. In both, "everything else" is refused instead of asked. In every policy but a security triage's, a shell command the read-only judge passes runs without asking, recorded and shown (ADR 0040).
 
 The allow-list is not a sandbox. Claude Code itself lets a fixed set of read-only shell commands run in every mode, and applies path deny rules to them only on a best-effort basis. The approval gate is what stops a change.
 

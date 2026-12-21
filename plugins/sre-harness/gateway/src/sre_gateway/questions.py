@@ -99,6 +99,16 @@ class QuestionLog:
             tool_use_id=tool_use_id[:128],
         )
 
+    def auto_approved(self, tool: str, tool_input: dict[str, Any], tool_use_id: str, rule: str) -> None:
+        """A call judged read-only and run without asking (ADR 0040)."""
+        self._append(
+            "auto_approved",
+            tool=tool,
+            input=harness.redact.redact(tool_input, self._env_values),
+            tool_use_id=tool_use_id[:128],
+            rule=self._text(rule),
+        )
+
     def shared(self, sha256: str, kind: str, size: int, title: str) -> None:
         """An image the agent posted; its copy is kept beside the log, as <id>.images/<sha256>.<type>."""
         self._append("shared", image={"sha256": sha256, "type": kind, "bytes": size}, title=self._text(title))
