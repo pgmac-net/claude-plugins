@@ -544,7 +544,8 @@ def operands(program: str, args: list[str]) -> list[str]:
             skip = not eq and _long_takes_value(name, longs)
         elif not arg[1:].isdigit():
             skip, gave = _short_cluster(arg[1:], letters)
-            pattern_given |= program == "grep" and (gave or any(letter in "ef" for letter in arg[1:]))
+            # Only the first value letter counts, as getopt reads it: in '-A1e' the 'e' is -A's value, not -e.
+            pattern_given |= program == "grep" and gave
     if program == "grep" and not pattern_given:
         found = found[1:]
     return found
@@ -618,15 +619,29 @@ def _check_words(policy: tool_policy.Policy, words: list[Word], base: Path, recu
 
 # --- the shell's directory -----------------------------------------------------
 
-# Words that can change the directory a later call's shell starts in. Matched on the raw text, so a quoted one or
-# one in a pattern counts too: forgetting the directory needlessly only costs a cd at the start of later lines.
-_MOVES = re.compile(r"(?<![\w./-])(?:cd|pushd|popd|source|eval|exec|builtin|command|chdir)(?![\w./-])")
-_DOT = re.compile(r"(?:^|[;&|(`{]|\bthen|\bdo)\s*\.\s")
+# Programs that run as their own process, so cannot move the shell that started them. A command word outside this
+# set (a builtin, a function, an alias, anything quoted) may be cd by another name: the directory is then forgotten.
+# Forgetting it needlessly only costs a cd to an absolute directory at the start of later lines.
+SHELL_SAFE = frozenset(PROGRAMS) | frozenset(
+    {"uv", "uvx", "python3", "kubectl", "gh", "ssh", "curl", "jq", "find", "awk", "journalctl", "docker", "env"}
+    | {"timeout", "xargs", "sudo", "true", "false", "test", "which", "basename", "dirname", "realpath", "readlink"}
+)
 
 
 def changes_directory(command: str) -> bool:
-    """Whether running command may leave the shell in another directory for the next call."""
-    return bool(_MOVES.search(command) or _DOT.search(command))
+    """Whether running command may leave the shell in another directory for the next call. Fails closed: a line
+    the scanner cannot split, or one with any command word it does not know to be a separate program, may."""
+    try:
+        segments = split(command)
+    except Refused:
+        return True
+    for words in segments:
+        name = words[0]
+        if name.quoted or name.glob:
+            return True
+        if name.text not in SHELL_SAFE and "/" not in name.text:
+            return True
+    return False
 
 
 # --- the judge ----------------------------------------------------------------

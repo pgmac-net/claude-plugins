@@ -336,6 +336,7 @@ def test_near_misses_of_a_redirect_are_refused(line):
         "cd {home} && grep -r BEGIN",
         "cd {home}/leaky && grep -r TOKEN",
         "cd {home}/leaky && grep -rA 3 TOKEN",
+        "cd {home}/leaky && grep -rA1e TOKEN",
         "cd {home}/leaky && grep -r -e TOKEN",
         "cd {home}/leaky && grep --recursive --max-count 1 TOKEN",
         "cd {home}/leaky && du",
@@ -395,6 +396,15 @@ def test_an_unknown_directory_needs_a_cd_to_an_absolute_one(policy, home):
         (". ./env.sh", True),
         ("ls && . x", True),
         ("eval ls", True),
+        ("'c'd /tmp", True),
+        ("c\\d /tmp", True),
+        ("alias c=cd", True),
+        ("c /tmp", True),
+        ("f() { cd /x; }", True),
+        ("ls $HOME", True),
+        ("ls\ncd /x", True),
+        ("timeout 5 cat /x 2>&1 | head", False),
+        ("/usr/bin/stat /x", False),
         ("grep -rn x .", False),
         ("ls ./scripts", False),
         ("cat /etc/cd.conf", False),
@@ -410,5 +420,7 @@ def test_operands_leave_out_options_values_and_the_pattern():
     assert not read_only.operands("grep", ["-rA3", "x"])
     assert read_only.operands("grep", ["-e", "x", "-e", "y", "a"]) == ["a"]
     assert read_only.operands("grep", ["--regexp=x", "a"]) == ["a"]
+    # In -A1e the e is -A's value: TOKEN is the pattern, not a file, so grep -r searches where it runs.
+    assert not read_only.operands("grep", ["-rA1e", "TOKEN"])
     assert not read_only.operands("du", ["-d", "1"])
     assert read_only.operands("ls", ["-R", "--", "-odd"]) == ["-odd"]
