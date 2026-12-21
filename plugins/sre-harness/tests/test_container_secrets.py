@@ -21,6 +21,12 @@ def test_the_compose_secrets_dir_is_denied(folder):
     assert share.denied(Path(folder) / "github-token")
 
 
+def test_the_minted_github_token_is_denied():
+    assert share.denied(Path("/run/sre-github/token"))
+    assert share.denied(Path("/run/sre-github/token.json"))
+    assert "Read(//run/sre-github/**)" in chat_policy.default_deny(Path("/p"))
+
+
 def test_a_secrets_dir_named_in_the_environment_is_denied(monkeypatch):
     monkeypatch.setenv(chat_policy.SECRETS_DIR_ENV, "/srv/sre/secrets/")
     deny = chat_policy.default_deny(Path("/p"))

@@ -3,9 +3,12 @@
 #
 # 1. Read the secrets compose mounts in /run/secrets into the environment variables the gateway
 #    already reads. The gateway takes the Slack tokens, the runner login and the OpenCode key out
-#    of its environment before any agent starts; GH_TOKEN and the Claude token stay, because the
-#    agent's own gh, git and Claude Code use them. Only the selected agent's model key is read.
-# 2. Set the git identity and gh as git's credential helper, in $HOME/.gitconfig.
+#    of its environment before any agent starts; the Claude token stays, because the agent's own
+#    Claude Code uses it. Only the selected agent's model key is read. There is no GitHub token
+#    here: gh (a shim) reads the writer App's current one from /run/sre-github/token on every
+#    call, minted by the token-minter service (homelabia#623, ADR 0038).
+# 2. Set the git identity and gh as git's credential helper, in $HOME/.gitconfig: git gets the
+#    same rotating token through the shim.
 # 3. Run `sre-gateway --check`; on failure print why and exit 2, so `docker logs` says what is
 #    missing and compose's restart policy backs off. Then exec the gateway.
 set -eu
@@ -25,7 +28,6 @@ load slack-bot-token SLACK_BOT_TOKEN
 load slack-app-token SLACK_APP_TOKEN
 load runner-nagios-user SRE_RUNNER_NAGIOS_USER
 load runner-nagios-pass SRE_RUNNER_NAGIOS_PASS
-load github-token GH_TOKEN
 
 case "${SRE_GATEWAY_AGENT:-claude-code}" in
     claude-code) load claude-oauth-token CLAUDE_CODE_OAUTH_TOKEN ;;

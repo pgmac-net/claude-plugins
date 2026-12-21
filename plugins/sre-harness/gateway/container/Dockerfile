@@ -33,7 +33,7 @@ ARG MCP_GRAFANA_SHA256=f93bfbd94cde68cc2e43cf5ba55da4f8e28b1a36b14fb14dadd566fc3
 
 # hadolint ignore=DL3008 - the base image is pinned by digest; Debian security updates are wanted
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git openssh-client ca-certificates \
+    && apt-get install -y --no-install-recommends git openssh-client ca-certificates openssl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid "${SRE_GID}" sre-harness \
     && useradd --system --uid "${SRE_UID}" --gid "${SRE_GID}" --home-dir /var/lib/sre-harness/gateway \
@@ -46,7 +46,7 @@ ADD --checksum=sha256:${KUBECTL_SHA256} --chmod=0755 \
 ADD --checksum=sha256:${GH_SHA256} \
     https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz /tmp/gh.tar.gz
 RUN tar -xzf /tmp/gh.tar.gz -C /tmp \
-    && install -m 0755 "/tmp/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/bin/gh \
+    && install -D -m 0755 "/tmp/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/libexec/gh \
     && rm -rf /tmp/gh.tar.gz "/tmp/gh_${GH_VERSION}_linux_amd64"
 ADD --checksum=sha256:${MCP_GRAFANA_SHA256} \
     https://github.com/grafana/mcp-grafana/releases/download/v${MCP_GRAFANA_VERSION}/mcp-grafana_Linux_x86_64.tar.gz \
@@ -87,6 +87,8 @@ RUN for script in /opt/sre-harness/plugin/scripts/*.py; do \
 
 COPY --chmod=0755 gateway/container/entrypoint.sh /usr/local/bin/sre-gateway-entrypoint
 COPY --chmod=0755 gateway/container/grafana-mcp.sh /usr/local/bin/grafana-mcp
+# gh reads the writer App's current token on every call (homelabia#623, ADR 0038).
+COPY --chmod=0755 gateway/container/gh-shim.sh /usr/local/bin/gh
 
 ENV PATH=/opt/sre-harness/venv/bin:${PATH} \
     HOME=/var/lib/sre-harness/gateway \

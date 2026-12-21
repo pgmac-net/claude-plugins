@@ -82,7 +82,17 @@ Replace every placeholder in the document with the real issue link. If the site 
 
 ## Step 9 — Ship
 
-Run the site's validation command and fix what it reports before committing. Then, from an up-to-date default branch: a new branch, one commit with the review, any runbooks, any evidence files and the index; push; open a pull request summarising the incident, its root causes, the action items filed, and any runbooks created or changed.
+Run the site's validation command and fix what it reports before committing. Then, from an up-to-date default branch: a new branch, one commit with the review, any runbooks, any evidence files and the index; open a pull request summarising the incident, its root causes, the action items filed, and any runbooks created or changed.
+
+Under the chat gateway the commit is made through GitHub's API, so GitHub signs it as the writer App; a local commit pushed with the App's token is unsigned, and every branch of the site's repositories refuses one (homelabia#623, ADR 0038):
+
+```
+uv run <plugin root>/scripts/gh_commit.py --repo <owner/name> --branch pir/<incident id> \
+    --message "PIR: <incident id> <title>" <review path> <index path> [<runbook or evidence path>...]
+gh pr create --repo <owner/name> --head pir/<incident id> --title "..." --body-file -
+```
+
+Run it from the review repository's checkout, with the files written in its working tree; paths are relative to where it runs. It creates the branch from the default branch, or adds a commit to it if it exists. It refuses the default branch and any path outside the checkout. In a person's own session, commit and push as usual.
 
 ## Step 10 — Link back
 

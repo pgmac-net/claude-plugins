@@ -36,6 +36,9 @@ RUNTIME = [
     "gateway/src/sre_gateway/heartbeat.py",
     "gateway/container/entrypoint.sh",
     "gateway/container/grafana-mcp.sh",
+    "gateway/container/gh-shim.sh",
+    "gateway/src/sre_gateway/minter.py",
+    "scripts/github_app.py",
 ]
 
 
@@ -121,8 +124,11 @@ def test_every_secret_has_a_reader():
     kubeconfig = (CONTAINER / "kubeconfig.example").read_text(encoding="utf-8")
     by_kubeconfig = {name for name in secrets if f"tokenFile: /run/secrets/{name}\n" in kubeconfig}
     assert by_kubeconfig == {"kube-token"}
-    assert secrets == loaded | by_file | token_files | by_kubeconfig
-    assert set(compose()["services"]["gateway"]["secrets"]) == secrets
+    # Read by the token minter only, by path (homelabia#623, ADR 0038).
+    by_minter = {"github-app-key"}
+    assert secrets == loaded | by_file | token_files | by_kubeconfig | by_minter
+    assert set(compose()["services"]["gateway"]["secrets"]) == secrets - by_minter
+    assert compose()["services"]["token-minter"]["secrets"] == ["github-app-key"]
 
 
 def test_only_the_selected_agents_model_key_is_read():
@@ -152,7 +158,9 @@ def test_the_gateway_service_is_confined():
 def test_nothing_the_agent_runs_persists_writable():
     """The scripts' environments are code allow-listed commands run: never on a persistent writable mount."""
     service = compose()["services"]["gateway"]
-    assert "volumes" not in compose(), "no named volume: the uv cache root is a tmpfs"
+    # The one named volume is the minted token's, a tmpfs (ADR 0038); the uv cache root is a tmpfs mount.
+    assert set(compose()["volumes"]) == {"github-token"}
+    assert compose()["volumes"]["github-token"]["driver_opts"]["type"] == "tmpfs"
     assert any(str(entry).startswith("/opt/sre-harness/uv-cache:") for entry in service["tmpfs"])
     for volume in service["volumes"]:
         assert "/opt/sre-harness" not in volume.split(":", 2)[1], volume
@@ -185,3 +193,40 @@ def test_the_image_pins_what_it_downloads():
     for line in re.sub(r"\\\n", " ", dockerfile).splitlines():
         if line.startswith("ADD ") and "https://" in line:
             assert "--checksum=sha256:" in line, line
+
+
+def test_the_minter_alone_holds_the_app_key_and_the_gateway_reads_its_token_read_only():
+    """The agent runs as the gateway's user: it may read an hour-long token, never the key (homelabia#623)."""
+    services = compose()["services"]
+    minter = services["token-minter"]
+    assert minter["user"].startswith("${SRE_MINTER_UID:-951}:"), "its own user, so the key is not the gateway's"
+    assert minter["entrypoint"] == ["sre-github-minter"]
+    assert minter["read_only"] is True
+    assert minter["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in minter["security_opt"]
+    assert "ports" not in minter
+    assert minter["volumes"] == ["github-token:/run/sre-github"]
+    assert "github-token:/run/sre-github:ro" in services["gateway"]["volumes"]
+    assert "github-app-key" not in services["gateway"]["secrets"]
+    assert compose()["secrets"]["github-app-key"]["file"].startswith("${SRE_MINTER_SECRETS_DIR:?}/")
+    # Started, not healthy: GitHub down at boot must not keep the gateway down.
+    assert services["gateway"]["depends_on"]["token-minter"]["condition"] == "service_started"
+    assert minter["healthcheck"]["test"] == ["CMD", "sre-github-minter", "--healthcheck"]
+
+
+def test_no_long_lived_github_token_reaches_the_gateway():
+    assert "github-token" not in compose()["secrets"]
+    assert "GH_TOKEN" not in re.sub(r"^#.*$", "", entrypoint(), flags=re.MULTILINE)
+    assert "GH_TOKEN" not in compose()["services"]["gateway"]["environment"]
+
+
+def test_gh_is_the_shim_and_the_real_binary_is_off_path():
+    dockerfile = (CONTAINER / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY --chmod=0755 gateway/container/gh-shim.sh /usr/local/bin/gh" in dockerfile
+    assert "/usr/local/libexec/gh" in dockerfile
+    assert not re.search(r"install\s[^\n]*/usr/local/bin/gh\b", dockerfile), "the real gh must not shadow the shim"
+    assert "openssl" in dockerfile, "the minter signs its JWT with openssl"
+    shim = (CONTAINER / "gh-shim.sh").read_text(encoding="utf-8")
+    assert 'exec /usr/local/libexec/gh "$@"' in shim
+    pyproject = (PLUGIN / "gateway" / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'sre-github-minter = "sre_gateway.minter:main"' in pyproject
