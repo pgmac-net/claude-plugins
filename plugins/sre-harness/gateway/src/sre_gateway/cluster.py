@@ -7,6 +7,11 @@ token from a rejected one. A health endpoint such as /readyz answers anyone and 
 
 The answer is one of a few fixed phrases. No address, URL or raw error text is shown: the line is
 posted to chat. The identity is the API's own answer, cut to the characters a username has.
+
+A timeout says "slow", not "unreachable" (homelabia#659). A cold kubectl start or the exec stalls
+behind a busy disk after a reboot and overruns a short cap while the cluster is healthy, and a
+refused connection, a missing route or a rejected certificate is a different thing. The cap is
+long enough for a cold start on a loaded host; both ways of timing out say the same phrase.
 """
 
 from __future__ import annotations
@@ -19,13 +24,13 @@ import shutil
 import stat
 from pathlib import Path
 
-TIMEOUT_SECONDS = 3
+TIMEOUT_SECONDS = 10
 GRACE_SECONDS = 2
 NOT_CONFIGURED = "not configured"
 ANONYMOUS = "system:anonymous"
 USERNAME = re.compile(r"[^A-Za-z0-9:._@-]")
 USERNAME_LIMIT = 120
-# kubectl's error text -> what the line says. First match wins; anything else is 'unreachable'.
+# kubectl's error text -> what the line says. First match wins, then a timeout, then 'unreachable'.
 FAILURES = (
     (re.compile(r"Unauthorized|\b401\b"), "token rejected (401 Unauthorized)"),
     (re.compile(r"[Ff]orbidden|\b403\b"), "reachable, but the request was forbidden (403)"),
@@ -33,8 +38,9 @@ FAILURES = (
     (re.compile(r"connection refused"), "unreachable (connection refused)"),
     (re.compile(r"no route to host|network is unreachable"), "unreachable (no route)"),
     (re.compile(r"no such host|server misbehaving"), "unreachable (name not resolved)"),
-    (re.compile(r"i/o timeout|deadline exceeded|Client\.Timeout|timed out"), "unreachable (no answer)"),
 )
+# kubectl gave up waiting. Not a failure of the cluster: see the module docstring.
+TIMED_OUT = re.compile(r"i/o timeout|deadline exceeded|Client\.Timeout|timed out")
 
 
 def configured(env: dict[str, str] | None = None) -> bool:
@@ -54,6 +60,11 @@ def configured(env: dict[str, str] | None = None) -> bool:
     return stat.S_ISREG(info.st_mode) and info.st_size > 0
 
 
+def slow() -> str:
+    """The phrase for a cluster that did not answer within the cap. The number is the cap, never error text."""
+    return f"slow (no answer in {TIMEOUT_SECONDS}s)"
+
+
 def classify(returncode: int, stdout: str, stderr: str) -> str:
     """The status phrase for one `kubectl auth whoami -o json` run."""
     if returncode == 0:
@@ -68,6 +79,8 @@ def classify(returncode: int, stdout: str, stderr: str) -> str:
     for pattern, phrase in FAILURES:
         if pattern.search(stderr):
             return phrase
+    if TIMED_OUT.search(stderr):
+        return slow()
     return "unreachable"
 
 
@@ -99,5 +112,5 @@ async def state(env: dict[str, str] | None = None) -> str:
     except TimeoutError:
         process.kill()
         await process.wait()
-        return "unreachable (no answer)"
+        return slow()
     return classify(process.returncode or 0, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))

@@ -87,8 +87,13 @@ def test_an_answer_that_is_not_json_is_said_plainly():
         ),
         ("Unable to connect to the server: dial tcp 192.0.2.10:16443: connect: no route to host", "no route"),
         ("dial tcp: lookup api.example.test on 127.0.0.11:53: no such host", "name not resolved"),
-        ("Unable to connect to the server: dial tcp 192.0.2.10:16443: i/o timeout", "unreachable (no answer)"),
-        ("Unable to connect to the server: net/http: request canceled (Client.Timeout exceeded)", "no answer"),
+        ("Unable to connect to the server: dial tcp 192.0.2.10:16443: i/o timeout", "slow (no answer in 10s)"),
+        (
+            "Unable to connect to the server: net/http: request canceled (Client.Timeout exceeded)",
+            "slow (no answer in 10s)",
+        ),
+        ("context deadline exceeded", "slow (no answer in 10s)"),
+        ("Unable to connect to the server: net/http: TLS handshake timeout (timed out)", "slow (no answer in 10s)"),
         ("something nobody expected at https://192.0.2.10:16443/apis", "unreachable"),
     ],
 )
@@ -126,9 +131,45 @@ async def test_a_kubectl_that_hangs_is_cut_off(tmp_path, monkeypatch):
     monkeypatch.setattr(cluster, "GRACE_SECONDS", 0.2)
     path = fake_kubectl(tmp_path, "exec sleep 30")
     env = {"PATH": path, "KUBECONFIG": kubeconfig(tmp_path)}
-    assert await cluster.state(env) == "unreachable (no answer)"
+    assert await cluster.state(env) == "slow (no answer in 0s)"
+
+
+async def test_a_kubectl_that_times_out_itself_is_slow_too(tmp_path):
+    error = "Unable to connect to the server: dial tcp 192.0.2.10:16443: i/o timeout"
+    path = fake_kubectl(tmp_path, f'echo "{error}" >&2; exit 1')
+    env = {"PATH": path, "KUBECONFIG": kubeconfig(tmp_path)}
+    assert await cluster.state(env) == "slow (no answer in 10s)"
+
+
+def test_the_cap_is_long_enough_for_a_cold_start_on_a_busy_disk():
+    assert cluster.TIMEOUT_SECONDS == 10
+    assert cluster.slow() == "slow (no answer in 10s)"
+
+
+def test_only_a_timeout_is_slow():
+    for stderr in (
+        "connect: connection refused",
+        "connect: no route to host",
+        "lookup api: no such host",
+        "x509: certificate signed by unknown authority",
+    ):
+        assert cluster.classify(1, "", stderr).startswith("unreachable"), stderr
 
 
 async def test_no_kubectl_is_said(tmp_path):
     env = {"PATH": str(tmp_path / "empty"), "KUBECONFIG": kubeconfig(tmp_path)}
     assert await cluster.state(env) == "kubectl is not installed"
+
+
+# --- what the agent is told when kube_read.py cannot connect (homelabia#659) ---------------------
+
+
+def test_a_timeout_is_a_retry_and_a_look_at_the_host_never_an_outage():
+    from sre_gateway import prompts  # noqa: PLC0415  pylint: disable=import-outside-toplevel
+
+    for text in (prompts.SYSTEM_APPEND, prompts.QUESTION_APPEND):
+        flat = " ".join(text.split())
+        assert "(refused, no route, unauthorised), say the cluster API is unreachable, do not retry it" in flat
+        assert "If it times out, the API is slow to answer, not down: retry the read once." in flat
+        assert "check the load on the host you run on" in flat
+        assert "(refused, timeout, unauthorised)" not in flat

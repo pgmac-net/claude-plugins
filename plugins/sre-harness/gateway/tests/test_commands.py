@@ -480,6 +480,21 @@ async def test_status_says_who_the_gateway_is_on_the_cluster(state, monkeypatch)
     await gateway.shutdown()
 
 
+async def test_status_says_slow_for_a_cluster_that_is_late_not_down(state, monkeypatch):
+    """homelabia#659: a cold kubectl behind a busy disk is 'slow', and the other sources still answer."""
+
+    async def late():
+        return commands.cluster.slow()
+
+    monkeypatch.setattr(commands.cluster, "state", late)
+    gateway, _c, _t, _log, ask = await started(state, [])
+    said = await ask("sre", "status")
+    assert "Cluster: slow (no answer in 10s)" in said
+    assert "unreachable" not in said
+    assert "GitHub: not configured" in said
+    await gateway.shutdown()
+
+
 # --- the writer App's token (homelabia#623) ---------------------------------------------------
 
 
