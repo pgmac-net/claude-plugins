@@ -48,6 +48,7 @@ DEFAULTS: dict[str, Any] = {
     "label": "security",
     "skip_labels": ["status:in-review"],
     "fix_pr_authors": [],
+    "triage_authors": [],  # accounts whose triage comments also count, as the gateway's own do
     "poll_seconds": 600,
     "daily_sessions": 10,
     "cooldown_minutes": 60,
@@ -101,9 +102,11 @@ CONTEXT_BODY = 8000
 # All of a batch's text in one answer: a tool's output is cut at about 30,000 characters.
 CONTEXT_TOTAL = 16_000
 
+VIEWER_QUERY = "query { viewer { __typename login } }"
+
 QUERY = """
 query($q: String!, $after: String) {
-  viewer { login }
+  viewer { __typename login }
   search(query: $q, type: ISSUE, first: 50, after: $after) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on Issue {
@@ -297,6 +300,7 @@ def parse_one(node: dict[str, Any], viewer: str, config: dict[str, Any], drill: 
     exposure = table.get("exposure", "").lower()
     component = re.match(r"`([^`]*)`", table.get("component", ""))
     comments = (node.get("comments") or {}).get("nodes") or []
+    ours = {viewer, *config["triage_authors"]} - {""}
     return Issue(
         repo=repo,
         number=int(node["number"]),
@@ -311,7 +315,7 @@ def parse_one(node: dict[str, Any], viewer: str, config: dict[str, Any], drill: 
         created=str(node.get("createdAt") or ""),
         advisories=advisories,
         triaged=any(
-            _login(comment.get("author")) == viewer and is_triage_comment(str(comment.get("body") or ""), fingerprint)
+            _login(comment.get("author")) in ours and is_triage_comment(str(comment.get("body") or ""), fingerprint)
             for comment in comments
         ),
     )
@@ -694,9 +698,18 @@ def check_fields(args: argparse.Namespace, issue: Issue) -> None:
         raise SiteError(f"the issue is {issue.priority}; a different --priority needs --priority-reason")
 
 
+def viewer_login() -> str:
+    """Our own login as REST writes it. Asked of GraphQL: REST 'user' refuses an App's installation token."""
+    answer = _gh_json(["graphql", "-f", f"query={VIEWER_QUERY}"])
+    login = _login((answer.get("data") or {}).get("viewer"))
+    if answer.get("errors") or not login:
+        raise SiteError("the code host would not say who we are; nothing was posted")
+    return login
+
+
 def our_comments(issue: Issue) -> list[dict[str, Any]]:
-    """Our own triage comments on an issue, oldest first."""
-    viewer = _login(_gh_json(["user"]))
+    """Our own triage comments on an issue, oldest first. Never one of triage_authors': we only edit our own."""
+    viewer = viewer_login()
     return [
         comment
         for comment in _all_comments(issue.repo, issue.number)

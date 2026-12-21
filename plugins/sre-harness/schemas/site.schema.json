@@ -408,6 +408,16 @@
           "uniqueItems": true,
           "description": "An issue with one of these is not triaged. Default [status:in-review]. A drill issue never is."
         },
+        "triage_authors": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "uniqueItems": true,
+          "description": "Accounts whose triage comments also count, as the gateway's own do: the login the gateway wrote them as before it changed identity (an App's ends in [bot]). They are never edited. Default none."
+        },
         "fix_pr_authors": {
           "type": "array",
           "items": {

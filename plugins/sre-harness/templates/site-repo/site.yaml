@@ -168,6 +168,7 @@ runner: {}
 #   label: security
 #   skip_labels: [status:in-review]
 #   fix_pr_authors: []                 # e.g. the dependency bot's account; its open PRs are linked
+#   triage_authors: []                 # a login the gateway once commented as; its triage still counts
 #   poll_seconds: 600
 #   daily_sessions: 10                 # a day in incident.timezone
 #   cooldown_minutes: 60
