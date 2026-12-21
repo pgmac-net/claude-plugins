@@ -510,19 +510,15 @@ DOCKER_VERBS = frozenset("restart stop start kill rm rmi prune run".split())
 DOCKER_OBJECTS = frozenset("container image volume network system builder service stack node plugin secret".split())
 
 
-# Scripts run through a launcher that write somewhere: 'uv run <script>' and 'python3 <script>' are judged by
-# the script, not the launcher. Only these; other scripts' arguments are data.
+# Scripts run through a launcher that write somewhere: 'uv run … <script>' and 'python3 … <script>' count as
+# writes. Any word naming one does: modelling which launcher options take a value would let an unlisted one
+# ('-w x') shift the parse and hide the script, so this fails towards flagging.
 SCRIPT_WRITES = frozenset({"gh_commit.py"})
-LAUNCHER_OPTIONS = frozenset({"--with", "--python", "--project", "--directory", "--group", "--extra"})
 
 
 def _launched_write(words: list[str]) -> bool:
-    """Whether 'uv run …' or 'python3 …' runs one of SCRIPT_WRITES, options before it skipped."""
-    rest = words[2:] if words[:2] == ["uv", "run"] else words[1:]
-    index = 0
-    while index < len(rest) and rest[index].startswith("-"):
-        index += 2 if rest[index] in LAUNCHER_OPTIONS else 1
-    return index < len(rest) and rest[index].rsplit("/", 1)[-1] in SCRIPT_WRITES
+    """Whether 'uv run …' or 'python3 …' names one of SCRIPT_WRITES anywhere in its arguments."""
+    return any(word.rsplit("/", 1)[-1] in SCRIPT_WRITES for word in words[1:])
 
 
 def _program_rule(program: str, words: list[str]) -> bool:
