@@ -510,6 +510,10 @@ _Avoid_: Bot account, machine user, PAT
 The compose service that alone holds the Writer App's key (ADR 0038). It runs as its own user, mints an hour-long installation token every 30 minutes, and writes it where the gateway reads it read-only. The agent may read the current token; it can never reach the key.
 _Avoid_: Token refresher, credential helper
 
+**Busy**:
+The gateway holds work a restart would lose (ADR 0039): an agent turn running, an approval pending, or a `/sre` question open. Idle incidents never count, because a conversation is saved with its session ID and resumes on the next message. The gateway writes `busy.json` on every change and every beat, `sre-gateway --busy` reads it (0 idle, 3 busy, 4 cannot tell), and the deploy play stops on 3.
+_Avoid_: Active (an incident is active until it is closed, busy or not), In use
+
 **Triage account**:
 The cluster's ServiceAccount the gateway container reads the cluster as (ADR 0037): a ClusterRole that only reads, a long-lived token delivered as the `kube-token` secret, and a kubeconfig with no secret in it. Distinct from the service identity, which is the host's user. Remediation, when it exists, is a separate account.
 _Avoid_: Admin kubeconfig, cluster user
