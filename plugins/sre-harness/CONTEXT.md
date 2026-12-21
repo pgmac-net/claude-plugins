@@ -502,6 +502,14 @@ _Avoid_: Data volume, workdir
 The list of secret file names a site delivers to the secrets directory, each owned by the service identity with mode 0400. The containers read them at `/run/secrets/<name>`. It is all a second environment must supply, whatever its secret store.
 _Avoid_: Vault, env file
 
+**Writer App**:
+The GitHub App the gateway writes to GitHub as (ADR 0038): Contents, Issues and Pull requests RW, Metadata R, installed on the site's repositories only. It opens pull requests but cannot merge them: the default branch needs a review a bot cannot give. Its commits are made through the API, so GitHub signs them. Distinct from `sre-harness-reader`, the security probe's read-only App.
+_Avoid_: Bot account, machine user, PAT
+
+**Token minter**:
+The compose service that alone holds the Writer App's key (ADR 0038). It runs as its own user, mints an hour-long installation token every 30 minutes, and writes it where the gateway reads it read-only. The agent may read the current token; it can never reach the key.
+_Avoid_: Token refresher, credential helper
+
 **Triage account**:
 The cluster's ServiceAccount the gateway container reads the cluster as (ADR 0037): a ClusterRole that only reads, a long-lived token delivered as the `kube-token` secret, and a kubeconfig with no secret in it. Distinct from the service identity, which is the host's user. Remediation, when it exists, is a separate account.
 _Avoid_: Admin kubeconfig, cluster user

@@ -50,6 +50,8 @@ MUTATING = tuple(
         r"\b(rm|rmdir|mv|truncate|shred|dd|mkfs\S{0,20}|fsck\S{0,20}|mount|umount|chmod|chown|ln)\s",
         r"\b(kill|pkill|killall)\b",
         r"\bgit\b.{0,200}\b(push|reset|rebase|merge|revert)\b",
+        # The API commit that replaces git push under the writer App (homelabia#623, ADR 0038).
+        r"\bgh_commit\.py\b",
         r"\b(apt|apt-get|dnf|yum|snap|pip|npm)\b.{0,200}\b(install|remove|purge|upgrade|refresh|uninstall)\b",
         r"\b(iptables|nft)\b|\bip\s+(route|link|addr)\s+(add|del|delete|replace|flush|set)\b",
         r"\bqm\s+(start|stop|shutdown|reset|reboot|destroy|set|migrate)\b",
@@ -491,6 +493,8 @@ RULES: dict[str, Callable[[list[str]], bool]] = {
     "dd": lambda words: any(word.startswith("of=") for word in words[1:]),
     "mount": _mount,
     "git": _verbs("push reset rebase merge revert"),
+    # The API commit that replaces git push under the writer App (homelabia#623, ADR 0038).
+    "gh_commit.py": lambda _words: True,
     "ip": _ip,
     "qm": lambda words: len(words) > 1 and words[1] in "start stop shutdown reset reboot destroy set migrate".split(),
     "sed": _sed,
@@ -506,9 +510,26 @@ DOCKER_VERBS = frozenset("restart stop start kill rm rmi prune run".split())
 DOCKER_OBJECTS = frozenset("container image volume network system builder service stack node plugin secret".split())
 
 
+# Scripts run through a launcher that write somewhere: 'uv run <script>' and 'python3 <script>' are judged by
+# the script, not the launcher. Only these; other scripts' arguments are data.
+SCRIPT_WRITES = frozenset({"gh_commit.py"})
+LAUNCHER_OPTIONS = frozenset({"--with", "--python", "--project", "--directory", "--group", "--extra"})
+
+
+def _launched_write(words: list[str]) -> bool:
+    """Whether 'uv run …' or 'python3 …' runs one of SCRIPT_WRITES, options before it skipped."""
+    rest = words[2:] if words[:2] == ["uv", "run"] else words[1:]
+    index = 0
+    while index < len(rest) and rest[index].startswith("-"):
+        index += 2 if rest[index] in LAUNCHER_OPTIONS else 1
+    return index < len(rest) and rest[index].rsplit("/", 1)[-1] in SCRIPT_WRITES
+
+
 def _program_rule(program: str, words: list[str]) -> bool:
     if program in RULES:
         return RULES[program](words)
+    if (program == "uv" and words[1:2] == ["run"]) or re.fullmatch(r"python3?(\.\d+)?", program):
+        return _launched_write(words) or _packages(words)
     if program.startswith(("ansible", "iptables", "mkfs", "fsck")):
         return program.startswith(("ansible", "iptables")) or _has_operand(words)
     return _packages(words)

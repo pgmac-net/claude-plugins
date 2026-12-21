@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import shutil
@@ -404,6 +405,58 @@ class TestAuditCli:  # pylint: disable=too-many-public-methods
             ["git", "-C", str(bare), "show", f"{ref}:audit/catalog-5.jsonl"], check=True, capture_output=True, text=True
         )
         return shown.stdout
+
+    @staticmethod
+    def fake_github(monkeypatch, refuse: str = "") -> list:
+        """Make origin look like GitHub and record gh calls; createCommitOnBranch answers or refuses."""
+        calls: list = []
+
+        def run_gh(args, stdin=None, **_ignored):
+            calls.append((args, stdin))
+            if args[:2] == ["api", "graphql"]:
+                if refuse:
+                    return json.dumps({"errors": [{"message": refuse}]})
+                return json.dumps({"data": {"createCommitOnBranch": {"commit": {"oid": "c0ffee", "url": "u"}}}})
+            return "{}"
+
+        monkeypatch.setattr(audit, "_on_github", lambda _checkout: True)
+        monkeypatch.setattr(audit.sre_common, "run_gh", run_gh)
+        return calls
+
+    def test_on_github_the_log_is_one_api_commit_and_nothing_is_pushed(self, remote, incident, monkeypatch, capsys):
+        """homelabia#623, ADR 0038: GitHub signs an API commit as the writer App; a pushed one is unsigned."""
+        calls = self.fake_github(monkeypatch)
+        assert self.committed(capsys)["status"] == "committed"
+        head = subprocess.run(
+            ["git", "-C", str(incident), "rev-parse", "origin/main"], check=True, capture_output=True, text=True
+        ).stdout.strip()
+        ref_args, (graphql_args, body) = calls[0][0], calls[1]
+        assert len(calls) == 2
+        assert ref_args[:4] == ["api", "--method", "POST", f"repos/{self.audit_repo()}/git/refs"]
+        assert ref_args[4:] == ["-f", "ref=refs/heads/audit/catalog-5", "-f", f"sha={head}"]
+        assert graphql_args == ["api", "graphql", "--input", "-"]
+        made = json.loads(body)["variables"]["input"]
+        assert made["branch"] == {"repositoryNameWithOwner": self.audit_repo(), "branchName": "audit/catalog-5"}
+        assert made["expectedHeadOid"] == head
+        assert made["message"]["headline"].startswith("audit: catalog-5 (")
+        added = {a["path"]: base64.b64decode(a["contents"]) for a in made["fileChanges"]["additions"]}
+        assert added["audit/catalog-5.jsonl"] == audit_hook.spool_path("catalog-5").read_bytes()
+        branches = subprocess.run(
+            ["git", "-C", str(remote), "branch", "--list", "audit/*"], check=True, capture_output=True, text=True
+        )
+        assert branches.stdout == "", "nothing may be pushed with git on GitHub"
+
+    @pytest.mark.usefixtures("remote")
+    def test_a_refused_api_commit_fails_and_keeps_capture_open(self, monkeypatch, capsys):
+        self.fake_github(monkeypatch, refuse="Expected branch to point to x")
+        assert audit.main(["commit", "--no-pr", "--offline"]) == 2
+        assert "the audit commit was refused by GitHub: Expected branch to point to x" in capsys.readouterr().err
+        assert not audit_hook.is_closed("catalog-5"), "nothing was committed: capture must go on"
+
+    @staticmethod
+    def audit_repo() -> str:
+        _root, doc = audit.load_site()
+        return doc["repos"][doc["audit"]["repo"]]["repo"]
 
     @pytest.mark.usefixtures("remote")
     def test_a_second_commit_reports_the_pending_pull_request(self, capsys):

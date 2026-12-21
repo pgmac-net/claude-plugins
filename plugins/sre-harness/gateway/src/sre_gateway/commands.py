@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from sre_gateway import cluster, harness
+from sre_gateway import cluster, github_token, harness
 from sre_gateway.chat import Command, Place
 from sre_gateway.naming import chunks
 from sre_gateway.notices import QUESTION_TURNS
@@ -321,6 +321,8 @@ class CommandsMixin:
             sources["Security source"] = _readable(enabled, self.security.failing, self.security.last_read)
         # Asked when status runs, never at startup: the gateway must start while the API is down.
         sources["Cluster"] = reach
+        # Read from the minter's token.json, never the token and never GitHub (ADR 0038).
+        sources["GitHub"] = github_token.state(now=time.time())
         return Health(
             version=harness.plugin_version(),
             uptime=time.time() - self.vitals.started,

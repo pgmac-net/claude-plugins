@@ -43,6 +43,10 @@ class TestClassification:
             "if true; then kubectl delete pod app-x-0; fi",
             "kubectl -n shop rollout restart deployment/app-x && kubectl -n shop rollout status deployment/app-x",
             "git -C /srv/repo push origin main",
+            # The API commit that replaces git push (homelabia#623): a write, so it needs an approval.
+            f"uv run {SCRIPTS}/gh_commit.py --repo o/r --branch pir/x --message m doc.md",
+            f"uv run --with pyyaml {SCRIPTS}/gh_commit.py --repo o/r --branch pir/x --message m doc.md",
+            f"python3 {SCRIPTS}/gh_commit.py --repo o/r --branch pir/x --message m doc.md",
             "sed -Ei 's/a/b/' /etc/app.conf",
             "C1='kubectl -n shop delete pod app-x-0'\n$C1",
             "export C1='kubectl -n shop delete pod app-x-0'; ${C1}",

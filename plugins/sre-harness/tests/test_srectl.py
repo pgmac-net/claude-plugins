@@ -22,6 +22,8 @@ HIDDEN = {
     "chart.py",
     "timeline_graphic.py",
     "spike_app_commits.py",
+    # The agent's API commit, for create-pir's Ship step (homelabia#623, ADR 0038): not a person's command.
+    "gh_commit.py",
 }
 
 

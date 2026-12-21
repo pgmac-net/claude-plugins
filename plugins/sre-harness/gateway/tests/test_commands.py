@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from datetime import UTC, datetime
 
@@ -476,4 +477,24 @@ async def test_status_says_who_the_gateway_is_on_the_cluster(state, monkeypatch)
     gateway, _c, _t, _log, ask = await started(state, [])
     said = await ask("sre", "status")
     assert "Cluster: reachable as system:serviceaccount:observability:sre-harness-triage" in said
+    await gateway.shutdown()
+
+
+# --- the writer App's token (homelabia#623) ---------------------------------------------------
+
+
+async def test_status_says_when_no_github_token_is_configured(state):
+    gateway, _c, _t, _log, ask = await started(state, [])
+    assert "GitHub: not configured" in await ask("sre", "status")
+    await gateway.shutdown()
+
+
+async def test_status_says_who_the_github_token_acts_as(state, monkeypatch, tmp_path):
+    now = time.time()
+    meta = {"login": "sre-harness-writer[bot]", "minted_at": now - 750, "expires_at": now + 2850}
+    (tmp_path / "token.json").write_text(json.dumps(meta), encoding="utf-8")
+    monkeypatch.setenv("SRE_GITHUB_TOKEN_FILE", str(tmp_path / "token"))
+    gateway, _c, _t, _log, ask = await started(state, [])
+    said = await ask("sre", "status")
+    assert "GitHub: token as sre-harness-writer[bot], minted 12m ago, 47m left" in said
     await gateway.shutdown()

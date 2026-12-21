@@ -118,6 +118,8 @@ DENY_PATHS = (
     # Compose and Kubernetes secrets: the gateway container's credentials live here (ADR 0036).
     "//run/secrets/**",
     "//var/run/secrets/**",
+    # The writer App's current installation token, minted for gh (homelabia#623, ADR 0038).
+    "//run/sre-github/**",
     "~/.netrc",
     "~/.git-credentials",
     "~/.password-store/**",

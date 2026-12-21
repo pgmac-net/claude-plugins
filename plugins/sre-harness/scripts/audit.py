@@ -47,6 +47,7 @@ from typing import Any
 
 import audit_hook
 import chart_records
+import github_app
 import image_files
 import redact
 import shell_mutations
@@ -685,7 +686,8 @@ def cmd_commit(args: argparse.Namespace, state: dict[str, Any], doc: dict[str, A
     amend = args.amend and _git_show(checkout, f"origin/{branch}", target) is not None
     base = f"origin/{branch}" if amend else remote_head
     timezone = (doc.get("incident") or {}).get("timezone") or "UTC"
-    _push_log(checkout, (base, branch, target), (state, earlier), result, (amend, timezone))
+    repo = doc["repos"][doc["audit"]["repo"]]["repo"]
+    _push_log(checkout, (base, branch, target), (state, earlier), result, (amend, timezone, repo))
 
     url = ""
     if amend:
@@ -719,17 +721,20 @@ def _push_log(
     where: tuple[str, str, Path],
     states: tuple[dict[str, Any], dict[str, Any] | None],
     result: dict[str, Any],
-    how: tuple[bool, str],
+    how: tuple[bool, str, str],
 ) -> None:
-    """Commit the spool (and a promoted triage's beside it) on the audit branch, from base, and push it.
+    """Commit the spool (and a promoted triage's beside it) on the audit branch, from base, and publish it.
 
-    Each log goes with its images and, when it has any, its charts page (ADR 0031). 'how' is (amend, time zone).
+    Each log goes with its images and, when it has any, its charts page (ADR 0031). 'how' is (amend, time
+    zone, owner/name of the audit repository). On GitHub the commit is made through the API, so GitHub signs
+    it as the writer App (ADR 0038); anywhere else it is committed locally and pushed.
     """
     base, branch, target = where
     state, earlier = states
-    amend, timezone = how
+    amend, timezone, repo = how
     with tempfile.TemporaryDirectory(prefix="sre-harness-audit-") as scratch:
         tree = Path(scratch) / "tree"
+        # A local branch, as before: the next run deletes it; on GitHub the commit itself is made through the API.
         _git(checkout, "worktree", "add", "--quiet", "-B" if amend else "-b", branch, str(tree), base)
         try:
             (tree / target).parent.mkdir(parents=True, exist_ok=True)
@@ -750,10 +755,46 @@ def _push_log(
                 _add_images(tree, before, earlier["id"])
                 _add_charts(tree, before, earlier["id"], timezone)
                 message += f"\npromoted from: {earlier['id']} (committed beside it)"
-            _git(tree, "commit", "--quiet", "-m", message)
-            _git(tree, "push", "--quiet", "-u", "origin", branch)
+            if _on_github(checkout):
+                _api_commit(tree, repo, (branch, amend), message)
+            else:
+                _git(tree, "commit", "--quiet", "-m", message)
+                _git(tree, "push", "--quiet", "-u", "origin", branch)
         finally:
             _git(checkout, "worktree", "remove", "--force", str(tree))
+
+
+def _on_github(checkout: Path) -> bool:
+    """Whether the checkout's origin is on GitHub, where commits go through the API (ADR 0038)."""
+    url = _git(checkout, "remote", "get-url", "origin")
+    return bool(re.match(r"(?:https://|ssh://git@|git@)github\.com[:/]", url))
+
+
+def _api_commit(tree: Path, repo: str, where: tuple[str, bool], message: str) -> None:
+    """Make the staged files one commit on the branch through GitHub's API, so GitHub signs it (ADR 0038).
+
+    The branch is created at the worktree's HEAD unless this is an amend, when it already is there. The
+    commit names that head as expectedHeadOid: if anything moved the branch since, GitHub refuses it.
+    gh supplies the writer App's token; this never sees it.
+    """
+    branch, amend = where
+    head = _git(tree, "rev-parse", "HEAD")
+    names = [name for name in _git(tree, "diff", "--cached", "--name-only", "-z").split("\0") if name]
+    additions = {name: (tree / name).read_bytes() for name in names}
+    if not additions:
+        raise SiteError("nothing staged for the audit commit")
+    if not amend:
+        sre_common.run_gh(
+            ["api", "--method", "POST", f"repos/{repo}/git/refs", "-f", f"ref=refs/heads/{branch}", "-f", f"sha={head}"]
+        )
+    change = github_app.Change(message, additions)
+    body = json.dumps(
+        {"query": github_app.COMMIT_ON_BRANCH, "variables": {"input": change.commit_input(repo, branch, head)}}
+    )
+    answer = json.loads(sre_common.run_gh(["api", "graphql", "--input", "-"], stdin=body) or "{}")
+    if answer.get("errors") or not (answer.get("data") or {}).get("createCommitOnBranch"):
+        messages = "; ".join(str(e.get("message", "")) for e in answer.get("errors") or []) or "no commit returned"
+        raise SiteError(f"the audit commit was refused by GitHub: {messages}")
 
 
 def _add_images(tree: Path, target: Path, incident_id: str) -> int:
