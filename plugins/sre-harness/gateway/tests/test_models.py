@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
+from sre_gateway.agent import SdkDriver
 from sre_gateway.chat import Choice, Menu
+from sre_gateway.config import model_list
 from sre_gateway.models import (
     ModelChoice,
     ModelInfo,
@@ -14,7 +18,14 @@ from sre_gateway.models import (
     parse_opencode_models,
     parse_pi_models,
 )
+from sre_gateway.pi import message_usage
 from sre_gateway.slack_menu import MENU_BLOCK, MENU_PICK, menu_blocks
+
+
+def test_model_lists_take_commas_or_spaces_in_order_without_repeats():
+    assert model_list("opencode-go/b, c  d,b,,") == ("opencode-go/b", "c", "d", "b")
+    assert model_list(" a a ") == ("a",)
+    assert not model_list(None) and not model_list("")
 
 
 def listing(*ids: str):
@@ -186,3 +197,48 @@ def test_the_menu_fits_slacks_limits():
     assert all(len(o["text"]["text"]) <= 75 and len(o["description"]["text"]) <= 75 for o in select["options"])
     assert menu_blocks(Menu("text", "Choose", "x" * 300, choices)) is None
     assert menu_blocks(Menu("text", "Choose", "t", ())) is None
+
+
+# --- what the Claude and Pi drivers report ------------------------------------------------------------
+
+
+def result(total, usage=None, error_status=None, is_error=False):
+    return SimpleNamespace(
+        session_id="s1",
+        total_cost_usd=total,
+        usage=usage,
+        api_error_status=error_status,
+        is_error=is_error,
+        subtype="success",
+        terminal_reason=None,
+    )
+
+
+def test_claude_turns_report_their_own_cost_not_the_running_total():
+    driver = SdkDriver(lambda *_: None, None)
+    usage = {"input_tokens": 10, "cache_read_input_tokens": 90, "output_tokens": 5}
+    first = driver._turn_end(result(0.10, usage))  # pylint: disable=protected-access
+    second = driver._turn_end(result(0.25, usage))  # pylint: disable=protected-access
+    assert (first.cost_usd, second.cost_usd) == (pytest.approx(0.10), pytest.approx(0.15))
+    assert (first.tokens_in, first.tokens_out) == (100, 5)
+    assert not first.model_failed
+
+
+def test_claude_marks_an_overloaded_model_but_not_a_rate_limit():
+    driver = SdkDriver(lambda *_: None, None)
+    overloaded = driver._turn_end(result(None, error_status=529, is_error=True))  # pylint: disable=protected-access
+    limited = driver._turn_end(result(None, error_status=429, is_error=True))  # pylint: disable=protected-access
+    assert overloaded.model_failed and not limited.model_failed
+    assert overloaded.tokens_in is None
+
+
+def test_pi_message_usage():
+    record = {
+        "message": {
+            "role": "assistant",
+            "usage": {"input": 10, "cacheRead": 5, "output": 3, "cost": {"total": 0.002}},
+        }
+    }
+    assert message_usage(record) == (15, 3, 0.002)
+    assert message_usage({"message": {"role": "user", "usage": {"input": 1}}}) is None
+    assert message_usage({"message": {"role": "assistant"}}) is None

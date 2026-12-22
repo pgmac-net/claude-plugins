@@ -289,7 +289,7 @@ class ModelMixin:
             choices.append(Choice(info.id, f"{info.id}{(' ' + marks) if marks else ''}", info.price()))
         if not options:
             lines.append("- (the provider's list could not be read)")
-        return Menu("\n".join(lines), "Choose a model", session.conv.key, tuple(choices))
+        return Menu(self._scrub("\n".join(lines)), "Choose a model", session.conv.key, tuple(choices))
 
     def _marks(self, info: ModelInfo, current: str | None) -> str:
         assert self.models is not None  # noqa: S101 - checked by the caller
@@ -368,6 +368,7 @@ class ModelMixin:
         _say: Callable[[Place, str], Awaitable[Any]]
         _name: Callable[[str], Awaitable[str]]
         _answer: Callable[[Command, str], Awaitable[None]]
+        _scrub: Callable[[str], str]
         _park: Callable[[Session], Awaitable[None]]
         _turn: Callable[[Session, str], Awaitable[None]]
         _start_with_retries: Callable[[Session], Awaitable[bool]]

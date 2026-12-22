@@ -43,21 +43,9 @@ def record_model_change(change: ModelChange) -> None:
     if audit_hook.is_closed(change.incident):
         raise SiteError(audit.closed_message(change.incident))
     env_values = redact.env_secrets(extra_names=audit_hook.credential_names(change.incident))
-    audit_hook.append(
-        change.incident,
-        {
-            "v": 1,
-            "ts": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "incident": change.incident,
-            "session": change.session,
-            "capture": "gateway",
-            "via": "chat",
-            "event": "model_change",
-            "from": change.old,
-            "to": change.new,
-            "cause": change.cause,
-            "by": change.by,
-            # A provider's error text could echo anything it was sent: redacted like a tool's input.
-            "reason": redact.redact(change.reason, env_values) if change.reason else None,
-        },
-    )
+    # A provider's error text could echo anything it was sent: redacted like a tool's input.
+    reason = redact.redact(change.reason, env_values) if change.reason else None
+    record = {"v": 1, "ts": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "event": "model_change"}
+    record.update(incident=change.incident, session=change.session, capture="gateway", via="chat")
+    record.update({"from": change.old, "to": change.new, "cause": change.cause, "by": change.by, "reason": reason})
+    audit_hook.append(change.incident, record)

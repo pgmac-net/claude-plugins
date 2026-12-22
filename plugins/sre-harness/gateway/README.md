@@ -55,6 +55,8 @@ The gateway answers these itself. No agent is started or asked, so they work whe
 | `/sre status`, `/incident status` | Shows the status to you only, in any channel | Responders |
 | `/sre status share`, `/incident status share` | Posts the same text in the hub | Responders |
 | `/sre release <id>` | Stops one idle agent to free its slot | Responders |
+| `/incident model [<model>\|default]` | In an incident's channel: shows its model and the choices, or switches. Elsewhere: `/incident model <id> [<model>]` | Responders |
+| `/incident usage [<id>]` | Tokens and cost the incident has used, by model, and what the provider says remains | Responders |
 | `/sre help`, `/incident help`, or either command alone | Shows the usage to you only. It holds no site data | Anyone |
 
 **What status shows**
@@ -69,6 +71,23 @@ Sources are read at the same time, for at most 10 seconds each, and one that fai
 **A shared status shows incident titles**, including security incidents', to everyone in the hub. The hub is already told each title when an incident opens.
 
 **Release.** The id is the one status shows: the incident id, or a short one such as `a2` for a conversation with no record. A short id is never given to another conversation until the gateway restarts. Only an idle agent is released: one that is working, starting, waiting for an approval or has a message queued is refused, because stopping a turn part way can leave a command's outcome unknown. An incident's conversation is told who released its agent, and its next message resumes the same session. A question ends. Nothing about the incident changes.
+
+## Model choice and usage
+
+Each conversation may run the gateway's agent on its own model (ADR 0041). Other conversations are not affected.
+
+- **`/incident model`** in an incident's channel shows its model, the failover order and the models to choose from, with their prices where the provider gives them, as text and as a menu only you see. Pick one, or type `/incident model <model>`; `default` goes back to the gateway default. In any other channel, name the incident by the id `/sre status` shows. In an incident's channel one word after `model` is always a model, so a wrong one shows the list; anything longer still starts an incident.
+- **When it applies.** An idle agent is stopped and its next message starts it on the new model, with its history. A working agent finishes its turn first. The change is said in the conversation and written to the audit log (`model_change`). A question always runs on the default.
+- **Kept.** The choice is on the conversation's record and survives a restart. If it is later off the allow-list, or the gateway's agent changes, the conversation goes back to the default with a notice.
+- **Failover.** With `SRE_GATEWAY_FALLBACK_MODELS` set, a turn that failed because of its model (not found, overloaded, a 5xx, a timeout) moves the conversation to the next fallback and sends the message again. A usage or rate limit never fails over: it is the account's. The move is kept; `/incident model` moves it back.
+- **`/incident usage`** gives the tokens and cost by model, and what remains of the account where the provider reports it (Claude Code's usage windows). `status` in a conversation and `/sre status` name each agent's model.
+
+| Variable | Meaning |
+|---|---|
+| `SRE_GATEWAY_MODELS` | Models a conversation may choose, comma- or space-separated, in the agent's naming. Unset: what the provider reports that can call tools |
+| `SRE_GATEWAY_FALLBACK_MODELS` | Failover order; must be within `SRE_GATEWAY_MODELS` when that is set. Unset: no failover |
+
+`sre-gateway --check` prints both and refuses a fallback outside the list.
 
 ## Message formatting
 
@@ -194,6 +213,8 @@ Needs `uv`, the `gh` CLI signed in, `kubectl` if the agent should read a cluster
    SRE_HARNESS_SITE=/path/to/site-repo
    # optional: SRE_GATEWAY_MCP_CONFIG=/path/to/mcp.json   (monitoring MCP servers for the agent)
    # optional: SRE_GATEWAY_MODEL=<model>
+   # optional: SRE_GATEWAY_MODELS=<model>,<model>   (what /incident model may choose; ADR 0041)
+   # optional: SRE_GATEWAY_FALLBACK_MODELS=<model>,<model>   (failover order)
    # optional: SRE_GATEWAY_TIMELINE=off   (no pinned timeline graphic in incident channels)
    # optional: SRE_GATEWAY_CHARTS=off     (no live charts view in incident channels)
    # with a runner: the variables named by runner.user_env and runner.password_env
