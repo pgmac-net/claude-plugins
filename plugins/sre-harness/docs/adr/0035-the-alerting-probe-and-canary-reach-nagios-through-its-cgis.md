@@ -22,6 +22,6 @@ ADR 0033 left Nagios reached through bind mounts: the alerting probe read `statu
 - The canary has no mounts, no borrowed group and an ordinary network; the person's group leaves the deployment.
 - The probe still mounts one directory read-only: the canary delivery records (`sre-canary/*.last`), written by the notify scripts. No Nagios interface exposes them, so a probe running away from Nagios still needs a path to them (open item from homelabia#621).
 - `cmd.cgi` answers HTTP 200 whether or not it ran a command, so a send counts only when the reply says it was submitted.
-- With `lock_author_names` the notification's author is the login name, `canary`, not `sre-harness`. Nothing reads it.
+- With `lock_author_names` Nagios records the notification's author as the canary contact's alias (`Alerting canary (sre-harness)` on the first site), not `sre-harness` or the login name. Nothing reads it. (Corrected after the cutover: this ADR first said the login name.)
 - A site's htpasswd file must hold both logins. A missing or wrong one fails the probe loudly (`HTTP 401 (login refused)`) rather than passing.
-- The file status source and the pipe sender remain until the cutover has soaked, then go (homelabia#649).
+- The file status source (`--status-source=file`, `status.dat`) and the pipe sender (`send_alerting_canary.sh`) stayed until the cutover had soaked 48 hours, then went in 0.50.0 (homelabia#649). `--status-source` went with them: statusjson.cgi is the only source, and `--nagios-url` is required.

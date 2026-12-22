@@ -25,7 +25,7 @@ RUN apt-get update \
         --create-home --shell /usr/sbin/nologin sre-harness
 
 COPY --chmod=0755 alerting_probe.py nfs_probe.py security_probe.py vm_write_probe.py healthcheck.py \
-    nagios_cgi.py send_alerting_canary.py send_alerting_canary.sh /opt/sre-probes/
+    nagios_cgi.py send_alerting_canary.py /opt/sre-probes/
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
