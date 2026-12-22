@@ -171,6 +171,8 @@ class ModelMixin:
             )
         if len(usage) > 1:
             lines.append(f"- total: {totals[0]:,} in / {totals[1]:,} out tokens, ${totals[2]:.4f}")
+        if usage and self.models and self.models.agent == "opencode-go":
+            lines.append("- cost is at list price: calls the OpenCode Go subscription covers are not billed")
         lines.append("")
         lines.append(self._remaining_text())
         return "\n".join(lines)
