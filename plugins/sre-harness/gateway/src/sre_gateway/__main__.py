@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import ctypes
+import dataclasses
 import logging
 import os
 import shutil
@@ -22,6 +23,7 @@ from sre_gateway import (
     direct_tools,
     harness,
     heartbeat,
+    models,
     opencode,
     pi,
     prompts,
@@ -43,6 +45,7 @@ from sre_gateway.config import (
     opencode_model_id,
 )
 from sre_gateway.gateway import Gateway, Settings
+from sre_gateway.models import ModelChoice
 from sre_gateway.runner import NagiosFeed, Runner, RunnerSettings, RunnerState
 from sre_gateway.security import CodeHostFeed, SecurityDesk, SecurityState
 from sre_gateway.tracker import GhTracker
@@ -66,6 +69,7 @@ def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
     question: bool = False,
     security: str | None = None,
     private: bool = False,
+    model: str | None = None,
 ) -> Any:
     """How every agent session runs: the site as working directory, the plugin loaded, only the chat policy.
 
@@ -119,8 +123,8 @@ def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
     }
     if config.mcp_config:
         options["mcp_servers"] = str(config.mcp_config)
-    if config.model:
-        options["model"] = config.model
+    if model or config.model:
+        options["model"] = model or config.model
     return ClaudeAgentOptions(**options)
 
 
@@ -205,17 +209,18 @@ def pi_driver_factory(config: Config) -> Callable[..., pi.PiDriver]:
     private_repos = config.private_repos()
     readable = ", ".join(str(path) for path in (config.site_root, *config.readable_dirs()))
 
-    def make(
+    def make(  # noqa: PLR0913, PLR0917  # pylint: disable=too-many-arguments,too-many-positional-arguments
         ask: AskPermission,
         triage: str | None,
         question: bool = False,
         security: str | None = None,
         private: bool = False,
+        model: str | None = None,
     ) -> pi.PiDriver:
         joined, read_only = _session_flags(triage=triage, question=question, security=security, private=private)
         mode = _policy_mode(triage, question, security, joined)
         return pi.PiDriver(
-            setup,
+            dataclasses.replace(setup, model=model) if model else setup,
             policies[mode],
             ask,
             system_append=prompts.system_append(
@@ -261,17 +266,19 @@ def opencode_go_driver_factory(config: Config) -> Callable[..., opencode.OpenCod
     private_repos = config.private_repos()
     readable = ", ".join(str(path) for path in (config.site_root, *config.readable_dirs()))
 
-    def make(
+    def make(  # noqa: PLR0913, PLR0917  # pylint: disable=too-many-arguments,too-many-positional-arguments
         ask: AskPermission,
         triage: str | None,
         question: bool = False,
         security: str | None = None,
         private: bool = False,
+        model: str | None = None,
     ) -> opencode.OpenCodeDriver:
         joined, read_only = _session_flags(triage=triage, question=question, security=security, private=private)
         mode = _policy_mode(triage, question, security, joined)
+        chosen = opencode_model_id(model) if model else None
         return opencode.OpenCodeDriver(
-            setup,
+            dataclasses.replace(setup, model=chosen) if chosen else setup,
             policies[mode],
             ask,
             system_append=prompts.system_append(
@@ -330,6 +337,17 @@ def build_security(config: Config) -> SecurityDesk | None:
     )
 
 
+def model_choice(config: Config) -> ModelChoice:
+    """The models this gateway's conversations may run on (homelabia#657, ADR 0041)."""
+    if config.agent == "opencode-go":
+        lister = models.opencode_lister(config.opencode_base_url, config.opencode_api_key)
+    elif config.agent == "pi":
+        lister = models.pi_lister(config.pi, {**os.environ, "PI_CODING_AGENT_DIR": str(config.pi_home)})
+    else:
+        lister = models.claude_lister()
+    return ModelChoice(config.agent, config.model, config.models, config.fallback_models, lister)
+
+
 def build(config: Config) -> Gateway:
     from sre_gateway.slack import SlackAdapter  # noqa: PLC0415  pylint: disable=import-outside-toplevel
 
@@ -338,16 +356,24 @@ def build(config: Config) -> Gateway:
         extra["runner_password"] = config.runner_auth[1]
     secrets = harness.outbound_secrets(extra=extra, names=config.credential_names())
 
-    def sdk_factory(
+    def sdk_factory(  # noqa: PLR0913, PLR0917  # pylint: disable=too-many-arguments,too-many-positional-arguments
         ask: AskPermission,
         triage: str | None,
         question: bool = False,
         security: str | None = None,
         private: bool = False,
+        model: str | None = None,
     ) -> SdkDriver:
         return SdkDriver(
             lambda resume, can_use: agent_options(
-                config, resume, can_use, triage=triage, question=question, security=security, private=private
+                config,
+                resume,
+                can_use,
+                triage=triage,
+                question=question,
+                security=security,
+                private=private,
+                model=model,
             ),
             ask,
         )
@@ -394,6 +420,8 @@ def build(config: Config) -> Gateway:
         record_policy=harness.audit.record_policy_change,
         env_values=secrets,
         audit_closed=harness.audit_hook.is_closed,
+        models=model_choice(config),
+        record_model=harness.gateway_audit.record_model_change,
     )
 
 
@@ -477,6 +505,7 @@ def main(argv: list[str] | None = None) -> int:
             problems = opencode_go_problems(config)
         else:
             problems = []
+        problems += model_choice(config).problems()
         if problems:
             raise ConfigError("; ".join(problems))
     except (ConfigError, ValueError) as exc:
@@ -493,6 +522,9 @@ def main(argv: list[str] | None = None) -> int:
             model = f"opencode-go/{opencode_model_id(config.model) or config.model}"
             detail = ", direct OpenCode Go"
         kube = "configured" if cluster.configured() else "not configured"
+        choice = model_choice(config)
+        allowed = ", ".join(choice.allowed) if choice.allowed else "the provider's list"
+        detail += f"; models allowed: {allowed}; failover: {', '.join(choice.fallbacks) or 'off'}"
         print(
             f"ok: site {config.doc['site']['name']}, {len(config.responders)} responder(s), "
             f"{len(config.approvers)} approver(s), runner {state}, security triage {security}, "

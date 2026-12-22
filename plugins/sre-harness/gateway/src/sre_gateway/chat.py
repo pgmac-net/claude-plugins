@@ -53,6 +53,25 @@ class Incoming:
 
 
 @dataclass(frozen=True)
+class Choice:
+    """One entry of a menu the gateway offers: the value it gets back, and what a person sees."""
+
+    value: str
+    label: str
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class Menu:
+    """A menu only the asker sees (homelabia#657): text, then a select. 'target' comes back with the pick."""
+
+    text: str
+    placeholder: str
+    target: str
+    choices: tuple[Choice, ...]
+
+
+@dataclass(frozen=True)
 class Command:
     """A slash command such as '/incident <text>'."""
 
@@ -61,6 +80,18 @@ class Command:
     channel: str
     text: str
     # Says something only the asker sees, wherever they typed the command; None when the platform cannot.
+    answer: Callable[[str], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
+    # Offers a menu the same way; None when the platform has no menus, and the text is answered instead.
+    choose: Callable[[Menu], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class Pick:
+    """An entry picked from a menu: who picked, which menu's target, and the entry's value."""
+
+    user: str
+    target: str
+    value: str
     answer: Callable[[str], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
 
 
@@ -92,6 +123,8 @@ class Handler(Protocol):
     async def on_command(self, command: Command) -> None: ...
 
     async def on_click(self, click: Click) -> None: ...
+
+    async def on_pick(self, pick: Pick) -> None: ...
 
 
 class ChatAdapter(Protocol):  # pylint: disable=too-many-public-methods

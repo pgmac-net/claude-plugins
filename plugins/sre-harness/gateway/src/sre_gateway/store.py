@@ -55,6 +55,12 @@ class Conversation:  # pylint: disable=too-many-instance-attributes  # a persist
     charts_fallback: bool = False
     charts_titled: bool = False  # its title was set (homelabia#482): once, so a person's rename stays
     image_links: dict[str, str] = field(default_factory=dict)
+    # The model this conversation runs on, chosen by a responder or by failover (homelabia#657, ADR 0041), and
+    # the agent it belongs to; None runs the gateway default. Kept across restarts.
+    model: str | None = None
+    model_agent: str | None = None
+    # Tokens and cost by model: {model: {"in", "out", "cost", "turns"}}.
+    usage: dict[str, dict[str, float]] = field(default_factory=dict)
 
     def reset_for_agent(self, agent: str) -> bool:
         """Drop a session ID that belongs to another agent; return whether one was cleared."""

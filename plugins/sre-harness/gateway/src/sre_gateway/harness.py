@@ -28,6 +28,7 @@ import audit  # noqa: E402
 import audit_hook  # noqa: E402
 import chart_records  # noqa: E402
 import chat_policy  # noqa: E402
+import gateway_audit  # noqa: E402
 import incident_summary  # noqa: E402
 import read_only  # noqa: E402
 import redact  # noqa: E402
@@ -45,6 +46,7 @@ __all__ = [
     "alerts",
     "audit",
     "audit_hook",
+    "gateway_audit",
     "chart_records",
     "chat_policy",
     "incident_summary",

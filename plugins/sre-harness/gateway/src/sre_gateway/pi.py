@@ -29,6 +29,7 @@ from typing import Any
 
 from sre_gateway import harness
 from sre_gateway.agent import AskPermission, Event, Notice, Text, ToolCall, ToolOutput, TurnEnd
+from sre_gateway.models import model_failure
 
 log = logging.getLogger(__name__)
 
@@ -209,6 +210,21 @@ TRANSLATORS = {
 }
 
 
+def message_usage(record: dict[str, Any]) -> tuple[int, int, float | None] | None:
+    """(input, output tokens, cost) of one assistant message, when Pi reports them."""
+    message = record.get("message") or {}
+    usage = message.get("usage") if message.get("role") == "assistant" else None
+    if not isinstance(usage, dict):
+        return None
+    tokens_in = sum(
+        int(usage.get(k) or 0) for k in ("input", "cacheRead", "cacheWrite") if isinstance(usage.get(k), int)
+    )
+    tokens_out = int(usage.get("output") or 0) if isinstance(usage.get("output"), int) else 0
+    cost = usage.get("cost")
+    total = cost.get("total") if isinstance(cost, dict) else cost
+    return tokens_in, tokens_out, float(total) if isinstance(total, (int, float)) else None
+
+
 class PiDriver:  # pylint: disable=too-many-instance-attributes
     """Runs one Pi session in RPC mode."""
 
@@ -375,21 +391,39 @@ class PiDriver:  # pylint: disable=too-many-instance-attributes
         if (reply.get("data") or {}).get("disposition") == "handled":
             yield TurnEnd(self.session_id)
             return
+        used = [0, 0, 0.0, False]
         while True:
             record = await self._events.get()
             if record is None:
-                yield TurnEnd(self.session_id, error or "the agent stopped without finishing its turn")
+                error = error or "the agent stopped without finishing its turn"
+                yield self._turn_end(error, used)
                 return
             kind = record.get("type")
             if kind == "agent_settled":
                 if record.get("aborted") and not error:
                     error = "the turn was aborted"
-                yield TurnEnd(self.session_id, error)
+                yield self._turn_end(error, used)
                 return
+            if kind == "message_end" and (counted := message_usage(record)) is not None:
+                used[0], used[1] = used[0] + counted[0], used[1] + counted[1]
+                used[2] += counted[2] or 0.0
+                used[3] = True
             events, problem = self._translate(record)
             error = problem or error
             for event in events:
                 yield event
+
+    def _turn_end(self, error: str | None, used: list[Any]) -> TurnEnd:
+        counted = bool(used[3])
+        return TurnEnd(
+            self.session_id,
+            error,
+            cost_usd=used[2] or None if counted else None,
+            tokens_in=used[0] if counted else None,
+            tokens_out=used[1] if counted else None,
+            # Pi reports a provider's failure only as text, so it is read for the model's fault (ADR 0041).
+            model_failed=bool(error) and model_failure(None, error),
+        )
 
     def _translate(self, record: dict[str, Any]) -> tuple[list[Event], str | None]:
         """The gateway's events for one Pi event, and an error it reports, if any."""

@@ -12,6 +12,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from sre_gateway.models import model_failure
+
 log = logging.getLogger(__name__)
 
 
@@ -45,10 +47,25 @@ class Notice:
 class TurnEnd:
     session_id: str | None
     error: str | None = None
+    # This turn's cost and tokens, where the provider reports them (homelabia#657).
     cost_usd: float | None = None
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    # The turn failed because of its model, not the account, so another model may succeed (ADR 0041).
+    model_failed: bool = False
 
 
-Event = Text | ToolCall | ToolOutput | Notice | TurnEnd
+@dataclass(frozen=True)
+class Limit:
+    """What the provider says of one of the account's usage windows: how much is used, and when it resets."""
+
+    kind: str
+    status: str
+    utilization: float | None = None
+    resets_at: int | None = None
+
+
+Event = Text | ToolCall | ToolOutput | Notice | TurnEnd | Limit
 
 
 @dataclass(frozen=True)
@@ -73,18 +90,19 @@ class AgentDriver(Protocol):
 
 class DriverFactory(Protocol):  # pylint: disable=too-few-public-methods
     """(permission callback, triage token, whether it is a question, security token, whether it may write
-    to private repositories only) -> a driver under that policy.
+    to private repositories only, the conversation's model or None for the default) -> a driver under that policy.
 
     A security triage's conversation is private for life; with no triage token, a responder has joined it.
     """
 
-    def __call__(
+    def __call__(  # noqa: PLR0913, PLR0917  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,
         ask: AskPermission,
         triage: str | None,
         question: bool = False,
         security: str | None = None,
         private: bool = False,
+        model: str | None = None,
     ) -> AgentDriver: ...
 
 
@@ -105,6 +123,8 @@ class SdkDriver:
         self._ask = ask
         self._client: Any = None
         self.session_id: str | None = None
+        # The CLI reports its cost as a running total for the connection: each turn's is the difference.
+        self._cost_so_far = 0.0
 
     async def _can_use_tool(self, tool: str, tool_input: dict[str, Any], context: Any) -> Any:
         # Imported here so tests that never start a real agent do not need the SDK's CLI.
@@ -128,6 +148,7 @@ class SdkDriver:
         self._client = ClaudeSDKClient(options=self._options_for(resume, self._can_use_tool))
         await self._client.connect()
         self.session_id = resume
+        self._cost_so_far = 0.0
 
     async def turn(self, message: str) -> AsyncIterator[Event]:
         if self._client is None:
@@ -149,6 +170,7 @@ class SdkDriver:
         """The gateway's events for one SDK message."""
         from claude_agent_sdk import (  # noqa: PLC0415  pylint: disable=import-outside-toplevel
             AssistantMessage,
+            RateLimitEvent,
             ResultMessage,
             SystemMessage,
             TextBlock,
@@ -176,8 +198,35 @@ class SdkDriver:
             ]
         elif isinstance(item, ResultMessage):
             self.session_id = item.session_id or self.session_id
-            events.append(TurnEnd(self.session_id, _result_error(item), item.total_cost_usd))
+            events.append(self._turn_end(item))
+        elif isinstance(item, RateLimitEvent):
+            info = item.rate_limit_info
+            events.append(
+                Limit(str(info.rate_limit_type or "account"), str(info.status), info.utilization, info.resets_at)
+            )
         return events
+
+    def _turn_end(self, result: Any) -> TurnEnd:
+        error = _result_error(result)
+        cost = None
+        if isinstance(result.total_cost_usd, (int, float)):
+            total = float(result.total_cost_usd)
+            cost = max(0.0, total - self._cost_so_far) if total >= self._cost_so_far else total
+            self._cost_so_far = total
+        usage = result.usage if isinstance(getattr(result, "usage", None), dict) else {}
+        tokens_in = sum(
+            int(usage.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+        )
+        tokens_out = int(usage.get("output_tokens") or 0)
+        failed = bool(error) and model_failure(getattr(result, "api_error_status", None), error)
+        return TurnEnd(
+            self.session_id,
+            error,
+            cost,
+            tokens_in if usage else None,
+            tokens_out if usage else None,
+            model_failed=failed,
+        )
 
     async def stop(self) -> None:
         client, self._client = self._client, None

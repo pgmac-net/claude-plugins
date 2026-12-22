@@ -91,6 +91,9 @@ def incident_help(alerts: bool, security: bool) -> str:
     if security:
         lines.append("- `/incident drill security <owner/repo#N>`: practise a security triage on a drill issue.")
     lines += [
+        "- `/incident model [<model>|default]`: in an incident's channel, show its model and choose another. "
+        "Elsewhere, name it: `/incident model <id> [<model>]`.",
+        "- `/incident usage [<id>]`: the tokens and cost an incident has used, by model.",
         "- `/incident status`: the same as `/sre status`.",
         "- `/incident help`: this.",
         "",
@@ -125,6 +128,8 @@ class CommandsMixin:
         text = " ".join(command.text.split())
         if text.lower() in ("", "help"):
             await self._answer(command, self._help(command.name))
+            return True
+        if await self.model_command(command, text):
             return True
         status = STATUS.fullmatch(text)
         release = RELEASE.fullmatch(text) if command.name == "sre" else None
@@ -178,6 +183,9 @@ class CommandsMixin:
             f"Approval requests open: {self.broker.open_requests}",
             f"Agent sessions in use: {self._live} of {self.settings.max_sessions}",
         ]
+        model = self.model_shown(session)
+        if model:
+            lines.insert(3, f"Model: {model}")
         if session.last_problem:
             lines.append(f"Last problem: {session.last_problem}")
         return "\n".join(lines)
@@ -270,6 +278,7 @@ class CommandsMixin:
             parks_at=parks,
             releasable=self.release_problem(session) is None,
             reclaimable=session in self._reclaimable(for_question=False),
+            model=self.model_shown(session),
         )
 
     def _quiet_projects(self) -> list[str]:
@@ -398,6 +407,8 @@ class CommandsMixin:
         _open_sessions: Callable[..., list[Session]]
         _reclaimable: Callable[..., list[Session]]
         _security_busy: Callable[[], Any]
+        model_command: Callable[[Command, str], Awaitable[bool]]
+        model_shown: Callable[[Session], str]
 
 
 def _readable(enabled: bool, failing: bool, last_read: float | None) -> str:

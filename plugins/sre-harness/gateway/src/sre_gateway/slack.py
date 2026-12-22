@@ -30,12 +30,15 @@ from sre_gateway.chat import (
     Handler,
     ImageRefused,
     Incoming,
+    Menu,
     NameTaken,
+    Pick,
     Place,
     Posted,
     SharedImage,
     UploadRefused,
 )
+from sre_gateway.slack_menu import MENU_BLOCK, MENU_PICK, menu_blocks
 
 log = logging.getLogger(__name__)
 
@@ -771,6 +774,20 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods,too-many-instance
             await ack()
             await handler.on_click(Click(body["actions"][0]["value"], body["user"]["id"], "deny"))
 
+        @app.action(MENU_PICK)
+        async def _menu_pick(ack: Any, body: dict[str, Any], respond: Any) -> None:
+            await ack()
+            action = body["actions"][0]
+            block = str(action.get("block_id", ""))
+            if not block.startswith(MENU_BLOCK):
+                return
+            value = str((action.get("selected_option") or {}).get("value", ""))
+
+            async def answer(text: str) -> None:
+                await respond(text=escape(to_mrkdwn(text)), response_type="ephemeral", replace_original=True)
+
+            await handler.on_pick(Pick(body["user"]["id"], block[len(MENU_BLOCK) :], value, answer=answer))
+
         @app.action(DENY_REASON)
         async def _deny_reason(ack: Any, body: dict[str, Any]) -> None:
             await ack()
@@ -801,7 +818,23 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods,too-many-instance
             if reply.status_code != 200:
                 raise AnswerRefused(f"Slack refused the answer ({reply.status_code})")
 
-        return Command(name, command["user_id"], command["channel_id"], command.get("text", ""), answer=answer)
+        async def choose(menu: Menu) -> None:
+            select = menu_blocks(menu)
+            text_blocks = self._markdown_blocks(menu.text) or []
+            if select is None:
+                await answer(menu.text)
+                return
+            args = {"text": escape(to_mrkdwn(menu.text)), "response_type": "ephemeral", "replace_original": False}
+            reply = await respond(**args, blocks=[*text_blocks, *select])
+            if reply.status_code != 200 and text_blocks:
+                log.warning("Slack refused a menu with markdown (%s); sending it without", reply.status_code)
+                reply = await respond(**args, blocks=select)
+            if reply.status_code != 200:
+                raise AnswerRefused(f"Slack refused the menu ({reply.status_code})")
+
+        return Command(
+            name, command["user_id"], command["channel_id"], command.get("text", ""), answer=answer, choose=choose
+        )
 
     def _markdown_blocks(self, text: str) -> list[dict[str, Any]] | None:
         """The text as one `markdown` block, or None when it is too long for one."""
