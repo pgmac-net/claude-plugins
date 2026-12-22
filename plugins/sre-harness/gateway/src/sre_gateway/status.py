@@ -68,6 +68,7 @@ class AgentLine:
     parks_at: datetime | None = None
     releasable: bool = False
     reclaimable: bool = False
+    model: str = ""  # the model it runs on (homelabia#657); empty when not known
 
 
 @dataclass
@@ -280,7 +281,8 @@ class _Writer:
     def _agent(line: AgentLine) -> str:
         name = f"{code(line.id)} {plain(line.what)}" if line.id else plain(line.what)
         spent = "" if line.seconds is None else f" for {duration(line.seconds)}"
-        return f"- {name}: {AGENT_WORDS.get(line.state, line.state)}{spent}"
+        model = f", on {code(line.model)}" if line.model else ""
+        return f"- {name}: {AGENT_WORDS.get(line.state, line.state)}{spent}{model}"
 
     def _hints(self, line: AgentLine) -> str | None:
         name = code(line.id) if line.id else plain(line.what)

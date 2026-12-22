@@ -376,6 +376,18 @@ _Avoid_: Read-only mode, safe mode
 The one agent a chat gateway runs for every session: Claude Code, Pi, or the direct OpenCode Go agent, set by `SRE_GATEWAY_AGENT`.
 _Avoid_: Backend, engine, runtime
 
+**Incident model**:
+The model one conversation's agent runs on, within the gateway agent: the gateway default, or one a responder chose with `/incident model` or failover moved it to. Kept on the conversation's record; a change applies from the agent's next turn (ADR 0041).
+_Avoid_: Agent (the agent stays the same), engine, LLM
+
+**Model allow-list**:
+The models a conversation may choose, from `SRE_GATEWAY_MODELS`; without one, the models the provider reports that can call tools. The default is always on it.
+_Avoid_: Approved models (nothing is approved per call), whitelist
+
+**Fallback model**:
+A model a conversation moves to when its own failed through the model's fault, not the account's, taken in the order of `SRE_GATEWAY_FALLBACK_MODELS`. The move is kept, like a responder's choice.
+_Avoid_: Backup model, retry model
+
 **Direct OpenCode Go agent**:
 The gateway's own non-terminal agent: it calls OpenCode Go's OpenAI-compatible Chat Completions API directly, runs the model's tool calls through the strict matcher, approvals and audit hook, and keeps its conversation history in the gateway state directory (ADR 0034).
 _Avoid_: OpenCode CLI (a separate harness), raw model (has no policy, tools or approvals)

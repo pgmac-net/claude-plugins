@@ -23,6 +23,7 @@ import aiohttp
 from sre_gateway import direct_tools, harness
 from sre_gateway.agent import AskPermission, Event, Notice, Text, ToolCall, ToolOutput, TurnEnd
 from sre_gateway.direct_tools import AuditRecorder, DirectToolbox, MCPManager, ToolEnv
+from sre_gateway.models import model_failure
 from sre_gateway.store import write_private
 
 log = logging.getLogger(__name__)
@@ -113,6 +114,16 @@ def _tool_calls(message: dict[str, Any]) -> list[dict[str, Any]]:
             }
         )
     return calls
+
+
+def _usage_tokens(usage: Any) -> tuple[int, int] | None:
+    """(input, output) tokens of one response, when it reports them."""
+    if not isinstance(usage, dict):
+        return None
+    tokens_in, tokens_out = usage.get("prompt_tokens"), usage.get("completion_tokens")
+    if not isinstance(tokens_in, int) and not isinstance(tokens_out, int):
+        return None
+    return (tokens_in if isinstance(tokens_in, int) else 0, tokens_out if isinstance(tokens_out, int) else 0)
 
 
 def _usage_cost(usage: Any) -> float:
@@ -310,6 +321,7 @@ class OpenCodeDriver:  # pylint: disable=too-many-instance-attributes
         self._save_history()
         progressed = False
         total_cost = 0.0
+        tokens: list[int] | None = None
         try:
             async with MCPManager(self._setup.mcp_servers, self._tool_env()) as mcp:
                 toolbox = DirectToolbox(
@@ -335,10 +347,18 @@ class OpenCodeDriver:  # pylint: disable=too-many-instance-attributes
                     self._save_history()
                     progressed = True
                     total_cost += _usage_cost(response.get("usage"))
+                    counted = _usage_tokens(response.get("usage"))
+                    if counted is not None:
+                        tokens = [a + b for a, b in zip(tokens or [0, 0], counted, strict=True)]
                     if content.strip():
                         yield Text(content)
                     if not calls:
-                        yield TurnEnd(self._session_id, cost_usd=total_cost or None)
+                        yield TurnEnd(
+                            self._session_id,
+                            cost_usd=total_cost or None,
+                            tokens_in=tokens[0] if tokens else None,
+                            tokens_out=tokens[1] if tokens else None,
+                        )
                         return
                     for raw_call in calls:
                         result, events = await self._process_tool_call(raw_call, toolbox, auditor)
@@ -354,7 +374,14 @@ class OpenCodeDriver:  # pylint: disable=too-many-instance-attributes
                 self._save_history()
             friendly = explain_error(exc)
             yield Notice(friendly)
-            yield TurnEnd(self._session_id, friendly)
+            yield TurnEnd(
+                self._session_id,
+                friendly,
+                cost_usd=total_cost or None,
+                tokens_in=tokens[0] if tokens else None,
+                tokens_out=tokens[1] if tokens else None,
+                model_failed=model_failure(exc.status, str(exc)),
+            )
         except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
             log.exception("direct agent turn failed")
             friendly = f"{type(exc).__name__}: {exc}"

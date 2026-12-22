@@ -80,6 +80,8 @@ def make(state, script, log, **overrides):
         record_policy=overrides.pop("record_policy", None),
         env_values=overrides.pop("env_values", None),
         draw_timeline=overrides.pop("draw_timeline", None),
+        models=overrides.pop("models", None),
+        record_model=overrides.pop("record_model", None),
     )
     return gateway, chat, tracker, records
 

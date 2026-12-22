@@ -510,3 +510,51 @@ async def test_direct_factory_selects_security_modes_and_strips_api_key(tmp_path
     await joined.stop()
     assert "security_triage.py update" in fake_api.requests[4]["body"]["messages"][0]["content"]
     assert joined_ask.asked == [("Bash", {"command": update}, "call-1")]
+
+
+# --- model choice and usage (homelabia#657) ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(("status", "failed"), [(503, True), (404, True), (429, False), (401, False), (403, False)])
+async def test_only_a_models_fault_is_marked_for_failover(fake_api, tmp_path, status, failed):
+    fake_api.responses.append((status, {"error": "nope"}))
+    driver, _ask = await started(fake_api, tmp_path, [])
+    try:
+        events = await events_of(driver)
+    finally:
+        await driver.stop()
+    assert events[-1].model_failed is failed
+
+
+async def test_a_turns_tokens_are_summed_over_its_requests(fake_api, tmp_path):
+    first, second = response(tool_calls=[call("bash", {"command": "true"})], cost=0.01), response("done", cost=0.02)
+    first[1]["usage"].update(prompt_tokens=100, completion_tokens=7)
+    second[1]["usage"].update(prompt_tokens=150, completion_tokens=3)
+    driver, _ask = await started(fake_api, tmp_path, [first, second])
+    try:
+        events = await events_of(driver)
+    finally:
+        await driver.stop()
+    end = events[-1]
+    assert (end.tokens_in, end.tokens_out, end.cost_usd) == (250, 10, pytest.approx(0.03))
+
+
+async def test_the_factory_starts_a_conversation_on_its_own_model(tmp_path, fake_api):
+    config = factory_config(fake_api, tmp_path)
+    (tmp_path / "site").mkdir(exist_ok=True)
+    driver = opencode_go_driver_factory(config)(Approver(), None, model="opencode-go/glm-5.4")
+    await driver.start(None)
+    fake_api.responses.append(response("hi"))
+    try:
+        await events_of(driver)
+    finally:
+        await driver.stop()
+    assert fake_api.requests[-1]["body"]["model"] == "glm-5.4"
+    default = opencode_go_driver_factory(config)(Approver(), None)
+    await default.start(None)
+    fake_api.responses.append(response("hi"))
+    try:
+        await events_of(default)
+    finally:
+        await default.stop()
+    assert fake_api.requests[-1]["body"]["model"] == "deepseek-v4.1-flash"

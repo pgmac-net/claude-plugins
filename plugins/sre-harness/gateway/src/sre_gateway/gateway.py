@@ -21,6 +21,7 @@ from typing import Any
 from sre_gateway import attachments, charts_view, harness, images, prompts, questions, timeline_image
 from sre_gateway.agent import (
     DriverFactory,
+    Limit,
     Notice,
     PermissionAnswer,
     Text,
@@ -34,6 +35,8 @@ from sre_gateway.busy import BusyMixin
 from sre_gateway.chat import ChatAdapter, Click, Command, Incoming, NameTaken, Place, Posted
 from sre_gateway.commands import CommandsMixin, Vitals
 from sre_gateway.indicator import THINKING, IndicatedChat, activity_for
+from sre_gateway.model_choice import ModelMixin, ModelRecorder
+from sre_gateway.models import ModelChoice
 from sre_gateway.naming import channel_name, chunks
 from sre_gateway.notices import (
     QUESTION_BUSY,
@@ -72,6 +75,7 @@ PolicyRecorder = Callable[[PolicyChange], None]
 
 class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     CommandsMixin,
+    ModelMixin,
     SecurityMixin,
     StalledMixin,
     TimelineMixin,
@@ -95,6 +99,8 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         env_values: dict[str, str] | None = None,
         audit_closed: Callable[[str], bool] | None = None,
         draw_timeline: timeline_image.Drawer | None = None,
+        models: ModelChoice | None = None,
+        record_model: ModelRecorder | None = None,
     ):
         self.settings = settings
         # Every post goes through the indicators, so the working line stays last and typing clears first.
@@ -105,6 +111,10 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         self._driver_factory = driver_factory
         self._record_decision = record
         self._record_policy = record_policy
+        # Each conversation's model (homelabia#657): the choice, the audit of changes, the account's limits.
+        self.models = models
+        self._record_model = record_model
+        self.limits: dict[str, Limit] = {}
         self._scrub = scrub
         self._pollers: list[asyncio.Task] = []
         self._source_failing = False
@@ -256,7 +266,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             return text
         return f"{text or '(no text)'}\n\n{attachments.prompt_block(reads)}"
 
-    async def on_click(self, click: Click) -> None:
+    async def on_click(self, click: Click) -> None:  # on_pick: ModelMixin
         await self.broker.on_click(click)
 
     # --- conversations -----------------------------------------------------------
@@ -585,6 +595,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             if message is None:
                 await self._park(session)
                 return
+            await self.apply_pending_model(session)
             session.indicator = await self.chat.open(lambda: session.place)
             try:
                 if not await self._begin(session, message):
@@ -593,7 +604,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
                     message = "\n\n".join([*session.held, message])
                     session.held.clear()
                 session.indicator.set_activity(THINKING)
-                await self._turn(session, message)
+                await self.turn_with_failover(session, message)
             finally:
                 indicator, session.indicator = session.indicator, None
                 await self.chat.close(indicator)
@@ -668,12 +679,14 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             log.info("session belonged to another agent; starting a fresh %s session", self.settings.agent)
             self._save()
         triage = session.conv.triage_token if session.conv.policy == TRIAGE else None
+        model = await self.model_for_start(session)
         driver = self._driver_factory(
             lambda tool, data, call_id: self._ask(session, tool, data, call_id),
             triage,
             question=session.question,
             security=session.conv.triage_token if session.conv.origin == SECURITY else None,
             private=session.conv.origin == SECURITY,
+            model=model,
         )
         try:
             await driver.start(session.conv.session_id)
@@ -684,7 +697,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             self.note_turn(session.last_problem)
             await self.chat.post(session.place, self._scrub(f"The agent did not start: {type(exc).__name__}: {exc}"))
             return False
-        session.driver = driver
+        session.driver, session.driver_model = driver, model
         # A started agent's shell is in the site root, wherever an earlier agent's was.
         session.shell_cwd = self.settings.read_only.cwd if self.settings.read_only else None
         session.conv.remember_session(driver.session_id, self.settings.agent)
@@ -717,7 +730,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             self._save()
             self._publish_busy()
 
-    async def _on_event(self, session: Session, event: object) -> None:
+    async def _on_event(self, session: Session, event: object) -> None:  # noqa: PLR0912  # pylint: disable=too-many-branches
         if isinstance(event, Text):
             session.last_text = await self._say(session.place, event.text)
         elif isinstance(event, Notice):
@@ -744,8 +757,11 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
                 self._log_question(session, "complete", event.tool_use_id, event.text, event.is_error)
                 return
             await self._on_tool_output(session, event)
+        elif isinstance(event, Limit):
+            self.note_limit(event)
         elif isinstance(event, TurnEnd):
             session.conv.remember_session(event.session_id, self.settings.agent)
+            self.note_usage(session, event)
             self.note_end(session, event.error)
             if event.error:
                 session.last_problem = event.error

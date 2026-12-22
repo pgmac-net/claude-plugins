@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from sre_gateway import questions
-from sre_gateway.agent import AgentDriver, ToolCall
+from sre_gateway.agent import AgentDriver, ToolCall, TurnEnd
 from sre_gateway.attachments import Limits
 from sre_gateway.chat import Place, Posted
 from sre_gateway.indicator import Indicator
@@ -75,6 +75,9 @@ class Session:  # pylint: disable=too-many-instance-attributes
     # When the agent last finished a turn or started: the longest idle is reclaimed first.
     idle_since: float = 0.0
     qlog: questions.QuestionLog | None = None
+    # The model the running agent was started on (None: the default), and how the turn under way ended.
+    driver_model: str | None = None
+    last_end: TurnEnd | None = None
 
     @property
     def question(self) -> bool:

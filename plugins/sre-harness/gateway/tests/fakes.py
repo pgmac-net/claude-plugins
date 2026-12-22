@@ -336,13 +336,15 @@ class FakeDriver:
 
 
 def driver_factory(script: list[list[Event | tuple]], log: dict[str, Any]):
-    def make(
+    def make(  # noqa: PLR0913, PLR0917  # pylint: disable=too-many-arguments,too-many-positional-arguments
         ask: AskPermission,
         triage: bool = False,
         question: bool = False,
         security: str | None = None,
         private: bool = False,
+        model: str | None = None,
     ) -> FakeDriver:
+        log.setdefault("models", []).append(model)
         policy = (
             "question" if question else "triage-only" if triage else "quiet" if security and not private else "chat"
         )

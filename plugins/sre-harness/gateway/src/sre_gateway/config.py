@@ -14,6 +14,9 @@ from sre_gateway.attachments import Limits
 # Environment variables the gateway reads for itself. Tokens are named by the site.
 MCP_CONFIG_ENV = "SRE_GATEWAY_MCP_CONFIG"
 MODEL_ENV = "SRE_GATEWAY_MODEL"
+# The models a conversation may switch to, and the order failover tries them in (homelabia#657, ADR 0041).
+MODELS_ENV = "SRE_GATEWAY_MODELS"
+FALLBACK_ENV = "SRE_GATEWAY_FALLBACK_MODELS"
 STATE_ENV = "SRE_GATEWAY_STATE"
 AGENT_ENV = "SRE_GATEWAY_AGENT"
 PI_ENV = "SRE_GATEWAY_PI"
@@ -42,6 +45,12 @@ def opencode_model_id(model: str | None) -> str | None:
     return name.strip()
 
 
+def model_list(value: str | None) -> tuple[str, ...]:
+    """A comma- or space-separated list of model names, in order, without repeats."""
+    names = (part.strip() for part in (value or "").replace(",", " ").split())
+    return tuple(dict.fromkeys(name for name in names if name))
+
+
 class ConfigError(Exception):
     """The gateway cannot start with this configuration."""
 
@@ -55,6 +64,8 @@ class Config:  # pylint: disable=too-many-instance-attributes
     runner_auth: tuple[str, str] | None = field(default=None, repr=False)
     mcp_config: Path | None = None
     model: str | None = None
+    models: tuple[str, ...] = ()
+    fallback_models: tuple[str, ...] = ()
     state_dir: Path = field(default_factory=lambda: harness.sre_common.state_dir() / "gateway")
     agent: str = "claude-code"
     pi: str = "pi"
@@ -217,6 +228,8 @@ def load(env: dict[str, str] | None = None, take_tokens: bool = True) -> Config:
         runner_auth=_runner_auth(doc, env, take_tokens),
         mcp_config=Path(mcp).expanduser() if mcp else None,
         model=env.get(MODEL_ENV) or None,
+        models=model_list(env.get(MODELS_ENV)),
+        fallback_models=model_list(env.get(FALLBACK_ENV)),
         agent=agent,
     )
     if env.get(STATE_ENV):
