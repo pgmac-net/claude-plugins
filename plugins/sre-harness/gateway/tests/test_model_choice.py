@@ -268,6 +268,7 @@ async def test_usage_is_counted_by_model_and_reported(state):
     assert "`opencode-go/a`: 100 in / 20 out tokens, $0.0100, 1 turn(s)" in said
     assert "`opencode-go/b`: 50 in / 10 out tokens, $0.0200, 1 turn(s)" in said
     assert "total: 150 in / 30 out tokens, $0.0300" in said
+    assert "cost is at list price" in said
     assert "the provider does not report it" in said
     assert "Usage of incidents-7" in await Asker(gateway)("usage incidents-7")
     await gateway.shutdown()

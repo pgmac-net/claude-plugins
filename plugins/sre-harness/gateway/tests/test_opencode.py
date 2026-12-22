@@ -558,3 +558,20 @@ async def test_the_factory_starts_a_conversation_on_its_own_model(tmp_path, fake
     finally:
         await default.stop()
     assert fake_api.requests[-1]["body"]["model"] == "deepseek-v4.1-flash"
+
+
+@pytest.mark.parametrize(
+    ("usage", "cost"),
+    [
+        # What OpenCode Go sends for a call its subscription covers.
+        ({"cost": 0, "opencode": {"billing_source": "go", "list_cost": 1.14e-05, "allowance": 6.84e-06}}, 1.14e-05),
+        ({"cost": 0.02, "opencode": {"list_cost": 0.05}}, 0.02),
+        ({"opencode": {"list_cost": 0.05}}, 0.05),
+        ({"cost": 0}, 0.0),
+        ({"cost": 0, "opencode": {"list_cost": None}}, 0.0),
+        ({"cost": 0, "opencode": "go"}, 0.0),
+        (None, 0.0),
+    ],
+)
+def test_a_call_the_subscription_covers_counts_at_list_price(usage, cost):
+    assert opencode._usage_cost(usage) == pytest.approx(cost)  # pylint: disable=protected-access

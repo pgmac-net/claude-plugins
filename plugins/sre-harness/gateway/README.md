@@ -80,7 +80,7 @@ Each conversation may run the gateway's agent on its own model (ADR 0041). Other
 - **When it applies.** An idle agent is stopped and its next message starts it on the new model, with its history. A working agent finishes its turn first. The change is said in the conversation and written to the audit log (`model_change`). A question always runs on the default.
 - **Kept.** The choice is on the conversation's record and survives a restart. If it is later off the allow-list, or the gateway's agent changes, the conversation goes back to the default with a notice.
 - **Failover.** With `SRE_GATEWAY_FALLBACK_MODELS` set, a turn that failed because of its model (not found, overloaded, a 5xx, a timeout) moves the conversation to the next fallback and sends the message again. A usage or rate limit never fails over: it is the account's. The move is kept; `/incident model` moves it back.
-- **`/incident usage`** gives the tokens and cost by model, and what remains of the account where the provider reports it (Claude Code's usage windows). `status` in a conversation and `/sre status` name each agent's model.
+- **`/incident usage`** gives the tokens and cost by model, and what remains of the account where the provider reports it (Claude Code's usage windows). OpenCode Go bills nothing for a call its subscription covers, so those count at list price. `status` in a conversation and `/sre status` name each agent's model.
 
 | Variable | Meaning |
 |---|---|

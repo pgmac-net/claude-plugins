@@ -127,10 +127,14 @@ def _usage_tokens(usage: Any) -> tuple[int, int] | None:
 
 
 def _usage_cost(usage: Any) -> float:
+    """One response's cost: what was billed or, for a call the subscription covers, its list price.
+
+    OpenCode Go sends `cost: 0` for a covered call, with the list price beside it.
+    """
     if not isinstance(usage, dict):
         return 0.0
     cost = usage.get("cost")
-    if isinstance(cost, (int, float)):
+    if isinstance(cost, (int, float)) and cost > 0:
         return float(cost)
     opencode = usage.get("opencode")
     if isinstance(opencode, dict) and isinstance(opencode.get("list_cost"), (int, float)):
