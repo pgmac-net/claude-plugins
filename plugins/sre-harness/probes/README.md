@@ -7,9 +7,8 @@ The synthetic probes behind the harness's journeys, and the image and compose fi
 | `nfs_probe.py` | NFS server reachable, export listed, fresh mount writes and reads back, held mount still writes | `/metrics` | `nfs-write` |
 | `vm_write_probe.py` | Each guest writes, fsyncs and reads back 4 KiB over a forced-command SSH key | `/probe?target=<guest>` | `vm-write-<guest>` |
 | `security_probe.py` | Dependency tracker coverage, feeds, detection, triage | `/probe?target=<check>` | `security-<check>` |
-| `alerting_probe.py` | Nagios' status is current, and the canary notification was checked and delivered on every channel. Status from `statusjson.cgi` (`--status-source=http`, ADR 0035) or `status.dat` (`file`, until the homelabia#649 cutover is finished) | `/metrics` | `alerting` |
+| `alerting_probe.py` | Nagios' status is current, and the canary notification was checked and delivered on every channel. Status from `statusjson.cgi` as a read-only CGI login (ADR 0035) | `/metrics` | `alerting` |
 | `send_alerting_canary.py` | Sends the canary notification through `cmd.cgi` as the canary contact's CGI login (`-e 3600` in the container) | — | — |
-| `send_alerting_canary.sh` | The same through the Nagios command pipe; removed once the homelabia#649 cutover has soaked | — | — |
 | `nagios_cgi.py` | Not a probe: the Nagios CGI client both alerting files share (basic auth from a password file; plain http only to loopback or an `--allow-http-host`) | — | — |
 | `healthcheck.py` | Container liveness: the probe's server answers at all | — | — |
 

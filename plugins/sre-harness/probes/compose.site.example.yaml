@@ -50,7 +50,6 @@ services:
       - /opt/sre-probes/alerting_probe.py
       - --listen=0.0.0.0
       - --port=9470
-      - --status-source=http
       - --nagios-url=https://nagios.example/nagios/cgi-bin/
       - --nagios-user=sre-probe
       - --nagios-password-file=/run/secrets/nagios-probe-password
