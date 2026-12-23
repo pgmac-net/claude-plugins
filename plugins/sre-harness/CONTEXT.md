@@ -380,6 +380,10 @@ _Avoid_: Backend, engine, runtime
 The model one conversation's agent runs on, within the gateway agent: the gateway default, or one a responder chose with `/incident model` or failover moved it to. Kept on the conversation's record; a change applies from the agent's next turn (ADR 0041).
 _Avoid_: Agent (the agent stays the same), engine, LLM
 
+**Limit warning**:
+The gateway's message that a usage limit of the agent's account has passed 80% or 95%, sent once per level until that limit resets, to the main channel and the incident where it was found.
+_Avoid_: Quota alert, budget warning (an error budget is an SLO's)
+
 **Model allow-list**:
 The models a conversation may choose, from `SRE_GATEWAY_MODELS`; without one, the models the provider reports that can call tools. The default is always on it.
 _Avoid_: Approved models (nothing is approved per call), whitelist

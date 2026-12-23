@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from zoneinfo import ZoneInfo
 
 from sre_gateway import harness, prompts, questions
-from sre_gateway.agent import AgentDriver, PermissionAnswer, ToolCall, ToolOutput, TurnEnd
+from sre_gateway.agent import AgentDriver, Limit, PermissionAnswer, ToolCall, ToolOutput, TurnEnd
 from sre_gateway.chat import Place
 from sre_gateway.store import write_private
 from sre_gateway.tracker import PrivateOnly, Tracker
@@ -620,6 +620,7 @@ class SecurityMixin:
             driver = self._driver_factory(refuse, None, security=batch.token)
             async with asyncio.timeout(QUIET_LIMIT_SECONDS):
                 await driver.start(None)
+                self.check_limits()
                 async for event in driver.turn(prompts.security_message(batch)):
                     # The agent's words are not posted: the hub line is built from what submit recorded.
                     if isinstance(event, ToolCall):
@@ -627,6 +628,8 @@ class SecurityMixin:
                         qlog.attempt(event.name, event.input, event.tool_use_id)
                     elif isinstance(event, ToolOutput):
                         qlog.complete(event.tool_use_id, event.text, event.is_error)
+                    elif isinstance(event, Limit):
+                        self.note_limit(event)
                     elif isinstance(event, TurnEnd):
                         error = event.error
                         self.note_turn(error)
@@ -639,6 +642,7 @@ class SecurityMixin:
                     await driver.stop()
             self._live -= 1
             self._slots.release()
+            self.check_limits()
             with contextlib.suppress(OSError):
                 qlog.ended(error or "finished")
         return error
