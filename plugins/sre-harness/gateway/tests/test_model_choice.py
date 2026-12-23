@@ -283,6 +283,26 @@ async def test_usage_shows_the_accounts_limits_when_reported(state):
     await gateway.shutdown()
 
 
+async def test_usage_asks_the_provider_for_its_limits_each_time(state):
+    answers = [[Limit("5-hour", "ok", 0.0), Limit("weekly", "ok", 0.29, 1_800_000_000)], None]
+
+    async def limits():
+        found = answers.pop(0)
+        if found is None:
+            raise RuntimeError("down")
+        return found
+
+    models = ModelChoice("opencode-go", "a", limits_reader=limits)
+    gateway, _chat, _log, session, _r = await opened(state, [[TurnEnd("s", None, 0.01, 100, 20)]], models=models)
+    await say(gateway, session, "one")
+    said = await Asker(gateway)("usage", channel=session.conv.channel)
+    assert "- 5-hour: 0% used, ok\n- weekly: 29% used, ok, resets 2027-01-15 08:00 UTC" in said
+    said = await Asker(gateway)("usage", channel=session.conv.channel)
+    assert "100 in / 20 out tokens, $0.0100" in said
+    assert "the limits could not be read just now" in said
+    await gateway.shutdown()
+
+
 async def test_status_names_the_model(state):
     gateway, chat, _log, session, _r = await opened(state, [])
     await say(gateway, session, "status")

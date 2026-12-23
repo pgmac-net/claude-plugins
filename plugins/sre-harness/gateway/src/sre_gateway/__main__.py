@@ -339,13 +339,17 @@ def build_security(config: Config) -> SecurityDesk | None:
 
 def model_choice(config: Config) -> ModelChoice:
     """The models this gateway's conversations may run on (homelabia#657, ADR 0041)."""
+    limits_reader = None
     if config.agent == "opencode-go":
         lister = models.opencode_lister(config.opencode_base_url, config.opencode_api_key)
+        limits_reader = models.opencode_limits_reader(config.opencode_base_url, config.opencode_api_key)
     elif config.agent == "pi":
         lister = models.pi_lister(config.pi, {**os.environ, "PI_CODING_AGENT_DIR": str(config.pi_home)})
     else:
         lister = models.claude_lister()
-    return ModelChoice(config.agent, config.model, config.models, config.fallback_models, lister)
+    return ModelChoice(
+        config.agent, config.model, config.models, config.fallback_models, lister, limits_reader=limits_reader
+    )
 
 
 def build(config: Config) -> Gateway:

@@ -155,7 +155,7 @@ class ModelMixin:
     def note_limit(self, event: Limit) -> None:
         self.limits[event.kind] = event
 
-    def usage_text(self, session: Session) -> str:
+    async def usage_text(self, session: Session) -> str:
         label = session.conv.incident or session.sid
         lines = [f"**Usage of {label}** (now on {code(self.model_shown(session) or 'the default')})"]
         usage = session.conv.usage
@@ -174,21 +174,30 @@ class ModelMixin:
         if usage and self.models and self.models.agent == "opencode-go":
             lines.append("- cost is at list price: calls the OpenCode Go subscription covers are not billed")
         lines.append("")
-        lines.append(self._remaining_text())
+        lines.append(await self._remaining_text())
         return "\n".join(lines)
 
-    def _remaining_text(self) -> str:
-        if not self.limits:
+    async def _remaining_text(self) -> str:
+        """The account's limits: asked for now where the provider can be asked, else as last heard in a turn."""
+        if self.models is not None and self.models.reads_limits:
+            asked = await self.models.limits()
+            if asked is None:
+                return "What remains of the account's usage: the limits could not be read just now."
+            limits = asked
+            lines = ["What remains of the account's usage:"]
+        elif self.limits:
+            limits = [limit for _kind, limit in sorted(self.limits.items())]
+            lines = ["What remains of the account's usage, as the provider last reported it:"]
+        else:
             return "What remains of the account's usage: the provider does not report it."
-        lines = ["What remains of the account's usage, as the provider last reported it:"]
-        for kind, limit in sorted(self.limits.items()):
+        for limit in limits:
             used = "" if limit.utilization is None else f"{limit.utilization:.0%} used, "
             resets = (
                 f", resets {datetime.fromtimestamp(limit.resets_at, UTC).strftime('%Y-%m-%d %H:%M UTC')}"
                 if limit.resets_at
                 else ""
             )
-            lines.append(f"- {kind.replace('_', ' ')}: {used}{limit.status}{resets}")
+            lines.append(f"- {limit.kind.replace('_', ' ')}: {used}{limit.status}{resets}")
         return "\n".join(lines)
 
     # --- the commands ---------------------------------------------------------------------------
@@ -208,7 +217,7 @@ class ModelMixin:
         elif problem is not None:
             await self._answer(command, problem)
         elif verb == "usage":
-            await self._answer(command, self.usage_text(session))
+            await self._answer(command, await self.usage_text(session))
         elif session.question:
             await self._answer(command, QUESTION_MODEL)
         elif self.models is None:

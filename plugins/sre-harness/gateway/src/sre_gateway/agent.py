@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from sre_gateway.models import model_failure
+from sre_gateway.models import Limit, model_failure
 
 log = logging.getLogger(__name__)
 
@@ -53,16 +53,6 @@ class TurnEnd:
     tokens_out: int | None = None
     # The turn failed because of its model, not the account, so another model may succeed (ADR 0041).
     model_failed: bool = False
-
-
-@dataclass(frozen=True)
-class Limit:
-    """What the provider says of one of the account's usage windows: how much is used, and when it resets."""
-
-    kind: str
-    status: str
-    utilization: float | None = None
-    resets_at: int | None = None
 
 
 Event = Text | ToolCall | ToolOutput | Notice | TurnEnd | Limit

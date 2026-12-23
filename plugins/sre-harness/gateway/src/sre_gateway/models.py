@@ -16,6 +16,7 @@ import shutil
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import aiohttp
@@ -25,6 +26,8 @@ from sre_gateway.config import opencode_model_id
 log = logging.getLogger(__name__)
 
 LIST_SECONDS = 15.0
+# '/incident usage' waits for this lookup, so it is short.
+USAGE_SECONDS = 5.0
 CACHE_SECONDS = 600.0
 # Slack's static_select takes at most 100 options.
 MAX_OPTIONS = 100
@@ -93,7 +96,22 @@ class ModelInfo:
         return f"${self.price_in:g} in / ${self.price_out:g} out per Mtok"
 
 
+@dataclass(frozen=True)
+class Limit:
+    """What the provider says of one of the account's usage windows: how much is used, and when it resets."""
+
+    kind: str
+    status: str
+    utilization: float | None = None
+    resets_at: int | None = None
+
+
 Lister = Callable[[], Awaitable[list[ModelInfo]]]
+LimitsReader = Callable[[], Awaitable[list[Limit]]]
+
+
+class LimitsUnread(Exception):
+    """The provider's answer held no limits. The message is safe to log: it never holds the key."""
 
 
 class ModelChoice:
@@ -107,6 +125,7 @@ class ModelChoice:
         fallbacks: tuple[str, ...] = (),
         lister: Lister | None = None,
         clock: Callable[[], float] = time.monotonic,
+        limits_reader: LimitsReader | None = None,
     ):
         self.agent = agent
         self.default = canonical(agent, default) if default else None
@@ -114,6 +133,7 @@ class ModelChoice:
         self.fallbacks = tuple(dict.fromkeys(m for m in (canonical(agent, n) for n in fallbacks) if m))
         self._lister = lister
         self._clock = clock
+        self._limits_reader = limits_reader
         self._listed: list[ModelInfo] | None = None
         self._listed_at = 0.0
         self._lock = asyncio.Lock()
@@ -148,6 +168,23 @@ class ModelChoice:
                 return self._listed or []
             self._listed, self._listed_at = found, self._clock()
             return found
+
+    @property
+    def reads_limits(self) -> bool:
+        """Whether the account's limits can be asked for, rather than only heard of during a turn."""
+        return self._limits_reader is not None
+
+    async def limits(self) -> list[Limit] | None:
+        """The account's limits, asked for now; None when they cannot be read."""
+        if self._limits_reader is None:
+            return None
+        try:
+            return await asyncio.wait_for(self._limits_reader(), USAGE_SECONDS)
+        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
+            # The type only, unless the message is ours: a client's error can carry the request, key included.
+            reason = str(exc) if isinstance(exc, LimitsUnread) else type(exc).__name__
+            log.warning("could not read the account's limits: %s", reason)
+            return None
 
     async def options(self) -> list[ModelInfo]:
         """The models a responder may choose from: the default first, then the allow-list or the provider's list."""
@@ -224,6 +261,58 @@ def opencode_lister(base_url: str, api_key: str, timeout: float = LIST_SECONDS) 
                 return parse_opencode_models(json.loads(await response.text()))
 
     return listing
+
+
+# OpenCode Go's name for each limit, and ours, in the order they are shown.
+OPENCODE_LIMITS = (("rolling", "5-hour"), ("weekly", "weekly"), ("monthly", "monthly"))
+LIMIT_STATUS = re.compile(r"[A-Za-z][A-Za-z_-]{0,39}")
+
+
+def _reset_time(value: Any) -> int | None:
+    try:
+        when = datetime.fromisoformat(value)
+        return int((when if when.tzinfo else when.replace(tzinfo=UTC)).timestamp())
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def parse_opencode_limits(doc: Any) -> list[Limit]:
+    """The limits in OpenCode Go's usage answer. One that is missing or malformed is left out, never guessed."""
+    usage = doc.get("usage") if isinstance(doc, dict) else None
+    found = []
+    for key, kind in OPENCODE_LIMITS:
+        meter = usage.get(key) if isinstance(usage, dict) else None
+        if not isinstance(meter, dict):
+            continue
+        status, percent = meter.get("status"), meter.get("percent")
+        if not isinstance(status, str) or not LIMIT_STATUS.fullmatch(status):
+            continue
+        if isinstance(percent, bool) or not isinstance(percent, (int, float)) or not 0 <= percent <= 100:
+            continue
+        found.append(Limit(kind, status, percent / 100, _reset_time(meter.get("resetsAt"))))
+    return found
+
+
+def opencode_usage_url(base_url: str) -> str:
+    """The usage endpoint beside the configured API: '…/go/openai/v1' and '…/go/v1' both give '…/go/v1/usage'."""
+    root = base_url.rstrip("/")
+    return f"{root.removesuffix('/v1').removesuffix('/openai')}/v1/usage"
+
+
+def opencode_limits_reader(base_url: str, api_key: str, timeout: float = USAGE_SECONDS) -> LimitsReader:
+    async def reading() -> list[Limit]:
+        headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json", "User-Agent": "sre-gateway"}
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as client:
+            # No redirects: the key goes to the configured host only.
+            async with client.get(opencode_usage_url(base_url), headers=headers, allow_redirects=False) as response:
+                if response.status != 200:
+                    raise LimitsUnread(f"HTTP {response.status}")
+                found = parse_opencode_limits(json.loads(await response.text()))
+        if not found:
+            raise LimitsUnread("no limits in the answer")
+        return found
+
+    return reading
 
 
 def parse_pi_models(text: str) -> list[ModelInfo]:
