@@ -106,6 +106,10 @@ class Limit:
     resets_at: int | None = None
 
 
+def reset_text(resets_at: int) -> str:
+    return datetime.fromtimestamp(resets_at, UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
 Lister = Callable[[], Awaitable[list[ModelInfo]]]
 LimitsReader = Callable[[], Awaitable[list[Limit]]]
 

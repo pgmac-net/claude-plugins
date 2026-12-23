@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from sre_gateway import attachments, charts_view, harness, images, prompts, questions, timeline_image
+from sre_gateway import attachments, charts_view, harness, images, limit_warnings, prompts, questions, timeline_image
 from sre_gateway.agent import (
     DriverFactory,
     Limit,
@@ -76,6 +76,7 @@ PolicyRecorder = Callable[[PolicyChange], None]
 class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     CommandsMixin,
     ModelMixin,
+    limit_warnings.LimitWarningsMixin,
     SecurityMixin,
     StalledMixin,
     TimelineMixin,
@@ -115,6 +116,8 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         self.models = models
         self._record_model = record_model
         self.limits: dict[str, Limit] = {}
+        self.limit_warnings = limit_warnings.LimitWarnings.load(settings.state_dir / limit_warnings.FILE)
+        self._limit_checks = []
         self._scrub = scrub
         self._pollers: list[asyncio.Task] = []
         self._source_failing = False
@@ -164,7 +167,8 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
 
     async def shutdown(self) -> None:
         self._stopping = True  # busy.json says idle from here (ADR 0039)
-        for task in (self._archiver, self._busy_task, *self._pollers, self.security.task if self.security else None):
+        security = self.security.task if self.security else None
+        for task in (self._archiver, self._busy_task, self._limit_task, *self._pollers, security):
             if task:
                 task.cancel()
         for session in list(self.sessions.values()):
@@ -704,6 +708,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         self._save()
         session.idle_since = time.monotonic()
         self._live += 1
+        self.check_limits(session)
         return True
 
     async def _park(self, session: Session) -> None:
@@ -729,6 +734,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             session.conv.last_active = time.time()
             self._save()
             self._publish_busy()
+            self.check_limits(session)
 
     async def _on_event(self, session: Session, event: object) -> None:  # noqa: PLR0912  # pylint: disable=too-many-branches
         if isinstance(event, Text):

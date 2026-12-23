@@ -10,13 +10,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sre_gateway import harness
 from sre_gateway.agent import Limit, TurnEnd
 from sre_gateway.chat import Choice, Command, Menu, Pick, Place
-from sre_gateway.models import DEFAULT_WORD, ModelChoice, ModelInfo, add_usage
+from sre_gateway.models import DEFAULT_WORD, ModelChoice, ModelInfo, add_usage, reset_text
 from sre_gateway.status import code
 
 if TYPE_CHECKING:
@@ -192,11 +191,7 @@ class ModelMixin:
             return "What remains of the account's usage: the provider does not report it."
         for limit in limits:
             used = "" if limit.utilization is None else f"{limit.utilization:.0%} used, "
-            resets = (
-                f", resets {datetime.fromtimestamp(limit.resets_at, UTC).strftime('%Y-%m-%d %H:%M UTC')}"
-                if limit.resets_at
-                else ""
-            )
+            resets = f", resets {reset_text(limit.resets_at)}" if limit.resets_at else ""
             lines.append(f"- {limit.kind.replace('_', ' ')}: {used}{limit.status}{resets}")
         return "\n".join(lines)
 
