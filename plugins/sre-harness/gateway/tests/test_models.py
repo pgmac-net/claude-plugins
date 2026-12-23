@@ -2,19 +2,28 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from types import SimpleNamespace
 
+import aiohttp
 import pytest
+from aiohttp import web
 
+from sre_gateway import __main__ as main
 from sre_gateway.agent import SdkDriver
 from sre_gateway.chat import Choice, Menu
 from sre_gateway.config import model_list
 from sre_gateway.models import (
+    Limit,
     ModelChoice,
     ModelInfo,
     add_usage,
     canonical,
     model_failure,
+    opencode_limits_reader,
+    opencode_usage_url,
+    parse_opencode_limits,
     parse_opencode_models,
     parse_pi_models,
 )
@@ -242,3 +251,128 @@ def test_pi_message_usage():
     assert message_usage(record) == (15, 3, 0.002)
     assert message_usage({"message": {"role": "user", "usage": {"input": 1}}}) is None
     assert message_usage({"message": {"role": "assistant"}}) is None
+
+
+# --- the account's limits (homelabia#669) ----------------------------------------------------------------
+
+KEY = "oc_sk_never_shown"
+METER = {"status": "ok", "percent": 25, "resetsAt": "2026-12-28T00:00:00.000Z"}
+RESET = 1_798_416_000
+
+
+def test_opencode_limits_are_read_in_order():
+    doc = {"usage": {"monthly": {**METER, "status": "rate-limited", "percent": 100}, "weekly": METER, "rolling": METER}}
+    assert parse_opencode_limits(doc) == [
+        Limit("5-hour", "ok", 0.25, RESET),
+        Limit("weekly", "ok", 0.25, RESET),
+        Limit("monthly", "rate-limited", 1.0, RESET),
+    ]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        "ok",
+        {},
+        {**METER, "percent": None},
+        {**METER, "percent": True},
+        {**METER, "percent": "25"},
+        {**METER, "percent": 101},
+        {**METER, "percent": float("nan")},
+        {**METER, "status": None},
+        {**METER, "status": "<!channel> ok"},
+    ],
+)
+def test_a_malformed_limit_is_left_out(bad):
+    assert parse_opencode_limits({"usage": {"rolling": bad, "weekly": METER}}) == [Limit("weekly", "ok", 0.25, RESET)]
+
+
+@pytest.mark.parametrize("when", [None, "soon", 5])
+def test_a_limit_without_a_readable_reset_time_still_shows(when):
+    assert parse_opencode_limits({"usage": {"weekly": {**METER, "resetsAt": when}}}) == [Limit("weekly", "ok", 0.25)]
+
+
+@pytest.mark.parametrize("doc", [None, [], {}, {"usage": None}, {"usage": []}])
+def test_an_answer_without_limits_gives_none(doc):
+    assert not parse_opencode_limits(doc)
+
+
+@pytest.mark.parametrize("base", ["https://h/inference/go/openai/v1", "https://h/inference/go/v1/"])
+def test_the_usage_url_is_beside_the_configured_api(base):
+    assert opencode_usage_url(base) == "https://h/inference/go/v1/usage"
+
+
+@pytest.fixture(name="served")
+async def _served():
+    """Serves what the test sets at the usage path; returns (base URL, the answer to give, the requests seen)."""
+    answer: dict = {}
+    seen: list[tuple[str, str | None]] = []
+
+    async def handle(request):
+        seen.append((request.path, request.headers.get("Authorization")))
+        return web.Response(status=answer.get("status", 200), text=answer["text"], headers=answer.get("headers"))
+
+    app = web.Application()
+    app.router.add_get("/{path:.*}", handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = runner.addresses[0][1]
+    yield f"http://127.0.0.1:{port}/go/openai/v1", answer, seen
+    await runner.cleanup()
+
+
+def reading(base: str) -> ModelChoice:
+    return ModelChoice("opencode-go", "a", limits_reader=opencode_limits_reader(base, KEY))
+
+
+async def test_the_limits_are_asked_for_with_the_key(served):
+    base, answer, seen = served
+    answer["text"] = json.dumps({"usage": {"weekly": METER}})
+    assert await reading(base).limits() == [Limit("weekly", "ok", 0.25, RESET)]
+    assert seen == [("/go/v1/usage", f"Bearer {KEY}")]
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        ({"status": 403, "text": f"no subscription for {KEY}"}, "HTTP 403"),
+        ({"status": 302, "text": "", "headers": {"Location": "/elsewhere"}}, "HTTP 302"),
+        ({"text": f"<html>{KEY}</html>"}, "JSONDecodeError"),
+        ({"text": "{}"}, "no limits in the answer"),
+    ],
+)
+async def test_unreadable_limits_are_logged_without_the_key(served, caplog, answer, reason):
+    base, given, seen = served
+    given.update(answer)
+    assert await reading(base).limits() is None
+    assert len(seen) == 1  # a redirect is not followed
+    assert reason in caplog.text and KEY not in caplog.text
+
+
+async def test_a_clients_error_is_logged_by_type_only(caplog):
+    async def broken():
+        raise aiohttp.ClientError(f"request with {KEY}")
+
+    assert await ModelChoice("opencode-go", "a", limits_reader=broken).limits() is None
+    assert "ClientError" in caplog.text and KEY not in caplog.text
+
+
+async def test_a_slow_provider_does_not_hold_the_answer(monkeypatch, caplog):
+    async def slow():
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr("sre_gateway.models.USAGE_SECONDS", 0.01)
+    assert await ModelChoice("opencode-go", "a", limits_reader=slow).limits() is None
+    assert "TimeoutError" in caplog.text
+
+
+@pytest.mark.parametrize(("agent", "reads"), [("opencode-go", True), ("pi", False), ("claude-code", False)])
+def test_only_opencode_go_is_asked_for_its_limits(agent, reads, tmp_path):
+    config = SimpleNamespace(
+        agent=agent, model=None, models=(), fallback_models=(), pi="pi", pi_home=tmp_path,
+        opencode_base_url="https://h/go/openai/v1", opencode_api_key=KEY,
+    )  # fmt: skip
+    assert main.model_choice(config).reads_limits is reads
