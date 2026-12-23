@@ -282,6 +282,48 @@ def test_the_secrets_directory_named_by_the_environment_is_denied(home, monkeypa
     assert not read_only.judge(f"cat {secrets}/key", policy, home / "site").read_only
 
 
+# --- ssh (homelabia#664, ADR 0042) -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Plain reads that would pass on this host.
+        "ssh host-a uptime",
+        "ssh host-a df -h",
+        "ssh host-a 'df -h'",
+        "ssh host-a 'ls -l /var/log/sysstat; systemctl is-enabled sysstat; grep ENABLED /etc/default/sysstat'",
+        "ssh host-a 'cat /etc/hostname' | head -1",
+        "ls && ssh host-a uptime",
+        "ls; ssh host-a uptime",
+        "/usr/bin/ssh host-a uptime",
+        "ssh ops@host-a uptime",
+        "ssh host-a",
+        # The other shapes in past incidents: root, a second carrier, a vendor tool.
+        "ssh host-a 'sudo journalctl -u app-x --since \"15 min ago\" --no-pager | tail -40'",
+        "ssh host-a 'sudo kubectl -n ns exec pod-x -c main -- curl -s http://localhost:9501/v1/replicas'",
+        "ssh host-a 'sudo crictl pods --name app-x -o table'",
+        "ssh host-a 'LC_ALL=C sar -A -f /var/log/sysstat/sa08'",
+        "ssh -G host-a | grep -E '^(user|hostname) '",
+        # Mutations, alone and behind a read.
+        "ssh host-a 'sudo kubectl cordon host-a && sudo snap restart app-x'",
+        "ssh host-a 'sudo kubectl -n ns scale deploy/app-x --replicas=0'",
+        "ssh host-a 'sudo crictl inspectp abc123 | grep state && sudo crictl rmp abc123'",
+        "ssh host-a 'ls; rm -rf /srv/x'",
+        # Options that run a local program, forward a port or read another configuration.
+        "ssh -o ProxyCommand=/tmp/x host-a uptime",
+        "ssh -oProxyCommand=/tmp/x host-a uptime",
+        "ssh -F /tmp/config host-a uptime",
+        "ssh -L 8080:localhost:80 host-a uptime",
+        "ssh -R 8080:localhost:80 host-a uptime",
+        "ssh -D 1080 host-a uptime",
+        "ssh -J host-b host-a uptime",
+    ],
+)
+def test_a_command_over_ssh_always_asks(policy, home, command):
+    assert not passes(policy, home, command)
+
+
 # --- the scanner -----------------------------------------------------------------------
 
 

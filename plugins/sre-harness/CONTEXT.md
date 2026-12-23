@@ -183,7 +183,7 @@ A person whose identity is listed in site configuration as allowed to approve Ti
 _Avoid_: Admin, operator, owner
 
 **Read-only call**:
-A shell command line that `read_only.judge` finds only reads (ADR 0040): every simple command is a program in the plugin's fixed table, used without its writing options, joined by `|`, `&&`, `||` or `;`, after at most one `cd`, with every path clear of the Read deny rules. Decided by the line's shape, never by a pattern over its text. A site cannot add to the table.
+A shell command line that `read_only.judge` finds only reads (ADR 0040): every simple command is a program in the plugin's fixed table, used without its writing options, joined by `|`, `&&`, `||` or `;`, after at most one `cd`, with every path clear of the Read deny rules. Decided by the line's shape, never by a pattern over its text. A site cannot add to the table. A command over `ssh` is never one, whatever it runs on the other host (ADR 0042).
 _Avoid_: Safe command, Tier 0 command (Tier 0 is a kind of work, not a judged line)
 
 **Auto-approval**:

@@ -38,6 +38,13 @@ def test_every_verdict_is_the_recorded_one(judged):
     assert changed == []
 
 
+def test_every_request_over_ssh_still_asks(judged):
+    """ADR 0042. Quoted remote commands are blanked in the fixture; test_read_only.py covers their shapes."""
+    over_ssh = [(ask["command"], verdict) for ask, verdict in judged if ask["command"].startswith("ssh ")]
+    assert len(over_ssh) == 13
+    assert [command for command, verdict in over_ssh if verdict.read_only] == []
+
+
 def test_about_a_quarter_of_the_asks_no_longer_stop(judged):
     passed = sum(verdict.read_only for _ask, verdict in judged)
     assert len(judged) > 250 and passed >= 70
