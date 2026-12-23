@@ -15,10 +15,11 @@ coverage     one series per scheduled-source project (source:server, source:imag
              BOM can be a little over 8 days old before it is refreshed).
 feed-nvd     the newest NVD vulnerability in DT was published within feed_hours. NVD
              publishes every day, weekends included.
-feed-ghsa    DT is at most feed_hours behind GitHub: the newest reviewed advisory in
-             DT against the newest one GitHub lists. GitHub publishes advisories on
-             weekdays, so an age rule would fail every weekend. A read key cannot see
-             mirror times, so this lag is the proxy. GitHub unreadable fails the target.
+feed-ghsa    no reviewed advisory GitHub lists has been missing from DT for more than
+             feed_hours. GitHub publishes on weekdays, so an age rule fails every
+             weekend, and comparing the two newest dates fails every Monday: the first
+             advisory after the gap makes DT look days behind until its daily sync
+             (homelabia#474). GitHub unreadable fails the target.
 detection    every new unsuppressed CRITICAL/HIGH finding on the latest version of a
              public (or untagged) non-SaaS project, first seen by this probe more
              than detect_minutes ago, has a CVE checker issue (open or closed):
@@ -323,23 +324,24 @@ def evaluate_coverage(projects: list[dict], config: Config, now: float) -> Targe
     return result
 
 
-def evaluate_feed_lag(dt_newest: str | None, upstream_newest: str | None, name: str, config: Config) -> TargetResult:
-    """DT's newest advisory is at most feed_hours behind the newest one upstream lists."""
-    if not upstream_newest:
-        return TargetResult.single(False, [f"{name}: upstream lists no advisories"])
+def evaluate_missing(
+    dt_newest: str | None, missing_since: str | None, name: str, config: Config, now: float
+) -> TargetResult:
+    """No advisory upstream lists has been missing from DT for more than feed_hours."""
     if not dt_newest:
         return TargetResult.single(False, [f"{name}: no advisories from this source in DT"])
-    lag_h = (parse_time(upstream_newest) - parse_time(dt_newest)) / 3600
-    if lag_h > config.feed_hours:
-        return TargetResult.single(
-            False,
-            [
-                (
-                    f"{name}: DT is {lag_h:.0f}h behind upstream (newest in DT "
-                    f"{dt_newest}, upstream {upstream_newest}; max {config.feed_hours:.0f}h)"
-                )
-            ],
-        )
+    if missing_since:
+        missing_h = (now - parse_time(missing_since)) / 3600
+        if missing_h > config.feed_hours:
+            return TargetResult.single(
+                False,
+                [
+                    (
+                        f"{name}: DT has been missing an advisory for {missing_h:.0f}h (newest in DT "
+                        f"{dt_newest}, oldest missing {missing_since}; max {config.feed_hours:.0f}h)"
+                    )
+                ],
+            )
     return TargetResult.single(True)
 
 
@@ -662,6 +664,34 @@ class GitHub:
             raise ProbeError("GitHub's newest advisory has no published_at")
         return str(published)
 
+    def missing_since(self, dt_newest: str | None) -> str | None:
+        """When GitHub listed the oldest reviewed advisory newer than DT's newest, or None."""
+        newest = self.newest_advisory()
+        if not dt_newest or parse_time(newest) <= parse_time(dt_newest):
+            return None
+        query = urllib.parse.urlencode(
+            {
+                "type": "reviewed",
+                "sort": "published",
+                "direction": "asc",
+                "per_page": 100,
+                "published": f">={dt_newest}",
+            }
+        )
+        headers = {"Authorization": f"Bearer {self.token()}", "Accept": "application/vnd.github+json"}
+        body, _ = _request(
+            f"{self.config.github_api.rstrip('/')}/advisories?{query}", headers, timeout=self.config.timeout
+        )
+        if not isinstance(body, list) or not body or not all(a.get("published_at") for a in body):
+            raise ProbeError("GitHub's advisory list is unusable")
+        # A late review lists an advisory under its old publication date: DT could not have had it before.
+        listed = [
+            max(str(a["published_at"]), str(a.get("github_reviewed_at") or ""))
+            for a in body
+            if not a.get("withdrawn_at") and parse_time(a["published_at"]) > parse_time(dt_newest)
+        ]
+        return min(listed, default=None)
+
     def search(self, query: str) -> list[dict]:
         """Every issue matching a search (GraphQL), refusing a result set GitHub would truncate."""
         nodes: list[dict] = []
@@ -756,6 +786,10 @@ class SecurityProbe:
         """The finding-issue search (summary issues are left out by title)."""
         return f'org:{self.config.owner} is:issue {state}label:"{self.config.label}" NOT "CVE backlog" in:title'
 
+    def _ghsa(self, now: float) -> TargetResult:
+        newest = self.dt.newest_published("GITHUB", "GHSA-")
+        return evaluate_missing(newest, self.github.missing_since(newest), "ghsa", self.config, now)
+
     def _triage(self, now: float) -> TargetResult:
         query = self._query("is:open ")
         return evaluate_triage(self.github.search(query), self.config, now)
@@ -783,14 +817,7 @@ class SecurityProbe:
             "feed-nvd": self._timed(
                 lambda: evaluate_feed(self.dt.newest_published("NVD", "CVE-"), "nvd", self.config, now)
             ),
-            "feed-ghsa": self._timed(
-                lambda: evaluate_feed_lag(
-                    self.dt.newest_published("GITHUB", "GHSA-"),
-                    self.github.newest_advisory(),
-                    "ghsa",
-                    self.config,
-                )
-            ),
+            "feed-ghsa": self._timed(lambda: self._ghsa(now)),
             "detection": self._timed(with_projects(lambda ps: self._detection(ps, now))),
             "triage": self._timed(lambda: self._triage(now)),
         }

@@ -177,31 +177,31 @@ def test_feed_freshness(published, ok):
     assert security_probe.evaluate_feed(published, "nvd", CONFIG, NOW).series == [({}, ok)]
 
 
-def test_ghsa_lag_ignores_a_quiet_upstream():
-    """GitHub published nothing since Friday: DT has the newest advisory, so it is current."""
-    newest = "2026-12-05T00:16:01Z"
-    assert security_probe.evaluate_feed_lag(newest, newest, "ghsa", CONFIG).series == [({}, True)]
+def ghsa_result(dt_newest, missing, now):
+    return security_probe.evaluate_missing(dt_newest, missing, "ghsa", CONFIG, security_probe.parse_time(now))
 
 
 @pytest.mark.parametrize(
-    ("dt_newest", "upstream", "ok"),
+    ("dt_newest", "missing", "now", "ok"),
     [
-        ("2026-12-05T00:16:01Z", "2026-12-06T10:00:00Z", True),  # 34h behind
-        ("2026-12-05T00:16:01Z", "2026-12-06T13:00:00Z", False),  # 37h behind
-        ("2026-12-06T00:00:00Z", "2026-12-05T00:00:00Z", True),  # DT ahead
-        (None, "2026-12-05T00:16:01Z", False),
-        ("2026-12-05T00:16:01Z", None, False),
+        ("2026-12-12T00:40:59Z", None, "2026-12-14T16:00:00Z", True),  # a quiet weekend: nothing is missing
+        # The Monday after it: GitHub's first advisory in 63h, ten minutes old, then until DT's daily sync.
+        ("2026-12-12T00:40:59Z", "2026-12-14T16:11:20Z", "2026-12-14T16:21:00Z", True),
+        ("2026-12-12T00:40:59Z", "2026-12-14T16:11:20Z", "2026-12-15T02:11:00Z", True),
+        ("2026-12-12T00:40:59Z", "2026-12-14T16:11:20Z", "2026-12-16T04:00:00Z", True),  # 35.8h
+        ("2026-12-12T00:40:59Z", "2026-12-14T16:11:20Z", "2026-12-16T04:30:00Z", False),  # 36.3h: the sync is stuck
+        (None, None, "2026-12-14T16:00:00Z", False),
     ],
 )
-def test_ghsa_lag_fails_when_dt_is_behind_upstream(dt_newest, upstream, ok):
-    result = security_probe.evaluate_feed_lag(dt_newest, upstream, "ghsa", CONFIG)
+def test_ghsa_fails_only_when_an_advisory_has_been_missing_too_long(dt_newest, missing, now, ok):
+    result = ghsa_result(dt_newest, missing, now)
     assert result.series == [({}, ok)]
     assert bool(result.failures) is not ok
 
 
-def test_ghsa_lag_failure_names_both_sides():
-    result = security_probe.evaluate_feed_lag("2026-12-01T00:00:00Z", "2026-12-05T00:00:00Z", "ghsa", CONFIG)
-    assert "96h behind upstream" in result.failures[0] and "2026-12-05" in result.failures[0]
+def test_ghsa_failure_names_both_sides():
+    failure = ghsa_result("2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z", "2026-12-05T00:00:00Z").failures[0]
+    assert "missing an advisory for 72h" in failure and "2026-12-01" in failure and "2026-12-02" in failure
 
 
 def test_the_nvd_query_filters_by_text_and_picks_an_nvd_entry(monkeypatch):
@@ -238,6 +238,54 @@ def test_github_newest_advisory_reads_the_first_reviewed_one(monkeypatch, tmp_pa
         monkeypatch.setattr(security_probe, "_request", lambda *_a, _bad=bad, **_k: (_bad, {}))
         with pytest.raises(security_probe.ProbeError):
             gh.newest_advisory()
+
+
+def advisory(published, reviewed=None, withdrawn=None):
+    return {"published_at": published, "github_reviewed_at": reviewed or published, "withdrawn_at": withdrawn}
+
+
+def missing_since(monkeypatch, tmp_path, newest, listed, dt_newest="2026-12-12T00:40:59Z"):
+    """GitHub.missing_since against a fake API; returns (answer, urls asked)."""
+    token = tmp_path / "token"
+    token.write_text("t0ken\n")
+    urls = []
+
+    def fake_request(url, _headers, **_kwargs):
+        urls.append(url)
+        return ([advisory(newest)] if "per_page=1&" in f"{url}&" else listed), {}
+
+    monkeypatch.setattr(security_probe, "_request", fake_request)
+    gh = security_probe.GitHub(security_probe.Config(github_token_file=str(token)))
+    return gh.missing_since(dt_newest), urls
+
+
+def test_nothing_is_missing_when_dt_has_githubs_newest(monkeypatch, tmp_path):
+    answer, urls = missing_since(monkeypatch, tmp_path, "2026-12-12T00:40:59Z", [])
+    assert answer is None and len(urls) == 1
+
+
+def test_missing_since_is_the_oldest_advisory_dt_lacks(monkeypatch, tmp_path):
+    listed = [
+        advisory("2026-12-12T00:40:59Z"),  # DT has this one
+        advisory("2026-12-13T00:00:00Z", withdrawn="2026-12-13T01:00:00Z"),
+        advisory("2026-12-14T16:11:20Z"),
+        advisory("2026-12-14T16:13:57Z"),
+    ]
+    answer, urls = missing_since(monkeypatch, tmp_path, "2026-12-14T16:13:57Z", listed)
+    assert answer == "2026-12-14T16:11:20Z"
+    assert "published=%3E%3D2026-12-12T00%3A40%3A59Z" in urls[1] and "direction=asc" in urls[1]
+
+
+def test_an_advisory_reviewed_late_is_missing_only_since_its_review(monkeypatch, tmp_path):
+    late = [advisory("2026-12-13T00:00:00Z", reviewed="2026-12-15T09:00:00Z"), advisory("2026-12-15T10:00:00Z")]
+    answer, _ = missing_since(monkeypatch, tmp_path, "2026-12-15T10:00:00Z", late)
+    assert answer == "2026-12-15T09:00:00Z"
+
+
+@pytest.mark.parametrize("listed", [[], {"message": "x"}, [{"ghsa_id": "GHSA-1"}]])
+def test_an_unusable_advisory_list_fails_closed(monkeypatch, tmp_path, listed):
+    with pytest.raises(security_probe.ProbeError):
+        missing_since(monkeypatch, tmp_path, "2026-12-14T16:11:20Z", listed)
 
 
 # --- detection ----------------------------------------------------------------------
@@ -376,7 +424,7 @@ class FakeGitHub:
         self.queries.append(query)
         return self.nodes
 
-    def newest_advisory(self):
+    def missing_since(self, _dt_newest):
         if self.advisory is None:
             raise security_probe.ProbeError("GitHub unreadable")
         return self.advisory
