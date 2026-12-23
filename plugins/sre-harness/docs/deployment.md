@@ -38,7 +38,7 @@ Two compose services from the `sre-gateway` image: `gateway` (ADR 0036) and `tok
 | Metrics reads (`slo.py`, charts) | A metrics:read token, read from `SRE_HARNESS_SECRETS_DIR` | `grafana-read-token` (the site's `slo.token_file`) | Unchanged |
 | Monitoring graphs | The graph proxy's signing key | `nagiosgraph-key` (the site's `key_file`) | Unchanged |
 | Site and context repositories | Clones in the gateway home, cloned and fast-forwarded by the deployment; the site's is writable (audit worktrees) | none | Unchanged |
-| Hosts over SSH, Ansible | Nothing: no SSH key is mounted | none | Per-purpose keys, or steps left to a person (child issue) |
+| Hosts over SSH, Ansible | Nothing: no SSH key is mounted | none | Per-purpose keys, or steps left to a person (child issue). Until a host can limit such a key itself, a command over ssh always asks (ADR 0042) |
 
 Every secret file is mounted, so a site that does not use one (the other agent's key, a runner login) writes it empty. The secrets directory is on the chat policy's deny list, and the gateway scrubs the values of its files from everything it posts.
 

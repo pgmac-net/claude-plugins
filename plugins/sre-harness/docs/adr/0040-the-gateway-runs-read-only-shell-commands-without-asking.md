@@ -34,4 +34,4 @@ The ticket asked for lists of allowed commands. A survey of those 339 requests s
 - **Asking a model whether a command reads.** It is steerable by the text it judges, and the command text here comes from an agent that reads attacker-controlled input.
 - **Letting a site add programs to the table.** A site that lists a program with a write option would widen the boundary with no review of the option rules. Sites keep `chat.allow` for whole rules.
 - **Tier 2 for reads.** Tier 2 is for pre-approved mutations, matched exactly (ADR 0011). Reads vary too much to template.
-- **Allowing `ssh` reads on other hosts.** The remote command is a second shell, with its own quoting and its own paths. 45 of the requests were these; they are a separate ticket.
+- **Allowing `ssh` reads on other hosts.** The remote command is a second shell, with its own quoting and its own paths. 45 of the requests were these; they were left to a separate ticket, and ADR 0042 decided that they always ask.
