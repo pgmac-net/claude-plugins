@@ -707,6 +707,8 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         session.driver, session.driver_model, session.driver_agent = driver, model, agent
         # A started agent's shell is in the site root, wherever an earlier agent's was.
         session.shell_cwd = self.settings.read_only.cwd if self.settings.read_only else None
+        session.shell_moves.clear()
+        session.refused_calls.clear()
         session.conv.remember_session(driver.session_id, session.driver_agent)
         self._save()
         session.idle_since = time.monotonic()
@@ -748,7 +750,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             await self._say(session.place, event.text)
         elif isinstance(event, ToolCall):
             self._note_security_tool(session)
-            self._note_shell_move(session, event.name, event.input)
+            self._note_shell_move(session, event.name, event.input, event.tool_use_id)
             if len(session.calls) >= MAX_TRACKED_CALLS:
                 session.calls.pop(next(iter(session.calls)))
             session.calls[event.tool_use_id] = event
@@ -811,7 +813,9 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         session.conv.ended = True
         self._save()
 
-    async def _ask(self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str) -> PermissionAnswer:
+    async def _decide(
+        self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str
+    ) -> PermissionAnswer:
         # A read-only command runs at once, recorded and shown, in every session but a security triage (ADR 0040).
         auto = await self._auto_approve(session, tool, tool_input, tool_use_id)
         if auto is not None:

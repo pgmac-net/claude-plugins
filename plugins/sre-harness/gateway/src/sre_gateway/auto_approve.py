@@ -63,6 +63,19 @@ class AutoApproveMixin:
     def _log_question(self, session: Session, event: str, *args: Any) -> None:  # pragma: no cover - Gateway's
         raise NotImplementedError
 
+    async def _decide(
+        self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str
+    ) -> PermissionAnswer:  # pragma: no cover - Gateway's
+        raise NotImplementedError
+
+    async def _ask(self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str) -> PermissionAnswer:
+        """The answer to one permission request. A refused call never runs, so it cannot have moved the shell."""
+        answer = await self._decide(session, tool, tool_input, tool_use_id)
+        if not answer.allow and tool_use_id:
+            session.refused_calls.add(tool_use_id)
+            session.shell_moves.discard(tool_use_id)
+        return answer
+
     async def _auto_approve(
         self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str
     ) -> PermissionAnswer | None:
@@ -71,9 +84,11 @@ class AutoApproveMixin:
         command = tool_input.get("command")
         if rules is None or tool != "Bash" or not isinstance(command, str) or session.conv.origin == SECURITY:
             return None
-        verdict = harness.read_only.judge(command, rules.policy, session.shell_cwd)
-        # Whoever answers, the call may now run and move the shell; from here on its directory is not known.
-        self._note_shell_move(session, tool, tool_input)
+        # This call's own report may have come first; it has not run yet, so it has moved nothing.
+        session.shell_moves.discard(tool_use_id)
+        verdict = harness.read_only.judge(command, rules.policy, session.shell_dir)
+        # Until it is refused, the call may run and move the shell: from here on its directory is not known.
+        self._note_shell_move(session, tool, tool_input, tool_use_id)
         if not verdict.read_only:
             return None
         if not self._record_auto_approval(session, tool, tool_input, tool_use_id, verdict.reason):
@@ -82,11 +97,15 @@ class AutoApproveMixin:
         return PermissionAnswer(True)
 
     @staticmethod
-    def _note_shell_move(session: Session, tool: str, tool_input: dict[str, Any]) -> None:
-        """Forget the shell's directory once a call that may change it is made, approved by anyone or no one."""
+    def _note_shell_move(session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str) -> None:
+        """Note a call that may move the shell, unless it was refused or each of the agent's calls has a new shell."""
         command = tool_input.get("command")
-        if tool == "Bash" and isinstance(command, str) and harness.read_only.changes_directory(command):
-            session.shell_cwd = None
+        if tool != "Bash" or not isinstance(command, str) or tool_use_id in session.refused_calls:
+            return
+        if getattr(session.driver, "fresh_shell", False):
+            return
+        if harness.read_only.changes_directory(command):
+            session.shell_moves.add(tool_use_id)
 
     def _record_auto_approval(  # noqa: PLR0913  pylint: disable=too-many-arguments,too-many-positional-arguments
         self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str, rule: str

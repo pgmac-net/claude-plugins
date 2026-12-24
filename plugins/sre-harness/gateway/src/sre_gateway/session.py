@@ -61,9 +61,11 @@ class Session:  # pylint: disable=too-many-instance-attributes
     last_text: Posted | None = None
     last_problem: str | None = None
     calls: dict[str, ToolCall] = field(default_factory=dict)
-    # The directory the agent's shell is in: the site root when the agent starts, None (unknown) from the first
-    # call that may move it. The read-only judge resolves relative paths against it (ADR 0040).
+    # The directory the agent's shell started in, and the calls that may have moved it since. A refused call never
+    # ran, so it moves nothing, whether it is reported before or after its refusal (ADR 0040).
     shell_cwd: Path | None = None
+    shell_moves: set[str] = field(default_factory=set)
+    refused_calls: set[str] = field(default_factory=set)
     worker: asyncio.Task | None = None
     release_after_turn: bool = False
     # Messages kept while the agent could not start; they go to it ahead of the next one.
@@ -80,6 +82,11 @@ class Session:  # pylint: disable=too-many-instance-attributes
     # Which agent the running driver is, so its session is recorded as its own even after a move.
     driver_agent: str = ""
     last_end: TurnEnd | None = None
+
+    @property
+    def shell_dir(self) -> Path | None:
+        """The directory the shell is in, or None once a call may have moved it."""
+        return None if self.shell_moves else self.shell_cwd
 
     @property
     def question(self) -> bool:

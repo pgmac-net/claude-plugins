@@ -625,3 +625,15 @@ async def test_an_error_names_the_agent(fake_api, tmp_path, status):
     finally:
         await driver.stop()
     assert "OpenCode Go" in events[-1].error
+
+
+async def test_each_command_starts_in_the_site_root(fake_api, tmp_path):
+    """fresh_shell (homelabia#715) holds only while no command can move the next one."""
+    calls = [response(tool_calls=[call("bash", {"command": c}, f"c{i}")]) for i, c in enumerate(["cd / && pwd", "pwd"])]
+    driver, _ask = await started(fake_api, tmp_path, [*calls, response("done")])
+    try:
+        events = await events_of(driver)
+    finally:
+        await driver.stop()
+    first, second = [event.text.strip() for event in events if isinstance(event, ToolOutput)]
+    assert first == "/" and second not in ("", "/")
