@@ -27,7 +27,7 @@ from claude_agent_sdk import (
 from sre_gateway import config as config_module
 from sre_gateway import harness, prompts
 from sre_gateway.__main__ import agent_options, opencode_go_problems, pi_problems
-from sre_gateway.agent import Notice, PermissionAnswer, SdkDriver, Text, ToolCall, ToolOutput, TurnEnd
+from sre_gateway.agent import PermissionAnswer, SdkDriver, Text, ToolCall, ToolOutput, TurnEnd
 
 USER = "U" + "0OWNER001"
 CHANNEL = "C" + "0HUB00001"
@@ -322,7 +322,7 @@ def test_sdk_messages_become_events():
     user = UserMessage([ToolResultBlock("t-1", [{"type": "text", "text": "Mon"}], False)])
     assert driver._events(user) == [ToolOutput("t-1", "Mon", False)]
     limited = AssistantMessage([], "m", error="rate_limit")
-    assert isinstance(driver._events(limited)[0], Notice)
+    assert driver._events(limited)[0].text.startswith("Claude Code hit its usage limit.")
     result = ResultMessage("error_max_turns", 1, 1, True, 3, "s-2", total_cost_usd=0.01)
     assert driver._events(result) == [TurnEnd("s-2", "error_max_turns", 0.01, provider_failed=True)]
     auth = ResultMessage("success", 1, 1, True, 1, "s-2", api_error_status=401)

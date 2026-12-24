@@ -23,7 +23,7 @@ import aiohttp
 from sre_gateway import direct_tools, harness
 from sre_gateway.agent import AskPermission, Event, Notice, Text, ToolCall, ToolOutput, TurnEnd
 from sre_gateway.direct_tools import AuditRecorder, DirectToolbox, MCPManager, ToolEnv
-from sre_gateway.models import model_failure, provider_failure
+from sre_gateway.models import model_failure, overloaded, provider_failure
 from sre_gateway.store import write_private
 
 log = logging.getLogger(__name__)
@@ -62,20 +62,22 @@ class OpenCodeError(RuntimeError):
 
 
 ERRORS = {
-    401: "The agent could not sign in. Check OPENCODE_API_KEY for the OpenCode Go account.",
+    401: "OpenCode Go could not sign in. Check OPENCODE_API_KEY for its account.",
     403: "The OpenCode Go API refused the request (403). Check the subscription or API key.",
-    429: "The agent hit its usage limit. It will continue when the limit resets; send a message then.",
+    429: "OpenCode Go hit its usage limit. It will continue when the limit resets; send a message then.",
 }
 
 
 def explain_error(error: OpenCodeError) -> str:
+    if error.status in (None, 429) and overloaded(str(error)):
+        return "OpenCode Go is overloaded. Send a message to try again."
     if error.status in ERRORS:
         return ERRORS[error.status]
     lowered = str(error).lower()
     if "usage limit" in lowered or "rate limit" in lowered:
         return ERRORS[429]
     if "timed out" in lowered:
-        return str(error)
+        return f"OpenCode Go: {error}"
     return f"OpenCode Go API error: {error}"
 
 

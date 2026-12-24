@@ -600,3 +600,28 @@ async def test_an_unreachable_provider_is_at_fault(fake_api, tmp_path):
     finally:
         await driver.stop()
     assert "the request failed" in events[-1].error and events[-1].provider_failed
+
+
+async def test_an_overloaded_service_is_not_called_a_usage_limit(fake_api, tmp_path):
+    """homelabia#714: the answer OpenCode Go gave in a drill, word for word."""
+    said = "The inference service is overloaded. Please try again later."
+    fake_api.responses.append((429, {"error": {"type": "server_error", "message": said}}))
+    driver, _ask = await started(fake_api, tmp_path, [])
+    try:
+        events = await events_of(driver)
+    finally:
+        await driver.stop()
+    assert events[-1].error == "OpenCode Go is overloaded. Send a message to try again."
+    assert events[-1].model_failed and events[-1].provider_failed
+    assert not any("limit" in event.text for event in events if isinstance(event, Notice))
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 500])
+async def test_an_error_names_the_agent(fake_api, tmp_path, status):
+    fake_api.responses.append((status, {"error": "nope"}))
+    driver, _ask = await started(fake_api, tmp_path, [])
+    try:
+        events = await events_of(driver)
+    finally:
+        await driver.stop()
+    assert "OpenCode Go" in events[-1].error

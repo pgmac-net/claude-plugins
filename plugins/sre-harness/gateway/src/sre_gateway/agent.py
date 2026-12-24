@@ -236,9 +236,9 @@ class SdkDriver:
 
 
 ERRORS = {
-    "rate_limit": "The agent hit its usage limit. It will continue when the limit resets; send a message then.",
-    "authentication_failed": "The agent could not sign in. The gateway's Claude token needs renewing.",
-    "billing_error": "The agent's account has a billing problem.",
+    "rate_limit": "Claude Code hit its usage limit. It will continue when the limit resets; send a message then.",
+    "authentication_failed": "Claude Code could not sign in. The gateway's Claude token needs renewing.",
+    "billing_error": "Claude Code's account has a billing problem.",
 }
 
 
@@ -262,4 +262,4 @@ def _result_error(result: Any) -> str | None:
 
 
 def _assistant_error(kind: Any) -> str:
-    return ERRORS.get(str(kind), f"The agent reported an error: {kind}.")
+    return ERRORS.get(str(kind), f"Claude Code reported an error: {kind}.")
