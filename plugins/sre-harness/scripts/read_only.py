@@ -644,11 +644,64 @@ def changes_directory(command: str) -> bool:
     return False
 
 
+# --- when the directory is not known (homelabia#715) ------------------------------
+
+UNKNOWN_CWD = (
+    "the shell's directory is not known after an earlier command; write every path in full, or start the line with "
+    "cd to an absolute directory"
+)
+# Where a word that is not a file (grep's pattern) resolves when the directory is unknown: nowhere that exists.
+NOWHERE = Path("/nonexistent")
+# Programs none of whose short options names a file (sort -o and -T are refused already), so '-rn' is no path.
+PLAIN_OPTIONS = frozenset({"cat", "nl", "cut", "column", "head", "tail", "wc", "sort", "uniq", "stat"})
+# The options by which a program with an OPTION_VALUES entry reads a file that operands() does not return.
+_NAMES_A_FILE = {
+    "grep": _refusing("f", ("file", "exclude-from"), UNKNOWN_CWD),
+    "du": _refusing("X", ("exclude-from",), UNKNOWN_CWD),
+    "ls": _refusing(),
+}
+
+
+def _files_named(name: str, args: list[str]) -> list[str]:
+    """Every word of a call that may name a file. Errs towards naming too many: each must then be a full path."""
+    if name == "tr":
+        return []  # its operands are sets of characters; it reads only its input
+    if name == "sed":
+        return sed_scripts(args)[1]
+    if name in OPTION_VALUES:
+        return operands(name, args)
+    found: list[str] = []
+    previous, ended = "", False
+    for arg in args:
+        count = name in ("head", "tail") and previous in ("-n", "-c") and arg.isdigit()
+        if ended or arg == "-" or not arg.startswith("-"):
+            if not count and not (name == "date" and arg.startswith("+")):
+                found.append(arg)
+        elif arg == "--":
+            ended = True
+        elif arg.startswith("--") or name not in PLAIN_OPTIONS:
+            found += _candidates(Word(arg), False)
+        previous = "" if count or ended else arg
+    return found
+
+
+def _needs_directory(name: str, args: list[str], home: Path) -> str | None:
+    """Why what a call reads depends on the directory it runs in, or None: every file it names is a full path."""
+    if name in OPTION_VALUES:
+        problem = _NAMES_A_FILE[name](args)
+        if problem:
+            return problem
+        if not operands(name, args) and (name != "grep" or READS_OWN_DIRECTORY[name](args)):
+            return UNKNOWN_CWD
+    named = [word for word in _files_named(name, args) if word != "-"]
+    return None if all(os.path.isabs(_home(word, home)) for word in named) else UNKNOWN_CWD
+
+
 # --- the judge ----------------------------------------------------------------
 
 
-def _segment(policy: tool_policy.Policy, words: list[Word], base: Path) -> str | None:
-    """Why one simple command is not read-only, or None."""
+def _segment(policy: tool_policy.Policy, words: list[Word], base: Path | None) -> str | None:  # noqa: PLR0911  pylint: disable=too-many-return-statements
+    """Why one simple command is not read-only, or None. base is None when the shell's directory is not known."""
     name = words[0]
     if name.quoted or name.glob or name.text not in PROGRAMS:
         return f"'{name.text}' is not on the read-only list"
@@ -661,6 +714,10 @@ def _segment(policy: tool_policy.Policy, words: list[Word], base: Path) -> str |
     if name.text == "git":
         # git reads the whole work tree: the tree is checked, and its paths resolve from -C.
         directory, after, _why = git_parts(args)
+        if base is None:
+            if directory is None or not os.path.isabs(_home(directory, policy.home)):
+                return UNKNOWN_CWD
+            base = NOWHERE
         target = base if directory is None else _resolve(directory, base, policy.home)
         problem = tool_policy.read_problem(policy, target, recursive=True)
         if problem:
@@ -668,6 +725,11 @@ def _segment(policy: tool_policy.Policy, words: list[Word], base: Path) -> str |
         base, rest = target, rest[len(rest) - len(after) :]
     if not spec.paths:
         return None
+    if base is None:
+        problem = _needs_directory(name.text, args, policy.home)
+        if problem:
+            return problem
+        base = NOWHERE
     recursive = spec.recursive(args)
     if name.text in READS_OWN_DIRECTORY and READS_OWN_DIRECTORY[name.text](args) and not operands(name.text, args):
         problem = tool_policy.read_problem(policy, base, recursive=True)
@@ -676,17 +738,11 @@ def _segment(policy: tool_policy.Policy, words: list[Word], base: Path) -> str |
     return _check_words(policy, rest, base, recursive)
 
 
-UNKNOWN_CWD = (
-    "the shell's directory is not known after an earlier cd; start the line with cd to an absolute directory, "
-    "or write every path in full and ask"
-)
-
-
 def judge(command: str, policy: tool_policy.Policy, cwd: Path | None) -> Verdict:  # noqa: PLR0911  pylint: disable=too-many-return-statements
     """Whether command only reads, and so may run without an approval; the reason says which rule decided.
 
-    cwd is the directory the shell is in, or None when it is not known (see changes_directory): then only a line
-    that starts with cd to an absolute directory, or to ~, can pass.
+    cwd is the directory the shell is in, or None when it is not known (see changes_directory): then a line
+    passes only if every file it names is a full path, or it starts with cd to an absolute directory or to ~.
     """
     try:
         segments = split(command)
@@ -711,8 +767,6 @@ def judge(command: str, policy: tool_policy.Policy, cwd: Path | None) -> Verdict
             base = target
             names.append("cd")
             continue
-        if base is None:
-            return Verdict(False, UNKNOWN_CWD)
         problem = _segment(policy, words, base)
         if problem:
             return Verdict(False, problem)

@@ -423,7 +423,6 @@ def test_review_fixes_keep_these_running_without_asking(policy, home, command):
 
 def test_an_unknown_directory_needs_a_cd_to_an_absolute_one(policy, home):
     assert not read_only.judge("cat notes.md", policy, None).read_only
-    assert not read_only.judge("uptime", policy, None).read_only
     assert not read_only.judge("cd site && cat notes.md", policy, None).read_only
     assert read_only.judge(f"cd {home}/site && cat notes.md", policy, None).read_only
     assert read_only.judge("cd ~/site && cat notes.md", policy, None).read_only
@@ -466,3 +465,122 @@ def test_operands_leave_out_options_values_and_the_pattern():
     assert not read_only.operands("grep", ["-rA1e", "TOKEN"])
     assert not read_only.operands("du", ["-d", "1"])
     assert read_only.operands("ls", ["-R", "--", "-odd"]) == ["-odd"]
+
+
+# --- the directory is unknown (homelabia#715) ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat {home}/site/notes.md",
+        "cat ~/site/notes.md",
+        "cat -n {home}/site/notes.md | head -60",
+        "cat {home}/site/none.md 2>/dev/null; ls {home}/site/catalog/",
+        "ls -la {home}/site/",
+        "ls {home}/site/*.md",
+        "head -n 20 {home}/site/notes.md | sort -rn | uniq -c | wc -l",
+        "tail -n5 {home}/site/notes.md",
+        "sed -n '1,80p' {home}/site/notes.md",
+        'grep -n "def close\\|phase" {home}/site/notes.md | head -80',
+        "grep -rn hello {home}/site/catalog {home}/site/*.md | head -60",
+        "grep -A 3 -e hello {home}/site/notes.md",
+        "cat {home}/site/notes.md | grep web | tr a b",
+        "du -sh {home}/site/catalog",
+        "git -C {home}/site log --oneline -5",
+        "date -u; date; echo ---; uptime; ps aux",
+        "date +%F",
+    ],
+)
+def test_full_paths_do_not_need_the_directory(policy, home, command):
+    result = read_only.judge(command.replace("{home}", str(home)), policy, None)
+    assert result.read_only, f"{command!r} was refused: {result.reason}"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat 3",
+        "cat -n 3",
+        "cat ./notes.md",
+        "cat -- -5",
+        "cat *",
+        "cat {home}/site/notes.md notes.md",
+        "cat {home}/site/notes.md | cat - notes.md",
+        "ls",
+        "ls -la",
+        "ls {home}/site; ls",
+        "du",
+        "du -sh",
+        "du -X names {home}/site",
+        "grep hello notes.md",
+        "grep -r hello",
+        "grep -d recurse hello",
+        "grep -f names {home}/site/notes.md",
+        "grep -fnames {home}/site/notes.md",
+        "grep -nf names {home}/site/notes.md",
+        "grep --file=names {home}/site/notes.md",
+        "grep --fil names {home}/site/notes.md",
+        "grep -r --exclude-from=names x {home}/site/catalog",
+        "grep -e -A 3 {home}/site/notes.md",
+        "sed -n 1p notes.md",
+        "sed -n -e 1p {home}/site/notes.md notes.md",
+        "sort --random-source=names -R {home}/site/notes.md",
+        "diff {home}/site/notes.md notes.md",
+        "diff --from-file=names {home}/site/notes.md",
+        "diff -Xnames {home}/site {home}/site",
+        "file notes.md",
+        "date -f names",
+        "date -fnames",
+        "date -r names",
+        "stat names",
+        "head -n 5 5",
+        "tail -c 3 -n 5 notes.md",
+        "git log",
+        "git -C site log",
+        # A full path is still checked against the deny rules.
+        "cat {home}/.ssh/id_ed25519",
+        "cat ~/.ssh/id_ed25519",
+        "cat {home}/site/innocent",
+        "grep -r x {home}/leaky",
+        "ls {home}/site/keys",
+        "git -C {home}/leaky status",
+        # And a change is still a change.
+        "rm {home}/site/notes.md",
+        "cat {home}/site/notes.md > {home}/site/x",
+    ],
+)
+def test_an_unknown_directory_still_asks_for_anything_that_could_depend_on_it(policy, home, command):
+    result = read_only.judge(command.replace("{home}", str(home)), policy, None)
+    assert not result.read_only, f"{command!r} was allowed"
+
+
+# The reads that a responder had to approve while closing drill catalog-206, as they were asked.
+DRILL_PLUGIN = "/opt/sre-harness/plugin"
+DRILL_HOME = "/var/lib/sre-harness/gateway"
+DRILL_SITE = f"{DRILL_HOME}/example/site"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"ls {DRILL_PLUGIN}/skills/site-check/references/",
+        f"cat {DRILL_SITE}/site.yaml",
+        f"ls {DRILL_SITE}/procedures/",
+        f"ls -la {DRILL_SITE}/",
+        f"cat {DRILL_SITE}/procedures/README.md",
+        f"cat {DRILL_SITE}/procedures/comms.md",
+        f'grep -n "def cmd_close\\|def close\\|--services\\|phase" {DRILL_PLUGIN}/scripts/incident.py | head -80',
+        f"cat {DRILL_SITE}/tiers.yaml",
+        f"cat {DRILL_SITE}/procedures/review-pir.md",
+        f"cat {DRILL_SITE}/audit/catalog-206.charts.md 2>/dev/null; ls {DRILL_SITE}/audit/",
+        f"cat {DRILL_SITE}/audit/README.md",
+        f'grep -rn "drill" {DRILL_PLUGIN}/CONTEXT.md {DRILL_PLUGIN}/docs/*.md | head -60',
+        f"cat {DRILL_PLUGIN}/skills/start-incident/references/incident-record.md",
+        f'grep -rn "drill" {DRILL_PLUGIN}/skills/ {DRILL_PLUGIN}/CONTEXT.md | head -60',
+    ],
+)
+def test_the_reads_of_a_drill_close_out_run_without_asking(command):
+    rules = tool_policy.Policy.from_rules(chat_policy.rules({}, SCRIPTS), home=Path(DRILL_HOME))
+    result = read_only.judge(command, rules, None)
+    assert result.read_only, result.reason

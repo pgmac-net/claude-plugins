@@ -6,11 +6,13 @@ import json
 
 import pytest
 
-from fakes import settle
+from fakes import FakeDriver, settle
 from sre_gateway import harness
-from sre_gateway.agent import ToolCall, ToolOutput
+from sre_gateway.agent import SdkDriver, ToolCall, ToolOutput
 from sre_gateway.auto_approve import LINE_LIMIT, ReadOnlyRules, ran_line
 from sre_gateway.chat import Incoming
+from sre_gateway.opencode import OpenCodeDriver
+from sre_gateway.pi import PiDriver
 from sre_gateway.security import SECURITY
 from test_commands import started  # pylint: disable=wrong-import-order
 from test_gateway import OWNER, TOKEN, opened, write_incident  # pylint: disable=wrong-import-order
@@ -183,7 +185,7 @@ async def test_after_a_call_that_moves_the_shell_a_relative_read_asks(state, rul
     await gateway.on_message(Incoming(session.conv.channel, OWNER, "look", "50.0"))
     await settle()
     assert len(chat.approvals) == 1, "the shell may be anywhere: a relative path cannot be judged"
-    assert session.shell_cwd is None
+    assert session.shell_dir is None
     await gateway.shutdown()
 
 
@@ -213,3 +215,64 @@ async def test_a_started_agent_is_back_in_the_site_root(state, rules):
     gateway, _chat, _t, _records, session, _log = await opened(state, [], read_only=rules)
     assert session.shell_cwd == rules.cwd
     await gateway.shutdown()
+
+
+# --- what makes the directory unknown (homelabia#715) ---------------------------------
+
+COMMENTED = "cat notes.md  # read-only: what the previous agent did"
+
+
+def refused(command, call_id):
+    """A call with no description: refused before anyone is asked, so it never runs."""
+    return ("ask", "Bash", {"command": command}, call_id)
+
+
+async def reads_after(state, rules, *before):
+    gateway, chat, _t, _records, session, log = await opened(state, [[*before, ask(READ, "t-r")]], read_only=rules)
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "look", "50.0"))
+    await settle()
+    return gateway, chat, session, log
+
+
+@pytest.mark.parametrize("command", [COMMENTED, "cd /tmp && touch x"])
+@pytest.mark.parametrize("reported", ["before", "after", "never"])
+async def test_a_refused_call_moves_nothing(state, rules, command, reported):
+    """Claude Code reports a call beside its permission request, in either order."""
+    call = ToolCall("t-x", "Bash", {"command": command})
+    events = {
+        "before": [call, refused(command, "t-x")],
+        "after": [refused(command, "t-x"), call],
+        "never": [refused(command, "t-x")],
+    }[reported]
+    gateway, chat, session, log = await reads_after(state, rules, *events)
+    assert [answer.allow for answer in log["answers"]] == [False, True]
+    assert chat.approvals == [] and session.shell_dir == rules.cwd
+    await gateway.shutdown()
+
+
+async def test_a_refused_call_does_not_hide_an_earlier_move(state, rules):
+    moved = ToolCall("t-c", "Bash", {"command": "cd /tmp && touch x"})
+    gateway, chat, session, _log = await reads_after(state, rules, moved, refused(COMMENTED, "t-x"))
+    assert len(chat.approvals) == 1 and session.shell_dir is None
+    await gateway.shutdown()
+
+
+async def test_a_call_waiting_for_an_answer_may_still_move_the_shell(state, rules):
+    gateway, chat, _t, _records, session, _log = await opened(state, [[ask("cd /tmp && touch x")]], read_only=rules)
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "look", "50.0"))
+    await settle()
+    assert len(chat.approvals) == 1 and session.shell_dir is None
+    await gateway.shutdown()
+
+
+async def test_an_agent_with_a_new_shell_for_each_call_is_always_in_the_site_root(state, rules, monkeypatch):
+    monkeypatch.setattr(FakeDriver, "fresh_shell", True, raising=False)
+    moved = ToolCall("t-c", "Bash", {"command": "cd /tmp && touch x"})
+    gateway, chat, session, _log = await reads_after(state, rules, moved)
+    assert chat.approvals == [] and session.shell_dir == rules.cwd
+    await gateway.shutdown()
+
+
+def test_only_opencode_go_says_its_shell_is_new_each_time():
+    assert OpenCodeDriver.fresh_shell
+    assert not getattr(SdkDriver, "fresh_shell", False) and not getattr(PiDriver, "fresh_shell", False)

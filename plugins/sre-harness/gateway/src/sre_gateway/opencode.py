@@ -147,6 +147,9 @@ def _usage_cost(usage: Any) -> float:
 class OpenCodeDriver:  # pylint: disable=too-many-instance-attributes
     """Runs one direct OpenCode Go conversation behind the gateway's AgentDriver interface."""
 
+    # direct_tools starts a new bash in the site root for every command, so no command can move the next one.
+    fresh_shell = True
+
     def __init__(  # noqa: PLR0913  pylint: disable=too-many-arguments
         self,
         setup: OpenCodeSetup,
