@@ -120,8 +120,9 @@ class LimitWarningsMixin:
 
     settings: Settings
     chat: Any
-    models: ModelChoice | None
-    limits: dict[str, Limit]
+    # BackupMixin's: each agent's models, and what its turns reported of its limits.
+    choice_of: Callable[[str], ModelChoice | None]
+    limits_of: Callable[[str], dict[str, Limit]]
     limit_warnings: LimitWarnings
     _stopping: bool
     _limit_task: asyncio.Task | None = None
@@ -140,21 +141,28 @@ class LimitWarningsMixin:
 
     async def _run_limit_checks(self) -> None:
         while self._limit_checks:
-            sessions = [s for s in self._limit_checks if s is not None]
+            # Each agent has its own account; work with no conversation is the gateway's own agent's.
+            by_agent: dict[str, list[Session]] = {}
+            for session in self._limit_checks:
+                found = by_agent.setdefault((session.driver_agent if session else "") or self.settings.agent, [])
+                if session is not None:
+                    found.append(session)
             self._limit_checks.clear()
-            try:
-                await self._warn_of_limits(sessions)
-            except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
-                log.warning("could not check the account's limits: %s", type(exc).__name__)
+            for agent, sessions in by_agent.items():
+                try:
+                    await self._warn_of_limits(agent, sessions)
+                except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
+                    log.warning("could not check the account's limits: %s", type(exc).__name__)
 
-    async def _warn_of_limits(self, sessions: list[Session]) -> None:
-        if self.models is not None and self.models.reads_limits:
-            limits = await self.models.limits()
+    async def _warn_of_limits(self, agent: str, sessions: list[Session]) -> None:
+        choice = self.choice_of(agent)
+        if choice is not None and choice.reads_limits:
+            limits = await choice.limits()
             if limits is None:
                 return  # logged where it was read
         else:
-            limits = list(self.limits.values())
-        agent, before = self.settings.agent, json.dumps(self.limit_warnings.sent, sort_keys=True)
+            limits = list(self.limits_of(agent).values())
+        before = json.dumps(self.limit_warnings.sent, sort_keys=True)
         for limit in self.limit_warnings.due(agent, limits, time.time()):
             text = warning_text(agent, limit)
             places = [Place(self.settings.hub), *self._incident_places(sessions)]

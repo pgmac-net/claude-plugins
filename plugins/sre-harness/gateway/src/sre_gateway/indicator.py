@@ -25,7 +25,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from sre_gateway.chat import ApprovalView, ChatAdapter, Place, Posted, SharedImage
+from sre_gateway.chat import ApprovalView, ChatAdapter, Menu, Place, Posted, SharedImage
 
 log = logging.getLogger(__name__)
 
@@ -278,6 +278,16 @@ class IndicatedChat:
         await indicator.before_post()
         try:
             return await self._chat.post_approval(place, view)
+        finally:
+            await indicator.after_post()
+
+    async def post_offer(self, place: Place, menu: Menu) -> Posted:
+        indicator = self._at(place)
+        if indicator is None:
+            return await self._chat.post_offer(place, menu)
+        await indicator.before_post()
+        try:
+            return await self._chat.post_offer(place, menu)
         finally:
             await indicator.after_post()
 

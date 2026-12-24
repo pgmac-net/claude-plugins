@@ -38,7 +38,7 @@ Record a refusal the same way with `--kind denial`. An approval record is your s
 - a `denial` with `outcome: refused` and no approver for every call the triage-only policy refused;
 - one `policy_change` (`triage-only` to `chat`, who, and a link to their message) when a responder first speaks.
 
-**In any gateway conversation**, a `model_change` records each change of the conversation's model: from, to, the cause (`responder`, `failover` or `stale`), who for a responder's, and for a failover the provider's error, redacted (ADR 0041).
+**In any gateway conversation**, a `model_change` records each change of the conversation's model: from, to, the cause (`responder`, `failover` or `stale`), who for a responder's, and for a failover the provider's error, redacted (ADR 0041). A move to or from the backup agent also names the agents, as `from_agent` and `to_agent`: the work before and after it was done by different agents, and the second had none of the first's conversation (ADR 0043).
 
 A promoted incident's log starts with a `promoted_from` record, naming the triage's log and its head hash. `audit.py commit` commits both logs together. If the triage's log was committed earlier and `gc` has cleared its local state, only the promoted incident's log is committed, and only after the triage's log on the default branch is checked against that head hash. `promote` sets the triage issue's phase to `Resolved`, so attaching to it later does not start capture.
 

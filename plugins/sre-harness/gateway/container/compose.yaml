@@ -83,6 +83,12 @@ services:
       SRE_GATEWAY_MCP_CONFIG: /etc/sre-gateway/mcp.json
       SRE_GATEWAY_AGENT: ${SRE_GATEWAY_AGENT:-claude-code}
       SRE_GATEWAY_MODEL: ${SRE_GATEWAY_MODEL:-}
+      # What '/incident model' may choose, and the failover order (ADR 0041).
+      SRE_GATEWAY_MODELS: ${SRE_GATEWAY_MODELS:-}
+      SRE_GATEWAY_FALLBACK_MODELS: ${SRE_GATEWAY_FALLBACK_MODELS:-}
+      # The agent an incident can be moved to, as claude-code/<model>, and its models (ADR 0043).
+      SRE_GATEWAY_BACKUP: ${SRE_GATEWAY_BACKUP:-}
+      SRE_GATEWAY_BACKUP_MODELS: ${SRE_GATEWAY_BACKUP_MODELS:-}
       GRAFANA_URL: ${SRE_GRAFANA_URL:-}
       SRE_GIT_NAME: ${SRE_GIT_NAME:-sre-harness}
       SRE_GIT_EMAIL: ${SRE_GIT_EMAIL:-sre-harness@users.noreply.github.com}

@@ -377,8 +377,8 @@ The one agent a chat gateway runs for every session: Claude Code, Pi, or the dir
 _Avoid_: Backend, engine, runtime
 
 **Incident model**:
-The model one conversation's agent runs on, within the gateway agent: the gateway default, or one a responder chose with `/incident model` or failover moved it to. Kept on the conversation's record; a change applies from the agent's next turn (ADR 0041).
-_Avoid_: Agent (the agent stays the same), engine, LLM
+The model one conversation's agent runs on, within the agent it runs on: the gateway default, or one a responder chose with `/incident model` or failover moved it to. Kept on the conversation's record; a change applies from the agent's next turn (ADR 0041).
+_Avoid_: Agent (which changes only by a move to the backup agent), engine, LLM
 
 **Limit warning**:
 The gateway's message that a usage limit of the agent's account has passed 80% or 95%, sent once per level until that limit resets, to the main channel and the incident where it was found.
@@ -390,7 +390,15 @@ _Avoid_: Approved models (nothing is approved per call), whitelist
 
 **Fallback model**:
 A model a conversation moves to when its own failed through the model's fault, not the account's, taken in the order of `SRE_GATEWAY_FALLBACK_MODELS`. The move is kept, like a responder's choice.
-_Avoid_: Backup model, retry model
+_Avoid_: Backup model (the backup is another agent), retry model
+
+**Backup agent**:
+A second agent, with its own account, that a responder can move an open incident to: from the offer posted when the gateway agent's provider fails, or with `/incident model` at any time. Set with `SRE_GATEWAY_BACKUP`; the gateway never moves an incident by itself (ADR 0043).
+_Avoid_: Failover agent, fallback agent (a fallback is a model, and automatic)
+
+**Takeover**:
+The start of an agent on a conversation another agent ran until then. It has none of the history, so its first message points it at the incident's record, timeline and audit log.
+_Avoid_: Handover (a timeline entry between people), resume (the same agent, with its history)
 
 **Direct OpenCode Go agent**:
 The gateway's own non-terminal agent: it calls OpenCode Go's OpenAI-compatible Chat Completions API directly, runs the model's tool calls through the strict matcher, approvals and audit hook, and keeps its conversation history in the gateway state directory (ADR 0034).

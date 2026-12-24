@@ -18,6 +18,7 @@ from sre_gateway.chat import (
     FileRef,
     FileUnavailable,
     ImageRefused,
+    Menu,
     NameTaken,
     Place,
     Posted,
@@ -112,6 +113,18 @@ class FakeChat:  # pylint: disable=too-many-instance-attributes,too-many-public-
         posted = Posted(place.channel, self._next())
         self.approvals.append((place, view, posted))
         self.timeline.append(("approval", view.tool, place))
+        return posted
+
+    # Offers posted (homelabia#668): (place, menu, message); refuse_offer makes posting one fail.
+    offers: list[tuple[Place, Menu, Posted]] = field(default_factory=list)
+    refuse_offer: bool = False
+
+    async def post_offer(self, place: Place, menu: Menu) -> Posted:
+        if self.refuse_offer:
+            raise RuntimeError("platform error")
+        posted = Posted(place.channel, self._next())
+        self.offers.append((place, menu, posted))
+        self.timeline.append(("offer", menu.text, place))
         return posted
 
     async def close_approval(self, posted: Posted, view: ApprovalView, outcome: str) -> None:

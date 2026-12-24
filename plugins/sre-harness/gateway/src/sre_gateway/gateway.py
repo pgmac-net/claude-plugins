@@ -29,6 +29,7 @@ from sre_gateway.agent import (
     ToolOutput,
     TurnEnd,
 )
+from sre_gateway.agent_backup import Backup, BackupMixin
 from sre_gateway.approvals import ApprovalBroker, Decision, Recorder
 from sre_gateway.auto_approve import AutoApproveMixin
 from sre_gateway.busy import BusyMixin
@@ -76,6 +77,7 @@ PolicyRecorder = Callable[[PolicyChange], None]
 class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     CommandsMixin,
     ModelMixin,
+    BackupMixin,
     limit_warnings.LimitWarningsMixin,
     SecurityMixin,
     StalledMixin,
@@ -85,7 +87,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     BusyMixin,
     AutoApproveMixin,
 ):  # pylint: disable=too-many-instance-attributes
-    def __init__(  # noqa: PLR0913  pylint: disable=too-many-arguments
+    def __init__(  # noqa: PLR0913  # pylint: disable=too-many-arguments,too-many-locals
         self,
         settings: Settings,
         *,
@@ -102,6 +104,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         draw_timeline: timeline_image.Drawer | None = None,
         models: ModelChoice | None = None,
         record_model: ModelRecorder | None = None,
+        backup: Backup | None = None,
     ):
         self.settings = settings
         # Every post goes through the indicators, so the working line stays last and typing clears first.
@@ -115,6 +118,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         # Each conversation's model (homelabia#657): the choice, the audit of changes, the account's limits.
         self.models = models
         self._record_model = record_model
+        self.backup = backup  # the agent a conversation can be moved to (homelabia#668)
         self.limits: dict[str, Limit] = {}
         self.limit_warnings = limit_warnings.LimitWarnings.load(settings.state_dir / limit_warnings.FILE)
         self._limit_checks = []
@@ -679,12 +683,11 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         finally:
             self._waiting -= 1
             session.waiting = False
-        if session.conv.reset_for_agent(self.settings.agent):
-            log.info("session belonged to another agent; starting a fresh %s session", self.settings.agent)
-            self._save()
+        self.start_afresh(session)
         triage = session.conv.triage_token if session.conv.policy == TRIAGE else None
         model = await self.model_for_start(session)
-        driver = self._driver_factory(
+        agent, factory = self.agent_of(session), self.factory_for(session)
+        driver = factory(
             lambda tool, data, call_id: self._ask(session, tool, data, call_id),
             triage,
             question=session.question,
@@ -701,10 +704,10 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             self.note_turn(session.last_problem)
             await self.chat.post(session.place, self._scrub(f"The agent did not start: {type(exc).__name__}: {exc}"))
             return False
-        session.driver, session.driver_model = driver, model
+        session.driver, session.driver_model, session.driver_agent = driver, model, agent
         # A started agent's shell is in the site root, wherever an earlier agent's was.
         session.shell_cwd = self.settings.read_only.cwd if self.settings.read_only else None
-        session.conv.remember_session(driver.session_id, self.settings.agent)
+        session.conv.remember_session(driver.session_id, session.driver_agent)
         self._save()
         session.idle_since = time.monotonic()
         self._live += 1
@@ -715,7 +718,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         driver, session.driver = session.driver, None
         if driver is None:
             return
-        session.conv.remember_session(driver.session_id, self.settings.agent)
+        session.conv.remember_session(driver.session_id, session.driver_agent)
         await driver.stop()
         self._live -= 1
         self._slots.release()
@@ -764,9 +767,9 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
                 return
             await self._on_tool_output(session, event)
         elif isinstance(event, Limit):
-            self.note_limit(event)
+            self.note_limit(event, session)
         elif isinstance(event, TurnEnd):
-            session.conv.remember_session(event.session_id, self.settings.agent)
+            session.conv.remember_session(event.session_id, session.driver_agent)
             self.note_usage(session, event)
             self.note_end(session, event.error)
             if event.error:

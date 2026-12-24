@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from sre_gateway.models import Limit, model_failure
+from sre_gateway.models import Limit, model_failure, provider_failure
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +53,9 @@ class TurnEnd:
     tokens_out: int | None = None
     # The turn failed because of its model, not the account, so another model may succeed (ADR 0041).
     model_failed: bool = False
+    # The turn failed because the provider did not serve it: an outage, sign-in, a limit or billing. Another
+    # agent may succeed (homelabia#668, ADR 0043).
+    provider_failed: bool = False
 
 
 Event = Text | ToolCall | ToolOutput | Notice | TurnEnd | Limit
@@ -115,6 +118,8 @@ class SdkDriver:
         self.session_id: str | None = None
         # The CLI reports its cost as a running total for the connection: each turn's is the difference.
         self._cost_so_far = 0.0
+        # The CLI named an account fault in this turn (one of ERRORS).
+        self._account_fault = False
 
     async def _can_use_tool(self, tool: str, tool_input: dict[str, Any], context: Any) -> Any:
         # Imported here so tests that never start a real agent do not need the SDK's CLI.
@@ -143,6 +148,7 @@ class SdkDriver:
     async def turn(self, message: str) -> AsyncIterator[Event]:
         if self._client is None:
             raise RuntimeError("the agent session is not started")
+        self._account_fault = False
         try:
             await self._client.query(message)
             async for item in self._client.receive_response():
@@ -174,6 +180,7 @@ class SdkDriver:
             self.session_id = item.data.get("session_id") or self.session_id
         elif isinstance(item, AssistantMessage):
             if getattr(item, "error", None):
+                self._account_fault = self._account_fault or str(item.error) in ERRORS
                 events.append(Notice(_assistant_error(item.error)))
             for block in item.content:
                 if isinstance(block, TextBlock) and block.text.strip():
@@ -208,14 +215,15 @@ class SdkDriver:
             int(usage.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
         )
         tokens_out = int(usage.get("output_tokens") or 0)
-        failed = bool(error) and model_failure(getattr(result, "api_error_status", None), error)
+        status = getattr(result, "api_error_status", None)
         return TurnEnd(
             self.session_id,
             error,
             cost,
             tokens_in if usage else None,
             tokens_out if usage else None,
-            model_failed=failed,
+            model_failed=bool(error) and model_failure(status, error),
+            provider_failed=bool(error) and (self._account_fault or provider_failure(status, error)),
         )
 
     async def stop(self) -> None:

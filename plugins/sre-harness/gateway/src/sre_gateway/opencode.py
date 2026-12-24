@@ -23,7 +23,7 @@ import aiohttp
 from sre_gateway import direct_tools, harness
 from sre_gateway.agent import AskPermission, Event, Notice, Text, ToolCall, ToolOutput, TurnEnd
 from sre_gateway.direct_tools import AuditRecorder, DirectToolbox, MCPManager, ToolEnv
-from sre_gateway.models import model_failure
+from sre_gateway.models import model_failure, provider_failure
 from sre_gateway.store import write_private
 
 log = logging.getLogger(__name__)
@@ -385,6 +385,8 @@ class OpenCodeDriver:  # pylint: disable=too-many-instance-attributes
                 tokens_in=tokens[0] if tokens else None,
                 tokens_out=tokens[1] if tokens else None,
                 model_failed=model_failure(exc.status, str(exc)),
+                # No status: the API was not reached, or what it sent was not an answer.
+                provider_failed=exc.status is None or provider_failure(exc.status, str(exc)),
             )
         except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
             log.exception("direct agent turn failed")

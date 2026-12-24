@@ -69,6 +69,8 @@ class Menu:
     placeholder: str
     target: str
     choices: tuple[Choice, ...]
+    # A button for one choice, beside the select: an offer posted to a conversation (homelabia#668).
+    button: Choice | None = None
 
 
 @dataclass(frozen=True)
@@ -153,6 +155,9 @@ class ChatAdapter(Protocol):  # pylint: disable=too-many-public-methods
     async def permalink(self, posted: Posted) -> str | None: ...
 
     async def post_approval(self, place: Place, view: ApprovalView) -> Posted: ...
+
+    async def post_offer(self, place: Place, menu: Menu) -> Posted:
+        """Post a menu for everyone in a conversation; 'update' with plain text closes it."""
 
     async def close_approval(self, posted: Posted, view: ApprovalView, outcome: str) -> None:
         """Replace the request's buttons with its outcome, so it cannot be answered again."""

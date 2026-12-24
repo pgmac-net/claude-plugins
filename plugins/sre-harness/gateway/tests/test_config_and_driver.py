@@ -324,7 +324,7 @@ def test_sdk_messages_become_events():
     limited = AssistantMessage([], "m", error="rate_limit")
     assert isinstance(driver._events(limited)[0], Notice)
     result = ResultMessage("error_max_turns", 1, 1, True, 3, "s-2", total_cost_usd=0.01)
-    assert driver._events(result) == [TurnEnd("s-2", "error_max_turns", 0.01)]
+    assert driver._events(result) == [TurnEnd("s-2", "error_max_turns", 0.01, provider_failed=True)]
     auth = ResultMessage("success", 1, 1, True, 1, "s-2", api_error_status=401)
     assert driver._events(auth)[0].error == "API error 401"
     failed = ResultMessage("success", 1, 1, True, 1, "s-2")

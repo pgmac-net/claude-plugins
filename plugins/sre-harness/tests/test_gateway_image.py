@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -136,6 +137,34 @@ def test_only_the_selected_agents_model_key_is_read():
     assert "claude-code) load claude-oauth-token CLAUDE_CODE_OAUTH_TOKEN ;;" in text
     assert "opencode-go) load opencode-api-key OPENCODE_API_KEY ;;" in text
     assert not re.search(r"^load (claude-oauth-token|opencode-api-key)", text, re.MULTILINE)
+
+
+def loaded_keys(tmp_path: Path, **env: str) -> set[str]:
+    """Which model keys the entrypoint's own lines export, run with fake secrets."""
+    for name in ("claude-oauth-token", "opencode-api-key"):
+        (tmp_path / name).write_text("fake", encoding="utf-8")
+    text = entrypoint()
+    script = text[: text.index("unset value")] + "\nenv\n"
+    base = {"PATH": "/usr/bin:/bin", "SRE_HARNESS_SECRETS_DIR": str(tmp_path)}
+    done = subprocess.run(["sh", "-c", script], env={**base, **env}, capture_output=True, text=True, check=True)
+    names = {line.split("=", 1)[0] for line in done.stdout.splitlines()}
+    return names & {"CLAUDE_CODE_OAUTH_TOKEN", "OPENCODE_API_KEY"}
+
+
+def test_the_backup_agents_key_is_read_only_with_a_backup(tmp_path):
+    """homelabia#668, ADR 0043."""
+    agent = {"SRE_GATEWAY_AGENT": "opencode-go"}
+    assert loaded_keys(tmp_path, **agent) == {"OPENCODE_API_KEY"}
+    assert loaded_keys(tmp_path, **agent, SRE_GATEWAY_BACKUP="") == {"OPENCODE_API_KEY"}
+    both = loaded_keys(tmp_path, **agent, SRE_GATEWAY_BACKUP="claude-code/sonnet")
+    assert both == {"OPENCODE_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}
+
+
+def test_compose_passes_every_model_setting():
+    """A setting compose does not name never reaches the gateway, whatever .env says."""
+    environment = compose()["services"]["gateway"]["environment"]
+    for name in ("AGENT", "MODEL", "MODELS", "FALLBACK_MODELS", "BACKUP", "BACKUP_MODELS"):
+        assert f"SRE_GATEWAY_{name}" in environment, name
 
 
 def test_the_entrypoint_checks_before_it_starts():

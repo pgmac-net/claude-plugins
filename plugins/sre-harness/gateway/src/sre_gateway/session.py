@@ -77,6 +77,8 @@ class Session:  # pylint: disable=too-many-instance-attributes
     qlog: questions.QuestionLog | None = None
     # The model the running agent was started on (None: the default), and how the turn under way ended.
     driver_model: str | None = None
+    # Which agent the running driver is, so its session is recorded as its own even after a move.
+    driver_agent: str = ""
     last_end: TurnEnd | None = None
 
     @property

@@ -30,9 +30,12 @@ from sre_gateway import (
     timeline_image,
 )
 from sre_gateway.agent import AskPermission, SdkDriver
+from sre_gateway.agent_backup import Backup, backup_models
 from sre_gateway.approvals import Decision
 from sre_gateway.auto_approve import ReadOnlyRules
 from sre_gateway.config import (
+    BACKUP_AGENT,
+    CLAUDE_TOKEN_ENV,
     MODEL_ENV,
     OPENCODE_BASE_URL_ENV,
     OPENCODE_KEY_ENV,
@@ -108,6 +111,8 @@ def agent_options(  # noqa: PLR0913  pylint: disable=too-many-arguments
         },
         # A triage-only session carries its token: the harness scripts let it write only to the record it opened.
         "env": {
+            # A backup agent's own token: it is not in the gateway's environment (ADR 0043).
+            **({CLAUDE_TOKEN_ENV: config.claude_token} if config.claude_token else {}),
             "SRE_HARNESS_SITE": str(config.site_root),
             # One current-incident pointer serves every session: chat sessions must name their incident.
             harness.sre_common.NO_CURRENT_ENV: "1",
@@ -298,6 +303,47 @@ def opencode_go_driver_factory(config: Config) -> Callable[..., opencode.OpenCod
     return make
 
 
+def claude_driver_factory(config: Config) -> Callable[..., SdkDriver]:
+    """A factory for Claude Code sessions."""
+
+    def make(  # noqa: PLR0913, PLR0917  # pylint: disable=too-many-arguments,too-many-positional-arguments
+        ask: AskPermission,
+        triage: str | None,
+        question: bool = False,
+        security: str | None = None,
+        private: bool = False,
+        model: str | None = None,
+    ) -> SdkDriver:
+        return SdkDriver(
+            lambda resume, can_use: agent_options(
+                config,
+                resume,
+                can_use,
+                triage=triage,
+                question=question,
+                security=security,
+                private=private,
+                model=model,
+            ),
+            ask,
+        )
+
+    return make
+
+
+def build_backup(config: Config) -> Backup | None:
+    """The agent a conversation can be moved to, if one is configured (homelabia#668, ADR 0043)."""
+    if not config.backup_model:
+        return None
+    claude = dataclasses.replace(config, agent=BACKUP_AGENT, model=config.backup_model)
+    return Backup(
+        BACKUP_AGENT,
+        backup_models(BACKUP_AGENT, config.backup_model, config.backup_models),
+        claude_driver_factory(claude),
+        None if config.claude_token else f"no Claude credential ({CLAUDE_TOKEN_ENV})",
+    )
+
+
 def record(decision: Decision) -> None:
     """Write an approver's decision to the incident's audit log."""
     harness.audit.record_chat_decision(
@@ -358,36 +404,16 @@ def build(config: Config) -> Gateway:
     extra = {**harness.secret_file_values(dict(os.environ)), **config.tokens}
     if config.runner_auth:
         extra["runner_password"] = config.runner_auth[1]
+    if config.claude_token:
+        extra["claude_token"] = config.claude_token
     secrets = harness.outbound_secrets(extra=extra, names=config.credential_names())
-
-    def sdk_factory(  # noqa: PLR0913, PLR0917  # pylint: disable=too-many-arguments,too-many-positional-arguments
-        ask: AskPermission,
-        triage: str | None,
-        question: bool = False,
-        security: str | None = None,
-        private: bool = False,
-        model: str | None = None,
-    ) -> SdkDriver:
-        return SdkDriver(
-            lambda resume, can_use: agent_options(
-                config,
-                resume,
-                can_use,
-                triage=triage,
-                question=question,
-                security=security,
-                private=private,
-                model=model,
-            ),
-            ask,
-        )
 
     if config.agent == "pi":
         driver_factory = pi_driver_factory(config)
     elif config.agent == "opencode-go":
         driver_factory = opencode_go_driver_factory(config)
     else:
-        driver_factory = sdk_factory
+        driver_factory = claude_driver_factory(config)
 
     settings = Settings(
         hub=config.hub,
@@ -426,6 +452,7 @@ def build(config: Config) -> Gateway:
         audit_closed=harness.audit_hook.is_closed,
         models=model_choice(config),
         record_model=harness.gateway_audit.record_model_change,
+        backup=build_backup(config),
     )
 
 
@@ -529,6 +556,8 @@ def main(argv: list[str] | None = None) -> int:
         choice = model_choice(config)
         allowed = ", ".join(choice.allowed) if choice.allowed else "the provider's list"
         detail += f"; models allowed: {allowed}; failover: {', '.join(choice.fallbacks) or 'off'}"
+        if config.backup_model:
+            detail += f"; backup agent: {build_backup(config).state()}"
         print(
             f"ok: site {config.doc['site']['name']}, {len(config.responders)} responder(s), "
             f"{len(config.approvers)} approver(s), runner {state}, security triage {security}, "

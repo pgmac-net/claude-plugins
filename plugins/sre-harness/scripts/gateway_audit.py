@@ -18,11 +18,12 @@ MODEL_CHANGE_CAUSES = ("responder", "failover", "stale")
 
 
 @dataclass(frozen=True)
-class ModelChange:
+class ModelChange:  # pylint: disable=too-many-instance-attributes
     """A chat gateway moving one conversation to another model (ADR 0041).
 
     'old' and 'new' are model names, None for the gateway default. 'by' names the responder, or is None when
-    the gateway moved it itself: on failover, or because the chosen model is no longer allowed.
+    the gateway moved it itself: on failover, or because the chosen model is no longer allowed. 'old_agent' and
+    'new_agent' are set only when the conversation moved to another agent (ADR 0043).
     """
 
     incident: str
@@ -32,6 +33,8 @@ class ModelChange:
     cause: str
     by: str | None
     reason: str | None = None
+    old_agent: str | None = None
+    new_agent: str | None = None
 
 
 def record_model_change(change: ModelChange) -> None:
@@ -48,4 +51,6 @@ def record_model_change(change: ModelChange) -> None:
     record = {"v": 1, "ts": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "event": "model_change"}
     record.update(incident=change.incident, session=change.session, capture="gateway", via="chat")
     record.update({"from": change.old, "to": change.new, "cause": change.cause, "by": change.by, "reason": reason})
+    if change.new_agent:
+        record.update({"from_agent": change.old_agent, "to_agent": change.new_agent})
     audit_hook.append(change.incident, record)

@@ -17,7 +17,7 @@ from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from slack_bolt.async_app import AsyncApp
 from slack_sdk.errors import SlackApiError
 
-from sre_gateway import heartbeat
+from sre_gateway import heartbeat, slack_menu
 from sre_gateway.chat import (
     AnswerRefused,
     ApprovalView,
@@ -32,13 +32,11 @@ from sre_gateway.chat import (
     Incoming,
     Menu,
     NameTaken,
-    Pick,
     Place,
     Posted,
     SharedImage,
     UploadRefused,
 )
-from sre_gateway.slack_menu import MENU_BLOCK, MENU_PICK, menu_blocks
 
 log = logging.getLogger(__name__)
 
@@ -774,19 +772,7 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods,too-many-instance
             await ack()
             await handler.on_click(Click(body["actions"][0]["value"], body["user"]["id"], "deny"))
 
-        @app.action(MENU_PICK)
-        async def _menu_pick(ack: Any, body: dict[str, Any], respond: Any) -> None:
-            await ack()
-            action = body["actions"][0]
-            block = str(action.get("block_id", ""))
-            if not block.startswith(MENU_BLOCK):
-                return
-            value = str((action.get("selected_option") or {}).get("value", ""))
-
-            async def answer(text: str) -> None:
-                await respond(text=escape(to_mrkdwn(text)), response_type="ephemeral", replace_original=True)
-
-            await handler.on_pick(Pick(body["user"]["id"], block[len(MENU_BLOCK) :], value, answer=answer))
+        slack_menu.register(app, handler, lambda text: escape(to_mrkdwn(text)))
 
         @app.action(DENY_REASON)
         async def _deny_reason(ack: Any, body: dict[str, Any]) -> None:
@@ -819,7 +805,7 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods,too-many-instance
                 raise AnswerRefused(f"Slack refused the answer ({reply.status_code})")
 
         async def choose(menu: Menu) -> None:
-            select = menu_blocks(menu)
+            select = slack_menu.menu_blocks(menu)
             text_blocks = self._markdown_blocks(menu.text) or []
             if select is None:
                 await answer(menu.text)
@@ -864,6 +850,15 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods,too-many-instance
                 raise
             self._note_refused(exc)
             reply = await self._client.chat_postMessage(**args)
+        return Posted(reply["channel"], reply["ts"])
+
+    async def post_offer(self, place: Place, menu: Menu) -> Posted:
+        actions, words = slack_menu.menu_blocks(menu), escape(to_mrkdwn(menu.text))
+        if actions is None:
+            raise ValueError("the offer does not fit Slack's limits")
+        said = [{"type": "section", "text": {"type": "mrkdwn", "text": words}}]
+        args = {"channel": place.channel, "thread_ts": place.thread, "text": words}
+        reply = await self._client.chat_postMessage(**args, blocks=[*said, *actions])
         return Posted(reply["channel"], reply["ts"])
 
     async def update(self, posted: Posted, text: str) -> None:

@@ -91,7 +91,8 @@ def incident_help(alerts: bool, security: bool) -> str:
     if security:
         lines.append("- `/incident drill security <owner/repo#N>`: practise a security triage on a drill issue.")
     lines += [
-        "- `/incident model [<model>|default]`: in an incident's channel, show its model and choose another. "
+        "- `/incident model [<model>|default]`: in an incident's channel, show its model and choose another, "
+        "or move it to the backup agent if there is one. "
         "Elsewhere, name it: `/incident model <id> [<model>]`.",
         "- `/incident usage [<id>]`: the tokens and cost an incident has used, by model.",
         "- `/incident status`: the same as `/sre status`.",
@@ -332,6 +333,8 @@ class CommandsMixin:
         sources["Cluster"] = reach
         # Read from the minter's token.json, never the token and never GitHub (ADR 0038).
         sources["GitHub"] = github_token.state(now=time.time())
+        if self.backup is not None:
+            sources["Backup agent"] = self.backup.state()
         return Health(
             version=harness.plugin_version(),
             uptime=time.time() - self.vitals.started,
