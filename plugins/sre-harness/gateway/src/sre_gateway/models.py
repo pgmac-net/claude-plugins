@@ -49,12 +49,26 @@ MODEL_FAULT = re.compile(
 )
 
 
+# A 429 is usually the account's, but providers also send one when the service itself is overloaded.
+OVERLOADED = re.compile(r"\boverloaded\b", re.IGNORECASE)
+ACCOUNT_LIMIT = re.compile(r"usage limit|rate.?limit|quota|billing|credit|too many requests", re.IGNORECASE)
+
+
+def overloaded(text: str | None) -> bool:
+    """Whether a provider said that it is overloaded, not that the account has reached a limit."""
+    words = text or ""
+    return bool(OVERLOADED.search(words)) and not ACCOUNT_LIMIT.search(words)
+
+
 def model_failure(status: int | None, text: str | None) -> bool:
     """Whether a failed turn is the model's fault, so another model may succeed.
 
-    Usage limits, rate limits and sign-in faults are the account's: they never fail over.
+    Usage limits, rate limits and sign-in faults are the account's: they never fail over. An overloaded service
+    is not, even when it answers 429.
     """
     words = text or ""
+    if status in (None, 429) and overloaded(words):
+        return True
     if status in (401, 402, 403, 429) or NOT_MODEL.search(words):
         return False
     if status is not None and (status in (404, 408, 529) or 500 <= status <= 599):

@@ -53,6 +53,8 @@ def listing(*ids: str):
         (None, "the API timed out after 180s"),
         (400, "HTTP 400: model glm-9 is not supported"),
         (None, "Unknown model: foo/bar"),
+        (429, "HTTP 429: The inference service is overloaded. Please try again later."),
+        (None, "429 the inference service is overloaded"),
     ],
 )
 def test_a_models_fault_fails_over(status, text):
@@ -63,6 +65,8 @@ def test_a_models_fault_fails_over(status, text):
     ("status", "text"),
     [
         (429, "HTTP 429: too many requests, model overloaded"),
+        (429, "HTTP 429: usage limit reached, service overloaded"),
+        (429, "HTTP 429"),
         (None, "The agent hit its usage limit. It will continue when the limit resets"),
         (None, "rate_limit_error from 503 upstream"),
         (401, "HTTP 401: unauthorized"),
