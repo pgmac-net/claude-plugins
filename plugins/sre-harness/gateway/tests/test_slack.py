@@ -7,8 +7,8 @@ import time
 import pytest
 from slack_sdk.errors import SlackApiError
 
-from sre_gateway import slack
-from sre_gateway.chat import ApprovalView, Place, Posted
+from sre_gateway import slack, slack_menu
+from sre_gateway.chat import ApprovalView, Choice, Menu, Place, Posted
 
 
 class RecordingClient:
@@ -589,3 +589,59 @@ async def test_the_fallback_view_is_one_markdown_block_sent_as_built():
     assert first["blocks"] == [{"type": "markdown", "text": built}] and first["unfurl_links"] is False
     assert second["blocks"] == [{"type": "markdown", "text": built + " more"}] and second["ts"] == "1.0"
     assert "<" not in first["text"].replace("&lt;", "")
+
+
+# --- the offer of the backup agent (homelabia#668) ---------------------------------------------------
+
+OFFER = Menu("**Down** <!channel>", "Or choose", "C1:None", (Choice("x/a", "x/a"),), Choice("x/a", "Continue"))
+
+
+async def test_an_offer_is_posted_escaped_with_its_button_and_closed_without_it():
+    chat = adapter()
+    posted = await chat.post_offer(Place("C1", "9.0"), OFFER)
+    call = chat._client.calls[0]  # pylint: disable=protected-access
+    assert (call["channel"], call["thread_ts"]) == ("C1", "9.0")
+    said, actions = call["blocks"]
+    assert "&lt;!channel&gt;" in said["text"]["text"] and "<!channel>" not in call["text"]
+    assert [e["type"] for e in actions["elements"]] == ["button", "static_select"]
+    await chat.update(posted, "moved")
+    _, edit = chat._client.calls[1]  # pylint: disable=protected-access
+    assert all(block["type"] != "actions" for block in edit["blocks"])
+
+
+class FakeApp:
+    def __init__(self):
+        self.actions = {}
+
+    def action(self, name):
+        return lambda function: self.actions.setdefault(name, function)
+
+
+@pytest.mark.parametrize(
+    ("action_id", "action", "replaces"),
+    [
+        (slack_menu.OFFER_BUTTON, {"value": "x/a"}, False),
+        (slack_menu.OFFER_PICK, {"selected_option": {"value": "x/a"}}, False),
+        (slack_menu.MENU_PICK, {"selected_option": {"value": "x/a"}}, True),
+    ],
+)
+async def test_a_pick_reaches_the_gateway_and_an_offer_is_never_replaced_by_an_answer(action_id, action, replaces):
+    picks, answers = [], []
+
+    class Taker:  # pylint: disable=too-few-public-methods
+        async def on_pick(self, pick):
+            picks.append(pick)
+            await pick.answer("done")
+
+    async def ack():
+        return None
+
+    async def respond(**kwargs):
+        answers.append(kwargs)
+
+    app = FakeApp()
+    slack_menu.register(app, Taker(), str)
+    body = {"user": {"id": "U1"}, "actions": [{**action, "block_id": slack_menu.MENU_BLOCK + "C1:None"}]}
+    await app.actions[action_id](ack, body, respond)
+    assert (picks[0].user, picks[0].target, picks[0].value) == ("U1", "C1:None", "x/a")
+    assert answers == [{"text": "done", "response_type": "ephemeral", "replace_original": replaces}]

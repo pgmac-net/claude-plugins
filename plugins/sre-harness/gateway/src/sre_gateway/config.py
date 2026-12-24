@@ -22,6 +22,11 @@ AGENT_ENV = "SRE_GATEWAY_AGENT"
 PI_ENV = "SRE_GATEWAY_PI"
 PI_HOME_ENV = "SRE_GATEWAY_PI_HOME"
 NAGIOS_MCP_ENV = "SRE_GATEWAY_NAGIOS_MCP"
+# The agent a conversation may be moved to when this one fails, as 'claude-code/<model>' (homelabia#668).
+BACKUP_ENV = "SRE_GATEWAY_BACKUP"
+BACKUP_MODELS_ENV = "SRE_GATEWAY_BACKUP_MODELS"
+BACKUP_AGENT = "claude-code"
+CLAUDE_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 - the variable's name
 OPENCODE_KEY_ENV = "OPENCODE_API_KEY"
 OPENCODE_BASE_URL_ENV = "SRE_GATEWAY_OPENCODE_BASE_URL"
 OPENCODE_TIMEOUT_ENV = "SRE_GATEWAY_OPENCODE_TIMEOUT"
@@ -74,6 +79,10 @@ class Config:  # pylint: disable=too-many-instance-attributes
     opencode_api_key: str = field(default="", repr=False)
     opencode_base_url: str = OPENCODE_DEFAULT_BASE_URL
     opencode_timeout: float = OPENCODE_DEFAULT_TIMEOUT
+    # The backup agent's model, None for no backup; the models it may run; its token, read only with a backup.
+    backup_model: str | None = None
+    backup_models: tuple[str, ...] = ()
+    claude_token: str = field(default="", repr=False)
 
     def nagios_base_url(self) -> str | None:
         """Nagios's base URL, from the runner's status URL: 'http://h/cgi-bin/statusjson.cgi' -> 'http://h/'."""
@@ -179,6 +188,24 @@ def _runner_auth(doc: dict[str, Any], env: dict[str, str], take_tokens: bool) ->
     return auth
 
 
+def _load_backup(config: Config, env: dict[str, str], take_tokens: bool) -> None:
+    """The backup agent's settings (ADR 0043). A missing token is no error here: the gateway runs without a backup."""
+    named = (env.get(BACKUP_ENV) or "").strip()
+    if not named:
+        return
+    agent, _, model = named.partition("/")
+    if agent != BACKUP_AGENT or not model or any(ch.isspace() for ch in model):
+        raise ConfigError(f"{BACKUP_ENV} must be {BACKUP_AGENT}/<model>")
+    if config.agent != "opencode-go":
+        raise ConfigError(f"{BACKUP_ENV} needs {AGENT_ENV}=opencode-go; no other agent can have a backup")
+    config.backup_model = model
+    config.backup_models = model_list(env.get(BACKUP_MODELS_ENV))
+    config.claude_token = env.get(CLAUDE_TOKEN_ENV, "").strip()
+    if take_tokens:
+        # Out of this environment, so the main agent's commands and MCP servers never inherit it.
+        os.environ.pop(CLAUDE_TOKEN_ENV, None)
+
+
 def load(env: dict[str, str] | None = None, take_tokens: bool = True) -> Config:  # noqa: PLR0912, PLR0914  # pylint: disable=too-many-locals,too-many-branches
     """Resolve and validate the site, read the chat section and the tokens.
 
@@ -248,4 +275,5 @@ def load(env: dict[str, str] | None = None, take_tokens: bool = True) -> Config:
                 config.opencode_timeout = float(env[OPENCODE_TIMEOUT_ENV])
             except ValueError as exc:
                 raise ConfigError(f"{OPENCODE_TIMEOUT_ENV} must be a number of seconds") from exc
+    _load_backup(config, env, take_tokens)
     return config

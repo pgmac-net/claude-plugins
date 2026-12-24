@@ -59,6 +59,12 @@ class Conversation:  # pylint: disable=too-many-instance-attributes  # a persist
     # the agent it belongs to; None runs the gateway default. Kept across restarts.
     model: str | None = None
     model_agent: str | None = None
+    # The agent this conversation was moved to (homelabia#668, ADR 0043); empty for the gateway's own.
+    agent: str = ""
+    # The agent now running has none of the conversation: its next message says so. Cleared by a turn that worked.
+    takeover: bool = False
+    # The open offer to continue on the backup agent, as [channel, message]; empty when there is none.
+    offer: list[str] = field(default_factory=list)
     # Tokens and cost by model: {model: {"in", "out", "cost", "turns"}}.
     usage: dict[str, dict[str, float]] = field(default_factory=dict)
 

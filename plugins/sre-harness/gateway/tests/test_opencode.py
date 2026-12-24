@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import socket
@@ -575,3 +576,27 @@ async def test_the_factory_starts_a_conversation_on_its_own_model(tmp_path, fake
 )
 def test_a_call_the_subscription_covers_counts_at_list_price(usage, cost):
     assert opencode._usage_cost(usage) == pytest.approx(cost)  # pylint: disable=protected-access
+
+
+# --- whose fault a failed turn is (homelabia#668) ----------------------------------------------------
+
+
+@pytest.mark.parametrize(("status", "failed"), [(503, True), (429, True), (401, True), (402, True), (400, False)])
+async def test_a_providers_fault_is_marked_for_the_backup(fake_api, tmp_path, status, failed):
+    fake_api.responses.append((status, {"error": "nope"}))
+    driver, _ask = await started(fake_api, tmp_path, [])
+    try:
+        events = await events_of(driver)
+    finally:
+        await driver.stop()
+    assert events[-1].provider_failed is failed
+
+
+async def test_an_unreachable_provider_is_at_fault(fake_api, tmp_path):
+    driver, _ask = await started(fake_api, tmp_path, [])
+    driver._setup = dataclasses.replace(driver._setup, base_url="http://127.0.0.1:1")  # pylint: disable=protected-access
+    try:
+        events = await events_of(driver)
+    finally:
+        await driver.stop()
+    assert "the request failed" in events[-1].error and events[-1].provider_failed

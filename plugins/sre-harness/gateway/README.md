@@ -90,6 +90,24 @@ Each conversation may run the gateway's agent on its own model (ADR 0041). Other
 
 `sre-gateway --check` prints both and refuses a fallback outside the list.
 
+### The backup agent
+
+With `SRE_GATEWAY_BACKUP` set, an open incident can be moved from OpenCode Go to Claude Code, which runs on its own account (ADR 0043). The gateway never moves one by itself.
+
+- **When OpenCode Go cannot answer** (unreachable, a timeout, a 5xx, sign-in refused, a usage limit or a billing fault, and any fallback models failed too), the message is kept and the incident gets an offer: **Continue on Claude Code (sonnet)**, with a menu of the other models. Any responder can click it, and the kept message goes to the new agent. Sending any message instead tries OpenCode Go again. After a gateway restart the button still works, but the kept message is gone: send it again.
+- **At any time**, `/incident model claude-code/sonnet` moves an open incident and `/incident model default` moves it back. The agent's name is needed to move: a bare name means a model of the agent in use. A working agent finishes its turn first.
+- **It starts without the conversation**, in both directions. The new agent is told that it is taking over, to read the incident's record, timeline and audit log first, and to check what was already run before repeating a change. Approval rules do not change, and a triage-only session stays one.
+- **It stays moved**, across restarts, until a responder moves it back. Other incidents are not affected.
+- **Not offered** for `/sre` questions, closed incidents, or a security triage that has not opened an incident, which is tried again by itself.
+
+| Variable | Meaning |
+|---|---|
+| `SRE_GATEWAY_BACKUP` | `claude-code/<model>`: the backup agent and its default model. Needs `SRE_GATEWAY_AGENT=opencode-go`. Unset: no backup |
+| `SRE_GATEWAY_BACKUP_MODELS` | The other models it may run. Unset: `opus`, `sonnet`, `haiku` |
+| `CLAUDE_CODE_OAUTH_TOKEN` | The backup's credential, in the container the `claude-oauth-token` secret. Never given to the OpenCode Go agent's commands |
+
+Without the credential the gateway still starts: `--check` and `/sre status` (Health) say the backup is unavailable. "Ready" means that a credential is present, not that it works, so move a drill incident there and back after setting one.
+
 ## Message formatting
 
 The agent writes Markdown and the gateway sends it as a Slack `markdown` block, so headings, bold, italic, strikethrough, lists, quotes, code and tables render. Design: [ADR 0024](../docs/adr/0024-agent-replies-are-slack-markdown-blocks-with-an-allowlist-for-links.md).
@@ -216,6 +234,7 @@ Needs `uv`, the `gh` CLI signed in, `kubectl` if the agent should read a cluster
    # optional: SRE_GATEWAY_MODEL=<model>
    # optional: SRE_GATEWAY_MODELS=<model>,<model>   (what /incident model may choose; ADR 0041)
    # optional: SRE_GATEWAY_FALLBACK_MODELS=<model>,<model>   (failover order)
+   # optional: SRE_GATEWAY_BACKUP=claude-code/<model>   (the agent an incident can be moved to; ADR 0043)
    # optional: SRE_GATEWAY_TIMELINE=off   (no pinned timeline graphic in incident channels)
    # optional: SRE_GATEWAY_CHARTS=off     (no live charts view in incident channels)
    # with a runner: the variables named by runner.user_env and runner.password_env

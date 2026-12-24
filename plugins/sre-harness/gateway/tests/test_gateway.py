@@ -82,6 +82,7 @@ def make(state, script, log, **overrides):
         draw_timeline=overrides.pop("draw_timeline", None),
         models=overrides.pop("models", None),
         record_model=overrides.pop("record_model", None),
+        backup=overrides.pop("backup", None),
     )
     return gateway, chat, tracker, records
 

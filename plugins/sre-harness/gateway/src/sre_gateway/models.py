@@ -62,11 +62,25 @@ def model_failure(status: int | None, text: str | None) -> bool:
     return bool(MODEL_FAULT.search(words))
 
 
+def provider_failure(status: int | None, text: str | None) -> bool:
+    """Whether a failed turn is the provider's fault or its account's, so another agent may succeed (ADR 0043).
+
+    Wider than model_failure: limits, sign-in and billing count too. A request the provider rejected does not.
+    """
+    if model_failure(status, text) or status in (401, 402, 403, 429):
+        return True
+    words = (text or "").lower()
+    if status is not None:
+        # The rest of the text is the provider's own detail, which can quote the request.
+        return "usage limit" in words or "rate limit" in words
+    return bool(NOT_MODEL.search(words))
+
+
 def canonical(agent: str, name: str | None) -> str | None:
     """A model name in the agent's own spelling, or None when it cannot name a model for this agent.
 
     OpenCode Go takes a bare id ('opencode-go/<id>' is accepted); Pi needs 'provider/id'; Claude takes a name
-    or an alias as given.
+    or an alias as given ('claude-code/<name>' is accepted).
     """
     if not name or not name.strip() or any(ch.isspace() for ch in name.strip()):
         return None
@@ -78,7 +92,7 @@ def canonical(agent: str, name: str | None) -> str | None:
     if agent == "pi":
         provider, sep, model = name.partition("/")
         return name if sep and provider and model else None
-    return name
+    return name.removeprefix("claude-code/") or None
 
 
 @dataclass(frozen=True)
@@ -130,8 +144,11 @@ class ModelChoice:
         lister: Lister | None = None,
         clock: Callable[[], float] = time.monotonic,
         limits_reader: LimitsReader | None = None,
+        prefix: str | None = None,
     ):
         self.agent = agent
+        # What people see before a model's name: always the agent's where a gateway has two (ADR 0043).
+        self.prefix = prefix if prefix is not None else "opencode-go/" if agent == "opencode-go" else ""
         self.default = canonical(agent, default) if default else None
         self.allowed = tuple(dict.fromkeys(m for m in (canonical(agent, n) for n in allowed) if m))
         self.fallbacks = tuple(dict.fromkeys(m for m in (canonical(agent, n) for n in fallbacks) if m))
@@ -156,7 +173,7 @@ class ModelChoice:
         name = model or self.default
         if not name:
             return "the agent's default"
-        return f"opencode-go/{name}" if self.agent == "opencode-go" else name
+        return f"{self.prefix}{name}"
 
     async def listed(self) -> list[ModelInfo]:
         """What the provider reports, cached for a while; empty when it cannot be read."""

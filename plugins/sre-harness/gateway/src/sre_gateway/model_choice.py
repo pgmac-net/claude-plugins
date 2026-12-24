@@ -14,8 +14,9 @@ from typing import TYPE_CHECKING, Any
 
 from sre_gateway import harness
 from sre_gateway.agent import Limit, TurnEnd
+from sre_gateway.agent_backup import Backup
 from sre_gateway.chat import Choice, Command, Menu, Pick, Place
-from sre_gateway.models import DEFAULT_WORD, ModelChoice, ModelInfo, add_usage, reset_text
+from sre_gateway.models import DEFAULT_WORD, MAX_OPTIONS, ModelChoice, ModelInfo, add_usage, reset_text
 from sre_gateway.status import code
 
 if TYPE_CHECKING:
@@ -46,7 +47,7 @@ class ModelMixin:
     settings: Settings
     sessions: dict[str, Session]
     models: ModelChoice | None
-    limits: dict[str, Limit]
+    backup: Backup | None
     _record_model: ModelRecorder | None
 
     # --- which model a conversation runs on -------------------------------------------------
@@ -54,24 +55,23 @@ class ModelMixin:
     def model_of(self, session: Session) -> str | None:
         """The conversation's chosen model, None for the default. A question never has one."""
         conv = session.conv
-        if session.question or not conv.model or conv.model_agent != self.settings.agent:
+        if session.question or not conv.model or conv.model_agent != self.agent_of(session):
             return None
         return conv.model
 
     def model_shown(self, session: Session) -> str:
         """The model a conversation's agent runs on, or will run on from its next turn, named for people."""
-        if self.models is None:
-            return ""
-        return self.models.shown(self.model_of(session))
+        choice = self.choice_of(self.agent_of(session))
+        return "" if choice is None else choice.shown(self.model_of(session))
 
     async def model_for_start(self, session: Session) -> str | None:
         """The model to start this conversation's agent on: its choice, unless that may no longer run."""
         conv = session.conv
         if not conv.model or session.question:
             return None
-        stale = conv.model_agent != self.settings.agent or (
-            self.models is not None and not self.models.still_allowed(conv.model)
-        )
+        agent = self.agent_of(session)
+        choice = self.choice_of(agent)
+        stale = conv.model_agent != agent or (choice is not None and not choice.still_allowed(conv.model))
         if not stale:
             return conv.model
         old = conv.model
@@ -81,27 +81,44 @@ class ModelMixin:
             f"The model chosen for this conversation ({old}) is no longer allowed here; "
             f"it runs on the default ({self.model_shown(session)}) from now.",
         )
-        return None
+        return self.model_of(session)
 
     async def apply_pending_model(self, session: Session) -> None:
-        """Between turns: stop an agent started on another model than the one now chosen; the next start uses it."""
-        if session.driver is not None and not session.busy and session.driver_model != self.model_of(session):
+        """Between turns: stop an agent that is not the one, or not on the model, now chosen; the next start is."""
+        if session.driver is None or session.busy:
+            return
+        if (session.driver_agent, session.driver_model) != (self.agent_of(session), self.model_of(session)):
             log.info("conversation %s moves to another model", session.conv.incident or session.sid)
             await self._park(session)
 
-    async def _set_model(  # pylint: disable=too-many-arguments
-        self, session: Session, model: str | None, cause: str, by: str | None, reason: str | None
+    async def _set_model(  # noqa: PLR0913, PLR0917  # pylint: disable=too-many-arguments,too-many-positional-arguments
+        self,
+        session: Session,
+        model: str | None,
+        cause: str,
+        by: str | None,
+        reason: str | None,
+        agent: str | None = None,
     ) -> None:
-        """Record a conversation's new model (None: the default) and, for an incident, write it to its audit log."""
-        conv = session.conv
-        old = self.model_of(session)
-        default = self.models.default if self.models else None
-        new = None if model == default else model
-        conv.model, conv.model_agent = new, (self.settings.agent if new else None)
+        """Record a conversation's new model (None: the default) and, for an incident, write it to its audit log.
+
+        'agent' moves it to that agent too (ADR 0043). On the backup agent the model is always kept by name.
+        """
+        conv, main = session.conv, self.settings.agent
+        before, agent = conv.agent or main, agent or self.agent_of(session)
+        old = conv.model if before != self.agent_of(session) else self.model_of(session)
+        default = getattr(self.choice_of(agent), "default", None)
+        if agent == main:
+            new = None if model == default else model
+        else:
+            new = model or default
+        conv.model, conv.model_agent = new, (agent if new else None)
+        conv.agent = "" if agent == main else agent
+        agents = (before, agent) if before != agent else (None, None)
         self._save()
         if conv.incident and self._record_model is not None:
             try:
-                self._record_model(ModelChange(conv.incident, conv.session_id, old, new, cause, by, reason))
+                self._record_model(ModelChange(conv.incident, conv.session_id, old, new, cause, by, reason, *agents))
             except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
                 log.exception("could not record the model change")
                 session.last_problem = f"recording the model change failed: {type(exc).__name__}"
@@ -109,20 +126,29 @@ class ModelMixin:
     # --- failover -----------------------------------------------------------------------------
 
     async def turn_with_failover(self, session: Session, message: str) -> None:
-        """Run one turn; when its model failed, move to the next fallback model and send the message again."""
+        """Run one turn; when its model failed, move to the next fallback model and send the message again.
+
+        With no model left, or when the whole provider failed, the backup agent is offered (ADR 0043).
+        """
         tried: set[str] = set()
         original = message
         while True:
             session.last_end = None
-            await self._turn(session, message)
+            await self._turn(session, self.with_takeover(session, message))
             end = session.last_end
-            if end is None or not end.model_failed or self.models is None or session.question:
+            if end is not None and not end.error:
+                await self.after_answer(session)
+            if end is None or self.models is None or session.question:
+                return
+            # Failover is the gateway's own agent's, and not for a conversation moved while its turn ran.
+            if not end.model_failed or {session.driver_agent, self.agent_of(session)} != {self.settings.agent}:
+                await self.provider_down(session, end, original)
                 return
             failed = session.driver_model or self.models.default or ""
             tried.add(failed)
             following = self.models.next_fallback(session.driver_model, tried)
             if following is None:
-                if self.models.fallbacks:
+                if not await self.provider_down(session, end, original) and self.models.fallbacks:
                     session.held.append(original)
                     await self._say(
                         session.place,
@@ -148,11 +174,13 @@ class ModelMixin:
     def note_usage(self, session: Session, end: TurnEnd) -> None:
         """Add a turn's tokens and cost to its conversation, under the model it ran on."""
         session.last_end = end
-        name = self.models.shown(session.driver_model) if self.models else (session.driver_model or DEFAULT_WORD)
+        choice = self.choice_of(session.driver_agent)
+        name = choice.shown(session.driver_model) if choice else (session.driver_model or DEFAULT_WORD)
         add_usage(session.conv.usage, name, end.tokens_in, end.tokens_out, end.cost_usd)
 
-    def note_limit(self, event: Limit) -> None:
-        self.limits[event.kind] = event
+    def note_limit(self, event: Limit, session: Session | None = None) -> None:
+        """Keep what a turn reported of its account's limits. No session: work of the gateway's own agent."""
+        self.limits_of(session.driver_agent if session else self.settings.agent)[event.kind] = event
 
     async def usage_text(self, session: Session) -> str:
         label = session.conv.incident or session.sid
@@ -172,20 +200,23 @@ class ModelMixin:
             lines.append(f"- total: {totals[0]:,} in / {totals[1]:,} out tokens, ${totals[2]:.4f}")
         if usage and self.models and self.models.agent == "opencode-go":
             lines.append("- cost is at list price: calls the OpenCode Go subscription covers are not billed")
+        if self.backup and any(name.startswith(self.backup.models.prefix) for name in usage):
+            lines.append("- Claude Code's cost is at API prices: calls a Claude subscription covers are not billed")
         lines.append("")
-        lines.append(await self._remaining_text())
+        lines.append(await self._remaining_text(self.agent_of(session)))
         return "\n".join(lines)
 
-    async def _remaining_text(self) -> str:
-        """The account's limits: asked for now where the provider can be asked, else as last heard in a turn."""
-        if self.models is not None and self.models.reads_limits:
-            asked = await self.models.limits()
+    async def _remaining_text(self, agent: str) -> str:
+        """The limits of an agent's account: asked for now where that is possible, else as last heard in a turn."""
+        choice, heard = self.choice_of(agent), self.limits_of(agent)
+        if choice is not None and choice.reads_limits:
+            asked = await choice.limits()
             if asked is None:
                 return "What remains of the account's usage: the limits could not be read just now."
             limits = asked
             lines = ["What remains of the account's usage:"]
-        elif self.limits:
-            limits = [limit for _kind, limit in sorted(self.limits.items())]
+        elif heard:
+            limits = [limit for _kind, limit in sorted(heard.items())]
             lines = ["What remains of the account's usage, as the provider last reported it:"]
         else:
             return "What remains of the account's usage: the provider does not report it."
@@ -271,31 +302,43 @@ class ModelMixin:
         await self._answer(command, menu.text)
 
     async def _menu(self, session: Session, refused: str | None) -> Menu:
-        assert self.models is not None  # noqa: S101 - checked by the caller
-        options = await self.models.options()
-        current = self.model_of(session) or self.models.default
-        label = session.conv.incident or session.sid
+        choice = self.choice_of(self.agent_of(session))
+        assert choice is not None  # noqa: S101 - checked by the caller
+        other_lines, other_choices = await self.other_options(session)
+        options = (await choice.options())[: MAX_OPTIONS - len(other_choices)]
         lines = []
         if refused is not None:
-            allowed = "the allow-list" if self.models.allowed else "the models the provider offers"
+            allowed = "the allow-list" if choice.allowed else "the models the provider offers"
             lines.append(f"{code(refused[:80])} is not one of {allowed}.")
-        lines.append(f"**Model of {label}**: {code(self.model_shown(session))}")
+        lines.append(f"**Model of {session.conv.incident or session.sid}**: {code(self.model_shown(session))}")
         if session.busy:
             lines.append("Its agent is working: a change applies from its next turn.")
-        if self.models.fallbacks:
-            lines.append(f"Failover order: {', '.join(code(m) for m in self.models.fallbacks)}")
+        if choice.fallbacks:
+            lines.append(f"Failover order: {', '.join(code(m) for m in choice.fallbacks)}")
         lines.append("")
         lines.append("Choose below, or `/incident model <model>` (`default` goes back to the default):")
-        choices = []
+        own_lines, own_choices = self._own_options(session, choice, options)
+        text = "\n".join([*lines, *own_lines, *other_lines])
+        return Menu(self._scrub(text), "Choose a model", session.conv.key, (*own_choices, *other_choices))
+
+    def _own_options(
+        self, session: Session, choice: ModelChoice, options: list[ModelInfo]
+    ) -> tuple[list[str], list[Choice]]:
+        """The menu's lines and choices for the models of the agent in use."""
+        main = self.agent_of(session) == self.settings.agent
+        current = self.model_of(session) or choice.default
+        lines, choices = [], []
         for info in options:
-            marks = self._marks(info, current)
+            # On the backup agent every name carries its agent, and 'default' is the gateway's, not this agent's.
+            name = info.id if main else choice.shown(info.id)
+            marks = self._marks(info, current) if main else "(current)" if info.id == current else ""
             lines.append(
-                f"- {code(info.id)}{(' ' + marks) if marks else ''}{(': ' + info.price()) if info.price() else ''}"
+                f"- {code(name)}{(' ' + marks) if marks else ''}{(': ' + info.price()) if info.price() else ''}"
             )
-            choices.append(Choice(info.id, f"{info.id}{(' ' + marks) if marks else ''}", info.price()))
+            choices.append(Choice(name, f"{name}{(' ' + marks) if marks else ''}", info.price()))
         if not options:
             lines.append("- (the provider's list could not be read)")
-        return Menu(self._scrub("\n".join(lines)), "Choose a model", session.conv.key, tuple(choices))
+        return lines, choices
 
     def _marks(self, info: ModelInfo, current: str | None) -> str:
         assert self.models is not None  # noqa: S101 - checked by the caller
@@ -317,11 +360,14 @@ class ModelMixin:
         offer: Callable[[], Awaitable[None]],
     ) -> None:
         assert self.models is not None  # noqa: S101 - checked by the caller
-        model = self.models.default if wanted.lower() == DEFAULT_WORD else await self.models.resolve(wanted)
+        if wanted.lower() == DEFAULT_WORD:
+            agent, model = self.settings.agent, self.models.default
+        else:
+            agent, model = await self.resolve_choice(session, wanted)
         if model is None:
             await offer()
             return
-        reply = await self._switch_by(user, session, model)
+        reply = await self._switch_by(user, session, agent, model)
         if answer is not None:
             try:
                 await answer(reply)
@@ -330,11 +376,14 @@ class ModelMixin:
                 log.warning("could not answer a model change directly", exc_info=True)
         await self.chat.tell(Place(session.conv.channel, session.conv.thread), user, reply)
 
-    async def _switch_by(self, user: str, session: Session, model: str | None) -> str:
+    async def _switch_by(self, user: str, session: Session, agent: str, model: str) -> str:
         """A responder's switch: recorded, said in the conversation, and the reply for them."""
-        assert self.models is not None  # noqa: S101 - checked by the caller
-        shown = self.models.shown(model)
-        if (model or None) == (self.model_of(session) or self.models.default):
+        if agent != self.agent_of(session):
+            return await self.move(user, session, agent, model)
+        choice = self.choice_of(agent)
+        assert choice is not None  # noqa: S101 - checked by the caller
+        shown = choice.shown(model)
+        if model == (self.model_of(session) or choice.default):
             return f"{session.conv.incident or session.sid} already runs on {code(shown)}."
         name = await self._name(user)
         await self._set_model(session, model, "responder", f"{name} ({user})", None)
@@ -361,15 +410,24 @@ class ModelMixin:
         elif self.models is None:
             await reply(NO_CHOICE)
         else:
-            model = await self.models.resolve(pick.value)
+            agent, model = await self.resolve_choice(session, pick.value)
             if model is None:
                 await reply(f"{code(pick.value[:80])} is no longer allowed. Ask again with `/incident model`.")
             else:
-                await reply(await self._switch_by(pick.user, session, model))
+                await reply(await self._switch_by(pick.user, session, agent, model))
 
     if TYPE_CHECKING:
         # Provided by Gateway and its other mixins.
         chat: Any
+        agent_of: Callable[[Session], str]
+        choice_of: Callable[[str], ModelChoice | None]
+        limits_of: Callable[[str], dict[str, Limit]]
+        resolve_choice: Callable[[Session, str], Awaitable[tuple[str, str | None]]]
+        other_options: Callable[[Session], Awaitable[tuple[list[str], list[Choice]]]]
+        with_takeover: Callable[[Session, str], str]
+        after_answer: Callable[[Session], Awaitable[None]]
+        provider_down: Callable[[Session, TurnEnd, str], Awaitable[bool]]
+        move: Callable[[str, Session, str, str], Awaitable[str]]
         _save: Callable[[], None]
         _say: Callable[[Place, str], Awaitable[Any]]
         _name: Callable[[str], Awaitable[str]]

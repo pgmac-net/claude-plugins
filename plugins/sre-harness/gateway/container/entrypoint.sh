@@ -4,7 +4,8 @@
 # 1. Read the secrets compose mounts in /run/secrets into the environment variables the gateway
 #    already reads. The gateway takes the Slack tokens, the runner login and the OpenCode key out
 #    of its environment before any agent starts; the Claude token stays, because the agent's own
-#    Claude Code uses it. Only the selected agent's model key is read. There is no GitHub token
+#    Claude Code uses it. As a backup agent's (SRE_GATEWAY_BACKUP), it is taken out too, and given
+#    only to that agent. Only the selected agents' model keys are read. There is no GitHub token
 #    here: gh (a shim) reads the writer App's current one from /run/sre-github/token on every
 #    call, minted by the token-minter service (homelabia#623, ADR 0038).
 # 2. Set the git identity and gh as git's credential helper, in $HOME/.gitconfig: git gets the
@@ -33,6 +34,11 @@ case "${SRE_GATEWAY_AGENT:-claude-code}" in
     claude-code) load claude-oauth-token CLAUDE_CODE_OAUTH_TOKEN ;;
     opencode-go) load opencode-api-key OPENCODE_API_KEY ;;
     *) ;;  # --check names the problem
+esac
+# The backup agent's too, when there is one (homelabia#668, ADR 0043).
+case "${SRE_GATEWAY_BACKUP:-}" in
+    claude-code/*) load claude-oauth-token CLAUDE_CODE_OAUTH_TOKEN ;;
+    *) ;;
 esac
 unset value
 
