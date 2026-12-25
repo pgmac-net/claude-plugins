@@ -6,6 +6,7 @@ They live here, not in gateway.py, which has no room left; `sre_gateway.gateway`
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
     from sre_gateway.auto_approve import ReadOnlyRules
 
 QUESTION = "question"
+# Where a security triage's conversation came from (ADR 0029).
+SECURITY = "security"
 # What a conversation's agent may do: an unattended triage only reads until a responder joins.
 TRIAGE, CHAT = "triage-only", "chat"
 
@@ -97,3 +100,16 @@ class Session:  # pylint: disable=too-many-instance-attributes
     @property
     def place(self) -> Place:
         return Place(self.conv.channel, self.conv.thread)
+
+
+def open_sessions(sessions: Mapping[str, Session], drill: bool) -> list[Session]:
+    """Conversations whose incident is still being worked, real or drill; never a security one (ADR 0029).
+
+    One the agent has closed or dismissed is not, even while its channel waits for the archive sweep.
+    """
+    return [
+        s
+        for s in sessions.values()
+        if not s.question and not s.conv.archived and not s.conv.ended and s.conv.drill == drill
+        if s.conv.origin != SECURITY
+    ]

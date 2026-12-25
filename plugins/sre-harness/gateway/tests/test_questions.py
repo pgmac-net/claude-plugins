@@ -21,6 +21,7 @@ from sre_gateway.gateway import (
     QUESTION_TURNS,
 )
 from sre_gateway.notices import QUESTION_REFUSAL
+from sre_gateway.session import open_sessions
 from sre_gateway.store import Store
 from test_gateway import HUB, OTHER, OWNER, STRANGER, TOKEN  # pylint: disable=wrong-import-order
 from test_gateway import make as make_gateway  # pylint: disable=wrong-import-order
@@ -150,7 +151,7 @@ async def test_an_incident_call_in_a_question_opens_nothing(state):
 async def test_alerts_never_go_into_a_question(state):
     gateway, _c, _t, _r = make(state, [[]], {})
     await ask(gateway)
-    assert gateway._open_sessions(drill=False) == []  # pylint: disable=protected-access
+    assert open_sessions(gateway.sessions, drill=False) == []
     await gateway.shutdown()
 
 

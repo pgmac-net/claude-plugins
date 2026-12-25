@@ -23,7 +23,7 @@ from sre_gateway.carry_on import logged
 from sre_gateway.chat import Command, Place
 from sre_gateway.naming import chunks
 from sre_gateway.notices import QUESTION_TURNS
-from sre_gateway.security import SECURITY
+from sre_gateway.session import SECURITY, open_sessions
 from sre_gateway.status import AgentLine, Alerts, Facts, Health, Incidents, Security, code, duration, render
 
 if TYPE_CHECKING:
@@ -171,8 +171,6 @@ class GatewayStatus:  # pylint: disable=too-many-instance-attributes
     tracker: Tracker
     runner: Runner | None
     security: SecurityDesk | None
-    # Conversations whose incident is still being worked, real or drill.
-    open_sessions: Callable[..., list[Session]]
     # What holds a security triage back now, and the outage if that is what it is.
     security_busy: Callable[[], tuple[str, Session | None] | None]
 
@@ -226,7 +224,7 @@ class GatewayStatus:  # pylint: disable=too-many-instance-attributes
         if self.runner is None:
             return None
         last_read = self.runner.last_read
-        work = self.runner.overview(starting=not self.open_sessions(drill=False))
+        work = self.runner.overview(starting=not open_sessions(self.sessions, drill=False))
         found, error = await _attempt("alert source", work)
         if found is None:
             return Alerts(None, {}, error, last_read)

@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from sre_gateway.security import SECURITY
+from sre_gateway.session import SECURITY
 
 if TYPE_CHECKING:
     from sre_gateway.session import Session
