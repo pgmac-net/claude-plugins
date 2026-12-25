@@ -131,7 +131,7 @@ async def test_an_unattended_triage_reads_without_asking_but_still_refuses_a_cha
     script = [[*opened_auto(incident), ask(READ, "t-1"), ask(WRITE, "t-2")]]
     log: dict = {}
     gateway, chat, records, _policies = make_runner(state, script, log, FakeFeed([alert()]), read_only=rules)
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle(60)
     assert chat.approvals == []
     read, write = log["answers"][-2:]

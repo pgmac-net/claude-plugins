@@ -46,7 +46,7 @@ def make(state, script, log, feed, clock):
 
 
 async def poll(gateway):
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle(40)
 
 

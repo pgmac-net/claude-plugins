@@ -42,7 +42,7 @@ async def test_a_triage_is_told_where_the_script_is_and_to_run_it_again(state):
     log: dict = {}
     script = [[*opened_auto(incident), ask(f"uv run {OLD}/{ADD}")]]
     gateway, chat, records, _policies = make_runner(state, script, log, FakeFeed([alert()]))
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle(60)
     answer = log["answers"][-1]
     assert not answer.allow and chat.approvals == []
@@ -98,7 +98,7 @@ async def test_a_triage_is_told_how_to_write_a_timeline_entry_that_was_refused_f
     log: dict = {}
     script = [[*opened_auto(incident), ask(f"uv run {harness.SCRIPTS}/timeline.py add --text 'one\ntwo'")]]
     gateway, _chat, _records, _policies = make_runner(state, script, log, FakeFeed([alert()]))
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle(60)
     assert "on one line" in log["answers"][-1].message
     await gateway.shutdown()

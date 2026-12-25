@@ -430,7 +430,7 @@ async def test_outage_alerts_are_never_relayed_into_a_security_incident(state):
     )
     await poll(gateway)
     runner.feed.result = [alert(since=NOW - 600)]
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle(40)
     assert len(gateway.sessions) == 2 and log["messages"][1].startswith("[alert]")
     assert log["private"] == [True, False]
@@ -596,7 +596,7 @@ async def dead_triage(state, log, **overrides):
     runner = outage_runner(state, [alert(since=NOW - 600)])
     script = [[TurnEnd("s", "API error 429")], [Text("again")], [], []]
     gateway, chat, desk, *_ = make(state, script, log, [issue()], runner=runner, max_sessions=3, **overrides)
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle(40)
     return gateway, chat, desk, only(gateway.sessions.values())
 
@@ -621,7 +621,7 @@ async def test_a_new_alert_then_starts_a_triage_of_its_own(state):
     session.conv.last_active -= STALLED_MINUTES * 60
     gateway.runner.feed.result = [alert("Disk", since=NOW - 300)]
     gateway.runner.state.cooldowns.clear()
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle(40)
     assert log["policies"] == ["triage-only", "triage-only"] and len(gateway.sessions) == 2
     await gateway.shutdown()
