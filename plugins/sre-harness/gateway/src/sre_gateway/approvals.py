@@ -74,6 +74,8 @@ class _Pending:
     link: str | None = None
     done: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
     closed: bool = False
+    # Set by withdraw alone. A settled 'done' does not say it: a click and an expiry settle it too.
+    withdrawn: bool = False
     asked: float = field(default_factory=time.time)
 
 
@@ -125,7 +127,7 @@ class ApprovalBroker:
         """
         found = [p for p in self._pending.values() if p.place == place and not p.done.done()]
         for pending in found:
-            pending.closed = True
+            pending.closed = pending.withdrawn = True
             pending.done.set_result(PermissionAnswer(False, WITHDRAWN_REFUSAL))
             with logged(log, "could not record a withdrawn request"):
                 self._write(pending, "withdrawn", None, reason)
@@ -188,8 +190,7 @@ class ApprovalBroker:
             return PermissionAnswer(False, "Refused: the approval request could not be posted to chat.")
         with logged(log, "could not fetch the request's link"):
             pending.link = await self._chat.permalink(pending.posted)
-        if pending.done.done():
-            # Withdrawn while it was being posted.
+        if pending.withdrawn:  # while it was being posted
             await self._close(pending, WITHDRAWN)
         try:
             return await asyncio.wait_for(asyncio.shield(pending.done), self._ttl)
@@ -224,7 +225,7 @@ class ApprovalBroker:
         pending.closed = True
         outcome = "approved" if click.action == "approve" else "denied"
         name = await self._name(click.user)
-        if pending.done.done():
+        if pending.withdrawn:
             await self._tell(pending, click, WITHDRAWN)
             return
         try:
@@ -249,7 +250,7 @@ class ApprovalBroker:
     async def _answer(self, pending: _Pending, shown: str, answer: PermissionAnswer) -> None:
         """Show the decision, then answer the agent, unless the request was withdrawn while it was being shown."""
         await self._close(pending, shown)
-        if pending.done.done():
+        if pending.withdrawn:
             await self._close(pending, WITHDRAWN)
             return
         pending.done.set_result(answer)

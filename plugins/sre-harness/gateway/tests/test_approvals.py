@@ -7,7 +7,7 @@ import asyncio
 import pytest
 
 from fakes import FakeChat, settle
-from sre_gateway.approvals import ApprovalBroker, Decision
+from sre_gateway.approvals import WITHDRAWN, WITHDRAWN_REFUSAL, ApprovalBroker, Decision
 from sre_gateway.chat import Click, Place
 
 APPROVER = "U" + "0APPROVE1"
@@ -262,3 +262,55 @@ async def test_other_tools_need_no_description():
     await settle()
     assert len(chat.approvals) == 1
     task.cancel()
+
+
+class SlowLinkChat(FakeChat):
+    """Fetches a request's link only once told to, and keeps every label its card was given."""
+
+    def __init__(self):
+        super().__init__()
+        self.gate, self.labels = asyncio.Event(), []
+
+    async def permalink(self, posted):
+        await self.gate.wait()
+        return await super().permalink(posted)
+
+    async def close_approval(self, posted, view, outcome):
+        self.labels.append(outcome)
+        await super().close_approval(posted, view, outcome)
+
+
+@pytest.mark.parametrize("action, label", [("approve", "Approved by"), ("deny", "Denied by")])
+async def test_a_click_while_the_link_is_fetched_keeps_its_label(action, label):
+    """The command an approver allowed runs, so its card must never say that nothing did."""
+    chat, records = SlowLinkChat(), []
+    b = broker(chat, records)
+    task, view = await pending_request(chat, b)
+    await b.on_click(Click(view.request_id, APPROVER, action))
+    chat.gate.set()
+    assert (await task).allow is (action == "approve")
+    assert len(chat.labels) == 1 and chat.labels[0].startswith(label)
+    assert b.withdraw(Place("C1"), "a later stop") == [] and len(records) == 1
+
+
+async def test_a_request_that_expires_after_a_slow_link_reads_as_expired():
+    chat, records = SlowLinkChat(), []
+    b = broker(chat, records, ttl=0.01)
+    task, view = await pending_request(chat, b)
+    await asyncio.sleep(0.03)
+    chat.gate.set()
+    assert "expired" in (await task).message
+    await b.on_click(Click(view.request_id, APPROVER, "approve"))
+    assert b.withdraw(Place("C1"), "a later stop") == []
+    assert chat.labels == ["Expired with no answer. Nothing ran."] and [r.outcome for r in records] == ["expired"]
+
+
+async def test_a_withdrawal_while_the_link_is_fetched_reads_as_withdrawn():
+    chat, records = SlowLinkChat(), []
+    b = broker(chat, records)
+    task, _view = await pending_request(chat, b)
+    await b.show_withdrawn(b.withdraw(Place("C1"), "a responder stopped the agent"))
+    chat.gate.set()
+    answer = await task
+    assert not answer.allow and answer.message == WITHDRAWN_REFUSAL
+    assert set(chat.labels) == {WITHDRAWN} and [r.outcome for r in records] == ["withdrawn"]
