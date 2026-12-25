@@ -12,7 +12,8 @@ from fakes import FakeChat, FakeTracker, driver_factory, settle
 from sre_gateway.agent import Notice, Text, ToolCall, ToolOutput, TurnEnd
 from sre_gateway.attachments import Limits
 from sre_gateway.chat import Click, Command, Incoming
-from sre_gateway.gateway import Gateway, Settings, channel_name, chunks
+from sre_gateway.gateway import Gateway, Settings
+from sre_gateway.naming import channel_name, chunks
 from sre_gateway.store import Store
 
 HUB = "C" + "0HUB00001"
@@ -431,7 +432,7 @@ def test_session_agent_round_trips_and_legacy_records_default_to_none(tmp_path):
 async def test_closed_issue_archives_the_channel(state):
     gateway, chat, tracker, _r, session, _log = await opened(state)
     tracker.closed.add("incidents-7")
-    await gateway.archive_closed()
+    await gateway.incidents.archive_closed()
     await settle()
     assert chat.archived == [session.conv.channel]
     assert session.conv.archived
@@ -439,6 +440,41 @@ async def test_closed_issue_archives_the_channel(state):
     assert any("channel is archived" in text for text in hub_posts)
     await gateway.on_message(Incoming(session.conv.channel, OWNER, "hello?", "70.0"))
     await settle()
+    await gateway.shutdown()
+
+
+async def test_archiving_ends_the_worker(state):
+    gateway, _chat, tracker, _r, session, _log = await opened(state)
+    tracker.closed.add("incidents-7")
+    await gateway.incidents.archive_closed()
+    await settle()
+    assert session.worker.done() and session.driver is None
+    await gateway.shutdown()
+
+
+async def test_an_open_issue_or_a_working_agent_keeps_its_channel(state):
+    gateway, chat, tracker, _r, session, _log = await opened(state)
+    await gateway.incidents.archive_closed()
+    assert chat.archived == [] and not session.conv.archived
+    tracker.closed.add("incidents-7")
+    session.busy = True
+    await gateway.incidents.archive_closed()
+    assert chat.archived == [] and not session.conv.archived
+    session.busy = False
+    await gateway.incidents.archive_closed()
+    assert chat.archived == [session.conv.channel]
+    await gateway.shutdown()
+
+
+async def test_a_secret_in_the_title_reaches_neither_the_channel_nor_the_hub(state):
+    incident = write_incident(state, title=f"Login fails with {TOKEN}")
+    gateway, chat, _t, _r = make(state, [open_events(incident)], {})
+    await start_incident(gateway)
+    channel = next(iter(gateway.sessions.values())).conv.channel
+    first = next(text for place, text in chat.posts if place.channel == channel)
+    announcement = next(text for text in chat.raw_posts if "opened" in text)
+    assert "Login fails with [REDACTED]" in first and "Login fails with [REDACTED]" in announcement
+    assert not any(TOKEN in text for text in [*chat.texts(), *chat.raw_posts])
     await gateway.shutdown()
 
 

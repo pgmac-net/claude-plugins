@@ -270,7 +270,7 @@ async def test_the_right_to_update_survives_a_restart_and_ends_with_the_channel(
     second.prune_questions()
     assert kept(session)["closed"], "still open"
     tracker.closed.add(incident["id"])
-    await second.archive_closed()
+    await second.incidents.archive_closed()
     second.prune_questions()
     assert st.read_batch(session.conv.triage_token) is None
     await second.shutdown()

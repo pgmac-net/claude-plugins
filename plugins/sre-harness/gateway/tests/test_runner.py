@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from fakes import settle
+from fakes import FakeTracker, settle
 from sre_gateway import harness, prompts
 from sre_gateway.agent import Text, ToolCall, ToolOutput
 from sre_gateway.chat import Command, Incoming
@@ -235,13 +235,13 @@ async def test_a_dismissed_triage_takes_no_more_alerts(state):
 
 async def test_closed_incidents_are_archived_soon_after_start(state, monkeypatch):
     monkeypatch.setattr("sre_gateway.gateway.ARCHIVE_FIRST_SECONDS", 0)
-    gateway, chat, _records, _policies = make(state, [[]], {}, FakeFeed())
+    tracker = FakeTracker(closed={"incidents-12"})
+    gateway, chat, _records, _policies = make(state, [[]], {}, FakeFeed(), tracker=tracker)
     write_incident(state, number=12)
     await gateway.on_command(Command("incident", OWNER, HUB, "drill alert web01/HTTP pretend it broke"))
     await settle()
     session = only(gateway.sessions.values())
     session.conv.incident, session.conv.thread = "incidents-12", None
-    gateway.tracker.closed.add("incidents-12")
     task = asyncio.create_task(gateway._archive_loop())  # pylint: disable=protected-access
     await settle(30)
     task.cancel()

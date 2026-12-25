@@ -16,13 +16,11 @@ import logging
 import re
 import time
 from collections.abc import Callable
-from typing import Any
 
 from sre_gateway import (
     attachments,
     busy,
     charts_view,
-    harness,
     images,
     limit_warnings,
     prompts,
@@ -42,14 +40,15 @@ from sre_gateway.agent_backup import Agents, Backup, Takeover
 from sre_gateway.approvals import ApprovalBroker, Recorder
 from sre_gateway.asking import Questions, log_question
 from sre_gateway.auto_approve import AutoApprove
-from sre_gateway.carry_on import link_to, logged, name_of, noted
-from sre_gateway.chat import ChatAdapter, Click, Command, Incoming, NameTaken, Pick, Place, Posted
+from sre_gateway.carry_on import logged, name_of
+from sre_gateway.chat import ChatAdapter, Click, Command, Incoming, Pick, Place, Posted
 from sre_gateway.commands import Commands, GatewayStatus, Vitals, answer_command
+from sre_gateway.incidents import Incidents
 from sre_gateway.indicator import THINKING, IndicatedChat, activity_for
 from sre_gateway.model_choice import ChosenModels, Failover, ModelCommands, ModelRecorder
 from sre_gateway.models import ModelChoice
 from sre_gateway.moved_scripts import MovedScripts
-from sre_gateway.naming import channel_name, chunks
+from sre_gateway.naming import chunks
 from sre_gateway.notices import (
     QUESTION_BUSY,
     QUESTION_ENDED,
@@ -107,7 +106,6 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         self.settings = settings
         # Every post goes through the indicators, so the working line stays last and typing clears first.
         self.chat = IndicatedChat(chat)
-        self.tracker = tracker
         self.runner = runner
         self.security = security
         # The gateway's agent, and the one a conversation can be moved to (homelabia#657, homelabia#668).
@@ -181,6 +179,18 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             tracker_for=self.private_records.tracker_for,
             linked=self.charts_view.update,
             evidence_dir=settings.evidence_dir,
+        )
+        self.incidents = Incidents(
+            self.chat,
+            tracker,
+            self.sessions,
+            self.private_records,
+            self.timeline_graphic,
+            self.charts_view,
+            settings.responders,
+            scrub,
+            self._save,
+            self._announce,
         )
         self.takeover = Takeover(self.chat, self.agents, scrub, self._save, self._say)
         self.stalled = StalledTriage(self.chat, self.sessions, runner, self._save, self._announce)
@@ -441,7 +451,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             return
         name = await self._name(message.user)
         if session.conv.incident:
-            await self._mirror(session, message, name, reads)
+            await self.incidents.mirror(session, message, name, reads)
         heard = self._with_files(text, reads)
         if session.conv.policy == TRIAGE:
             await self.unattended.joined(session, message, name)
@@ -471,25 +481,6 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             return
         await self._park(session)
         await self._say(session.place, notice or RECLAIMED)
-
-    async def _mirror(
-        self, session: Session, message: Incoming, name: str, reads: list[attachments.Read] | None = None
-    ) -> None:
-        """Copy a person's message to the tracking issue, so the issue stays the record.
-
-        An attachment is described, never copied: a log can hold a secret the redaction misses, and the issue is
-        not the place for it. The link leads to the original in chat (ADR 0023).
-        """
-        link = await link_to(self.chat, Posted(message.channel, message.ts))
-        body = f"**{name}** (chat): {self._scrub(message.text.strip()) or ('(no text)' if reads else '')}"
-        for line in attachments.metadata_lines(reads or []):
-            body += f"\n\n{line}"
-        if link:
-            body += f"\n\n[message]({link})"
-        with noted(log, session, "could not copy a message to the issue", "copying to the issue"):
-            await self.private_records.tracker_for(session).comment(session.conv.incident or "", body)
-            return
-        await self.chat.post(session.place, "This message could not be copied to the tracking issue.")
 
     # --- the agent -----------------------------------------------------------------
 
@@ -675,7 +666,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
                 session.calls.pop(event.tool_use_id, None)
                 log_question(session, "complete", event.tool_use_id, event.text, event.is_error)
                 return
-            await self._on_tool_output(session, event)
+            await self.incidents.on_output(session, event)
         elif isinstance(event, Limit):
             self.chosen_models.note_limit(event, session)
         elif isinstance(event, TurnEnd):
@@ -689,100 +680,6 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
                     # Nothing to keep warm: free the slot for others; the next message resumes the session.
                     session.release_after_turn = True
 
-    async def _on_tool_output(self, session: Session, event: ToolOutput) -> None:
-        call = session.calls.pop(event.tool_use_id, None)
-        if call is None or call.name != "Bash" or event.is_error:
-            return
-        kind = harness.incident_call(command := str(call.input.get("command", "")))
-        if kind in ("open", "attach", "promote"):
-            state = harness.opened_incident(event.text)
-            if state and not await self.private_records.refuses(session, state):
-                before = session.conv.incident
-                await self._incident_opened(session, state)
-                if kind == "promote" and before:
-                    await self._announce(
-                        f"Unattended triage {before} promoted to incident {state['id']}: {state.get('url')}"
-                    )
-        elif kind == "close" and session.conv.incident:
-            self._end(session)
-            await self._announce(f"{self._label(session)} {session.conv.incident} resolved: {session.conv.title}")
-        elif kind == "dismiss" and session.conv.incident:
-            self._end(session)
-            await self._announce(f"Unattended triage {session.conv.incident} dismissed: not an incident.")
-        if kind in ("open", "attach", "promote", "close") or harness.changes_timeline_graphic(command):
-            self.timeline_graphic.redraw(session)
-        if kind in ("open", "attach", "promote", "close") or harness.changes_charts_view(command):
-            self.charts_view.update(session)
-
-    def _end(self, session: Session) -> None:
-        """The incident is resolved or dismissed: it takes no more alerts and no triage slot."""
-        session.conv.ended = True
-        self._save()
-
-    # --- incidents -----------------------------------------------------------------
-
-    @staticmethod
-    def _label(session: Session) -> str:
-        return "Drill" if session.conv.drill else "Incident"
-
-    async def _incident_opened(self, session: Session, state: dict[str, Any]) -> None:
-        conv = session.conv
-        if conv.ended and state.get("status") != "resolved":
-            # Working an open incident again: it takes alerts and is no longer reclaimable.
-            conv.ended = False
-            self._save()
-        if conv.incident == state["id"]:
-            return
-        conv.incident, conv.title, conv.drill = state["id"], state.get("title", ""), bool(state.get("drill"))
-        self._save()
-        if conv.thread is None:
-            # Already in a channel of its own: attaching to another incident changes only the record.
-            await self.chat.post(session.place, f"This channel now follows {conv.incident}: {state.get('url')}")
-            return
-        channel = await self._create_channel(session, state)
-        if channel is None:
-            return
-        hub_thread = session.place
-        try:
-            await self.chat.invite(channel, sorted(self.settings.responders))
-        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.exception("could not invite the responders")
-            session.last_problem = "inviting the responders failed"
-        conv.channel, conv.thread = channel, None
-        del self.sessions[conv.key]
-        conv.key = f"{channel}:None"
-        self.sessions[conv.key] = session
-        self._save()
-        await self.chat.post(
-            session.place,
-            self._scrub(
-                f"{self._label(session)} {conv.incident}: {conv.title}\nTracking issue: {state.get('url')}\n"
-                "Messages from responders here reach the agent and are copied to the issue. "
-                "Say `status` for the gateway's view."
-            ),
-        )
-        link = self.chat.channel_link(channel)
-        await self.chat.post(hub_thread, f"Continuing in {link}.", raw=True)
-        # The title came from the agent: scrubbed and escaped before it sits beside the raw channel link.
-        safe = [self.chat.escape(self._scrub(str(part))) for part in (conv.incident, conv.title, state.get("url"))]
-        await self._announce(f"{self._label(session)} {safe[0]} opened: {safe[1]} · {safe[2]} · {link}", raw=True)
-
-    async def _create_channel(self, session: Session, state: dict[str, Any]) -> str | None:
-        for suffix in range(6):
-            try:
-                return await self.chat.create_private_channel(channel_name(state, suffix))
-            except NameTaken:
-                continue
-            except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
-                log.exception("could not create the incident channel")
-                session.last_problem = f"creating the channel failed: {type(exc).__name__}"
-                await self.chat.post(
-                    session.place, "Could not create the incident channel; carrying on in this thread."
-                )
-                return None
-        await self.chat.post(session.place, "Every channel name for this incident is taken; carrying on here.")
-        return None
-
     async def _announce(self, text: str, raw: bool = False) -> None:
         """A one-line post in the hub. A raw text must already be scrubbed and escaped."""
         with contextlib.suppress(Exception):
@@ -793,7 +690,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         # its conversation open until the first sweep.
         await asyncio.sleep(ARCHIVE_FIRST_SECONDS)
         while True:
-            await self.archive_closed()
+            await self.incidents.archive_closed()
             self.prune_questions()
             await asyncio.sleep(ARCHIVE_CHECK_SECONDS)
 
@@ -802,25 +699,6 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         with logged(log, "could not prune the question logs"):
             questions.prune(self.questions.log_dir)
             self.security_triage.prune()
-
-    async def archive_closed(self) -> None:
-        """Archive the channel of each incident whose tracking issue a person has closed."""
-        for session in list(self.sessions.values()):
-            conv = session.conv
-            if conv.archived or conv.thread is not None or not conv.incident or session.busy:
-                continue
-            try:
-                if not await self.tracker.is_closed(conv.incident):
-                    continue
-                await self.chat.post(session.place, "The tracking issue is closed; archiving this channel.")
-                await self.chat.archive(conv.channel)
-            except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-                log.exception("archive check failed for %s", conv.incident)
-                continue
-            conv.archived = True
-            await session.queue.put(None)
-            self._save()
-            await self._announce(f"{self._label(session)} {conv.incident} closed; its channel is archived.")
 
     # --- helpers -------------------------------------------------------------------
 
