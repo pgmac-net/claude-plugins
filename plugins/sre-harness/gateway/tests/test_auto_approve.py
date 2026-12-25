@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 from fakes import FakeDriver, settle
 from sre_gateway import harness
+from sre_gateway.__main__ import read_only_rules
 from sre_gateway.agent import SdkDriver, ToolCall, ToolOutput
 from sre_gateway.auto_approve import LINE_LIMIT, ReadOnlyRules, ran_line
 from sre_gateway.chat import Incoming
 from sre_gateway.opencode import OpenCodeDriver
 from sre_gateway.pi import PiDriver
 from sre_gateway.security import SECURITY
+from sre_gateway.session import TRIAGE
 from test_commands import started  # pylint: disable=wrong-import-order
 from test_gateway import OWNER, TOKEN, opened, write_incident  # pylint: disable=wrong-import-order
 from test_runner import FakeFeed, alert, only, opened_auto  # pylint: disable=wrong-import-order
@@ -65,7 +69,7 @@ async def test_a_read_only_command_runs_without_asking_and_is_recorded_and_shown
     await gateway.shutdown()
 
 
-async def test_a_piped_harness_read_runs_and_a_piped_harness_write_asks(state, rules):
+async def test_a_piped_harness_read_runs_and_without_session_rules_a_write_asks(state, rules):
     """homelabia#723: the real scripts directory of the gateway is the one the judge accepts."""
     scripts = harness.SCRIPTS
     gateway, chat, records, log = await incident_turn(state, rules, f"uv run {scripts}/kube_read.py get pods | head")
@@ -288,3 +292,72 @@ async def test_an_agent_with_a_new_shell_for_each_call_is_always_in_the_site_roo
 def test_only_opencode_go_says_its_shell_is_new_each_time():
     assert OpenCodeDriver.fresh_shell
     assert not getattr(SdkDriver, "fresh_shell", False) and not getattr(PiDriver, "fresh_shell", False)
+
+
+# --- harness scripts in a line (homelabia#730) ----------------------------------------
+
+
+def listed(script_and_args):
+    return f"uv run {harness.SCRIPTS}/{script_and_args} --incident example-7 2>&1 | tail -3"
+
+
+@pytest.fixture
+def wired(rules):
+    """The rules as the gateway builds them, with the test's home and site."""
+    built = read_only_rules({}, rules.cwd)
+    return replace(built, policy=rules.policy)
+
+
+async def test_an_allow_listed_script_in_a_line_runs_and_is_not_called_a_read(state, wired):
+    command = listed("timeline.py export")
+    gateway, chat, records, log = await incident_turn(state, wired, command)
+    assert chat.approvals == [] and log["answers"][-1].allow
+    assert records[-1].outcome == "auto-approved"
+    assert records[-1].reason == "allow-listed harness script: timeline.py; read-only: tail"
+    assert any(
+        "Ran without asking (allow-listed harness script: timeline.py; read-only: tail)" in t for t in chat.texts()
+    )
+    await gateway.shutdown()
+
+
+@pytest.mark.parametrize("call", ["incident.py close", "audit.py record", "autonomy.py run"])
+async def test_a_script_that_needs_its_own_line_or_an_approval_still_asks(state, wired, call):
+    gateway, chat, _records, _log = await incident_turn(state, wired, listed(call))
+    assert len(chat.approvals) == 1
+    await gateway.shutdown()
+
+
+def test_each_kind_of_session_is_judged_by_its_own_rules(wired):
+    def rules_of(question=False, policy="chat"):
+        return wired.of(SimpleNamespace(question=question, conv=SimpleNamespace(policy=policy)))
+
+    assert rules_of() is wired.sessions["chat"]
+    assert rules_of(policy=TRIAGE) is wired.sessions["triage"]
+    assert rules_of(question=True) is wired.sessions["question"]
+    assert rules_of(question=True, policy=TRIAGE) is wired.sessions["question"]
+
+
+async def test_a_triage_may_not_commit_the_audit_log_in_a_line(state, wired):
+    incident = write_incident(state, number=12)
+    incident["id"] = "catalog-12"
+    (state / "xdg" / "sre-harness" / "incidents" / "catalog-12.json").write_text(json.dumps(incident))
+    asks = [ask(listed("timeline.py due"), "t-1"), ask(listed("audit.py commit"), "t-2")]
+    log: dict = {}
+    script = [[*opened_auto(incident), *asks]]
+    gateway, chat, records, _policies = make_runner(state, script, log, FakeFeed([alert()]), read_only=wired)
+    await gateway.alert_triage.poll_once()
+    await settle(60)
+    assert chat.approvals == []
+    assert [answer.allow for answer in log["answers"][-2:]] == [True, False]
+    assert [r.outcome for r in records] == ["auto-approved", "refused"]
+    await gateway.shutdown()
+
+
+async def test_a_question_may_not_write_a_timeline_in_a_line(state, wired):
+    asks = [ask(listed("chart.py list"), "t-1"), ask(listed("timeline.py add"), "t-2")]
+    gateway, chat, _t, log, sre = await started(state, [asks], read_only=wired)
+    await sre("sre", "why is web slow?")
+    await settle()
+    assert [answer.allow for answer in log["answers"][-2:]] == [True, False]
+    assert chat.approvals == []
+    await gateway.shutdown()

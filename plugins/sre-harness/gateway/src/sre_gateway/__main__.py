@@ -137,8 +137,9 @@ def read_only_rules(chat: dict[str, Any], site_root: Path) -> ReadOnlyRules | No
     """What the read-only judge needs (ADR 0040), or None when the site sets chat.auto_approve_reads: false."""
     if chat.get("auto_approve_reads", True) is False:
         return None
-    policy = harness.tool_policy.Policy.from_rules(harness.chat_policy.rules(chat))
-    return ReadOnlyRules(policy=policy, cwd=site_root)
+    policies = _policies(chat)
+    sessions = {kind: policies[kind] for kind in ("chat", "triage", "question")}
+    return ReadOnlyRules(policy=policies["chat"], cwd=site_root, sessions=sessions)
 
 
 def _policies(chat: dict[str, Any]) -> dict[str, Any]:

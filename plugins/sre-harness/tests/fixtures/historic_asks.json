@@ -561,7 +561,7 @@
  },
  {
   "command": "uv run /opt/sre-harness/plugin/scripts/incident.py show --incident catalog-191 2>&1 | head -40",
-  "auto_approved": false,
+  "auto_approved": true,
   "mutates": false
  },
  {

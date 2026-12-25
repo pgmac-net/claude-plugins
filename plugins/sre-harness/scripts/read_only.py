@@ -17,6 +17,8 @@ becomes an approval request as before:
   option rules. A program not listed is not read-only. A site cannot add to the list.
 - Two other shapes pass (homelabia#723): one of the harness's own scripts that only reads (HARNESS_READS), called
   as it is when it runs alone, and one plain `TZ=Area/City` before a program that is not part of the shell.
+- With the rules of the session that asks, any other harness script those rules let run alone may be in the line
+  (homelabia#730), unless it must have a line of its own (OWN_LINE). That verdict is `listed`, not `read_only`.
 - Options are read as the program itself reads them, from its entry in GETOPT (read_options.py). An option
   that is not listed there asks, and so does an abbreviated one. The options that name a
   file are marked, and that file is checked.
@@ -33,6 +35,7 @@ from __future__ import annotations
 import glob
 import os
 import re
+import shlex
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,171 +43,21 @@ from pathlib import Path
 import chat_policy
 import tool_policy
 from read_options import GETOPT, Call, Refused, getopt
-
-# Characters refused anywhere in the line, quoted or not: expansion and line structure.
-ANYWHERE = re.compile(r"[$`\n\r\x00]")
-# Refused outside quotes: what a shell would treat specially and this scanner does not model.
-UNQUOTED = frozenset("\\{}()!#")
-GLOB = frozenset("*?[")
-DEV_NULL = "/dev/null"
+from shell_scan import DEV_NULL, GLOB, Word, scanned, split
 
 
 @dataclass(frozen=True)
 class Verdict:
+    """read_only: every command only reads. listed: at least one is a harness script the session may run alone,
+    which may write the incident's own records, and the rest only read. Either runs without an approval."""
+
     read_only: bool
     reason: str
+    listed: bool = False
 
-
-@dataclass
-class Word:
-    text: str = ""
-    glob: bool = False  # an unquoted *, ? or [ is in it
-    quoted: bool = False  # some part of it was quoted
-
-
-# --- scanning -----------------------------------------------------------------
-
-
-@dataclass
-class _Scan:  # pylint: disable=too-many-instance-attributes
-    line: str
-    pos: int = 0
-    word: Word | None = None
-    words: list[Word] = field(default_factory=list)
-    segments: list[list[Word]] = field(default_factory=list)
-    operators: list[str] = field(default_factory=list)
-
-    def peek(self, offset: int = 0) -> str:
-        index = self.pos + offset
-        return self.line[index] if index < len(self.line) else ""
-
-    def current(self) -> Word:
-        if self.word is None:
-            self.word = Word()
-        return self.word
-
-    def end_word(self) -> None:
-        if self.word is not None:
-            self.words.append(self.word)
-            self.word = None
-
-    def end_segment(self, operator: str) -> None:
-        self.end_word()
-        if not self.words:
-            raise Refused(f"'{operator}' has no command before it")
-        self.segments.append(self.words)
-        self.words = []
-        self.operators.append(operator)
-
-
-def split(line: str) -> list[list[Word]]:
-    """The simple commands of a line, as words. Raises Refused for anything outside the shapes allowed."""
-    if ANYWHERE.search(line):
-        raise Refused("expansion ($ or a backtick) or a line break needs approval")
-    scan = _Scan(line)
-    while scan.pos < len(line):
-        char = line[scan.pos]
-        if char in " \t":
-            scan.end_word()
-        elif char == "'":
-            _single(scan)
-        elif char == '"':
-            _double(scan)
-        elif char in "|&;":
-            _operator(scan, char)
-            continue
-        elif char in "<>":
-            _redirect(scan)
-            continue
-        elif char in UNQUOTED:
-            raise Refused(f"an unquoted '{char}' needs approval")
-        elif char == "~":
-            _tilde(scan)
-        else:
-            word = scan.current()
-            word.text += char
-            word.glob = word.glob or char in GLOB
-        scan.pos += 1
-    scan.end_word()
-    if not scan.words:
-        raise Refused("the line ends with an operator" if scan.segments else "an empty command")
-    scan.segments.append(scan.words)
-    return scan.segments
-
-
-def _single(scan: _Scan) -> None:
-    end = scan.line.find("'", scan.pos + 1)
-    if end < 0:
-        raise Refused("an unterminated quote")
-    word = scan.current()
-    word.text += scan.line[scan.pos + 1 : end]
-    word.quoted = True
-    scan.pos = end
-
-
-def _double(scan: _Scan) -> None:
-    word = scan.current()
-    word.quoted = True
-    scan.pos += 1
-    while scan.pos < len(scan.line):
-        char = scan.line[scan.pos]
-        if char == '"':
-            return
-        if char == "\\" and scan.peek(1) in ('"', "\\"):
-            scan.pos += 1
-            char = scan.line[scan.pos]
-        word.text += char
-        scan.pos += 1
-    raise Refused("an unterminated quote")
-
-
-def _operator(scan: _Scan, char: str) -> None:
-    pair = char + scan.peek(1)
-    if pair in ("||", "&&"):
-        scan.end_segment(pair)
-        scan.pos += 2
-    elif char == "|" and scan.peek(1) != "&":
-        scan.end_segment("|")
-        scan.pos += 1
-    elif char == ";" and scan.peek(1) != ";":
-        scan.end_segment(";")
-        scan.pos += 1
-    else:
-        raise Refused(f"'{pair.strip()}' needs approval: only |, ||, && and ; join commands")
-
-
-def _redirect(scan: _Scan) -> None:
-    """Only 2>&1, and >, 1> or 2> to /dev/null. The fd digits are the word just before, with nothing between."""
-    char = scan.line[scan.pos]
-    fd = ""
-    if scan.word is not None:
-        if scan.word.quoted or scan.word.text not in ("1", "2"):
-            raise Refused("a redirect needs approval unless it is 2>&1 or to /dev/null")
-        fd, scan.word = scan.word.text, None
-    if char == "<" or scan.peek(1) == ">":
-        raise Refused("input redirects and appends need approval")
-    if scan.peek(1) == "&":
-        if fd != "2" or scan.peek(2) != "1" or scan.peek(3) not in ("", " ", "\t", "|", ";", "&"):
-            raise Refused("only 2>&1 may duplicate a descriptor")
-        scan.pos += 3
-        return
-    scan.pos += 1
-    while scan.peek() in (" ", "\t"):
-        scan.pos += 1
-    start = scan.pos
-    while scan.peek() not in ("", " ", "\t", "|", ";", "&", "<", ">"):
-        scan.pos += 1
-    if scan.line[start : scan.pos] != DEV_NULL:
-        raise Refused("a redirect to a file needs approval; only /dev/null is allowed")
-
-
-def _tilde(scan: _Scan) -> None:
-    """'~' only as the start of '~/...' or a whole '~': a shell expands '~name' to another user's home."""
-    starts = scan.word is None
-    following = scan.peek(1)
-    if not starts or following not in ("/", "", " ", "\t", "|", ";", "&"):
-        raise Refused("'~' is allowed only as ~/ at the start of a path")
-    scan.current().text += "~"
+    @property
+    def runs(self) -> bool:
+        return self.read_only or self.listed
 
 
 # --- program rules ------------------------------------------------------------
@@ -547,6 +400,7 @@ HARNESS_READS: dict[tuple[str, ...], frozenset[str] | None] = {
     ("slo.py", "status"): frozenset({"--service", "--slo"}),
     ("slo.py", "check"): frozenset(),
     ("incident.py", "status"): INCIDENT,
+    ("incident.py", "show"): INCIDENT,
     ("audit.py", "show"): INCIDENT,
     ("audit.py", "verify"): INCIDENT | {"--check-anchors"},
     ("catalog_check.py",): frozenset({"--json"}),
@@ -556,13 +410,23 @@ HARNESS_READS: dict[tuple[str, ...], frozenset[str] | None] = {
 HARNESS_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:-]*")
 
 
-def _harness(words: list[Word], moved: bool) -> str | None:
-    """Why 'uv run <script> ...' is not a harness read, or None. moved: a cd came earlier in the line."""
+def _script_problem(words: list[Word]) -> str | None:
+    """Why 'uv run <script> ...' does not name one of the harness's own scripts, or None."""
     texts = [word.text for word in words]
     path = Path(texts[2]) if len(texts) > 2 else Path()
     # The spelling must be the real path itself, so no link, '..' or doubled slash leads somewhere else.
     if texts[1:2] != ["run"] or texts[2:3] != [os.path.realpath(path)] or path.parent != chat_policy.SCRIPTS:
         return "uv may only run the harness's own scripts, by their full path and with no option before it"
+    return None
+
+
+def _harness(words: list[Word], moved: bool) -> str | None:
+    """Why 'uv run <script> ...' is not a harness read, or None. moved: a cd came earlier in the line."""
+    problem = _script_problem(words)
+    if problem:
+        return problem
+    texts = [word.text for word in words]
+    path = Path(texts[2])
     call = next((c for c in HARNESS_READS if (path.name, *texts[3 : 2 + len(c)]) == c), None)
     if call is None:
         return f"{path.name} called like this is not on the list of harness reads"
@@ -578,6 +442,45 @@ def _harness(words: list[Word], moved: bool) -> str | None:
         if not HARNESS_VALUE.fullmatch(value):
             return f"{' '.join(call)} with '{text}' needs approval"
     return None
+
+
+# --- a harness script the session may run alone (homelabia#730) --------------------
+
+# The calls that must stay on a line of their own, though they run without asking there. The gateway follows the
+# first ones by their output and their exit status, which a pipe or a later command would replace: a close that
+# failed would be announced as done. The last changes a system.
+OWN_LINE = frozenset(
+    {("incident.py", sub) for sub in ("open", "attach", "promote", "close", "dismiss")}
+    | {("share.py",), ("autonomy.py", "run")}
+)
+
+
+def _listed(words: list[Word], session: tool_policy.Policy, moved: bool, piped: bool) -> str | None:  # noqa: PLR0911  pylint: disable=too-many-return-statements
+    """Why a harness call may not join a line, or None: the session's own rules let it run alone, as it is.
+
+    moved: a cd came earlier in the line. piped: another command's output is this one's input.
+    """
+    problem = _script_problem(words)
+    if problem:
+        return problem
+    texts = [word.text for word in words]
+    script, given = Path(texts[2]).name, texts[3:]
+    if any(word.glob for word in words) or any(word.quoted for word in words[:4]):
+        return "a harness script needs its arguments written out: no glob, and no quotes round the script"
+    if moved:
+        return "a harness script needs no cd before it"
+    if piped:
+        # timeline.py add reads its text from there, and nobody would see what was posted.
+        return f"{script} may not take another command's output"
+    # Anywhere, as an option may come before the subcommand.
+    if any(call[0] == script and set(call[1:]) <= set(given) for call in OWN_LINE):
+        return f"{script} called like this needs a line of its own"
+    if any(text.startswith("--si") and not text.startswith("--since") for text in given):
+        return "a harness script may not be given another site here"
+    if script == "timeline.py" and any(text.startswith("--o") for text in given):
+        return "timeline.py may not write a file here"
+    verdict = tool_policy.decide(session, "Bash", {"command": shlex.join(texts)}, Path("/"))
+    return None if verdict.decision == tool_policy.ALLOW else f"{script}: {verdict.reason}"
 
 
 # --- a time zone (homelabia#723) -----------------------------------------------
@@ -895,19 +798,32 @@ def _segment(policy: tool_policy.Policy, words: list[Word], base: Path | None) -
     return _check_words(policy, rest, base, recursive)
 
 
-def judge(command: str, policy: tool_policy.Policy, cwd: Path | None) -> Verdict:  # noqa: PLR0911  pylint: disable=too-many-return-statements
-    """Whether command only reads, and so may run without an approval; the reason says which rule decided.
+def judge(  # noqa: PLR0911, PLR0912  pylint: disable=too-many-return-statements,too-many-branches,too-many-locals
+    command: str, policy: tool_policy.Policy, cwd: Path | None, session: tool_policy.Policy | None = None
+) -> Verdict:
+    """Whether command may run without an approval, as it only reads; the reason says which rule decided.
+
+    session holds the rules of the session that asks. With it, a harness script those rules let run alone may be
+    in the line too (homelabia#730): the verdict is then listed, not read_only, as such a script may write a record.
 
     cwd is the directory the shell is in, or None when it is not known (see changes_directory): then a line
     passes only if every file it names is a full path, or it starts with cd to an absolute directory or to ~.
     """
     try:
-        segments = split(command)
+        scan = scanned(command)
     except Refused as why:
         return Verdict(False, str(why))
     base = Path(os.path.realpath(cwd)) if cwd is not None else None
-    names = []
-    for position, words in enumerate(map(_without_zone, segments)):
+    names: list[str] = []
+    listed: list[str] = []
+    for position, words in enumerate(map(_without_zone, scan.segments)):
+        harness = words[0].text == "uv" and not words[0].quoted
+        if harness and session is not None and _harness(words, "cd" in names):
+            problem = _listed(words, session, "cd" in names, position > 0 and scan.operators[position - 1] == "|")
+            if problem:
+                return Verdict(False, problem)
+            listed.append(Path(words[2].text).name)
+            continue
         if any("~" in word.text and (word.quoted or word.text.startswith("-")) for word in words):
             return Verdict(False, "'~' stands for the home directory only at the start of a word without quotes")
         if words[0].text == "cd" and not words[0].quoted:
@@ -929,9 +845,12 @@ def judge(command: str, policy: tool_policy.Policy, cwd: Path | None) -> Verdict
             base = target
             names.append("cd")
             continue
-        harness = words[0].text == "uv" and not words[0].quoted
         problem = _harness(words, "cd" in names) if harness else _segment(policy, words, base)
         if problem:
             return Verdict(False, problem)
         names.append(Path(words[2].text).name if harness else words[0].text)
-    return Verdict(True, "read-only: " + ", ".join(names))
+    reads = "read-only: " + ", ".join(names)
+    if not listed:
+        return Verdict(True, reads)
+    scripts = "allow-listed harness script: " + ", ".join(listed)
+    return Verdict(False, f"{scripts}; {reads}" if names else scripts, listed=True)
