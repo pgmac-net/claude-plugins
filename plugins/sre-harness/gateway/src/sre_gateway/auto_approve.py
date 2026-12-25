@@ -63,6 +63,11 @@ class AutoApproveMixin:
     def _log_question(self, session: Session, event: str, *args: Any) -> None:  # pragma: no cover - Gateway's
         raise NotImplementedError
 
+    def refuse_moved(
+        self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str
+    ) -> PermissionAnswer | None:  # pragma: no cover - MovedScriptsMixin's
+        raise NotImplementedError
+
     async def _decide(
         self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str
     ) -> PermissionAnswer:  # pragma: no cover - Gateway's
@@ -70,7 +75,9 @@ class AutoApproveMixin:
 
     async def _ask(self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str) -> PermissionAnswer:
         """The answer to one permission request. A refused call never runs, so it cannot have moved the shell."""
-        answer = await self._decide(session, tool, tool_input, tool_use_id)
+        answer = self.refuse_moved(session, tool, tool_input, tool_use_id)
+        if answer is None:
+            answer = await self._decide(session, tool, tool_input, tool_use_id)
         if not answer.allow and tool_use_id:
             session.refused_calls.add(tool_use_id)
             session.shell_moves.discard(tool_use_id)

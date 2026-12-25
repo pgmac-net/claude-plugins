@@ -38,6 +38,7 @@ from sre_gateway.commands import CommandsMixin, Vitals
 from sre_gateway.indicator import THINKING, IndicatedChat, activity_for
 from sre_gateway.model_choice import ModelMixin, ModelRecorder
 from sre_gateway.models import ModelChoice
+from sre_gateway.moved_scripts import MovedScriptsMixin
 from sre_gateway.naming import channel_name, chunks
 from sre_gateway.notices import (
     QUESTION_BUSY,
@@ -85,6 +86,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     charts_view.ChartsMixin,
     images.SharingMixin,
     BusyMixin,
+    MovedScriptsMixin,  # ahead of AutoApproveMixin, which calls it
     AutoApproveMixin,
 ):  # pylint: disable=too-many-instance-attributes
     def __init__(  # noqa: PLR0913  # pylint: disable=too-many-arguments,too-many-locals
@@ -684,6 +686,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             self._waiting -= 1
             session.waiting = False
         self.start_afresh(session)
+        self.note_scripts(session)
         triage = session.conv.triage_token if session.conv.policy == TRIAGE else None
         model = await self.model_for_start(session)
         agent, factory = self.agent_of(session), self.factory_for(session)

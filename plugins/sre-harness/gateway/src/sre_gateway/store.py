@@ -63,6 +63,8 @@ class Conversation:  # pylint: disable=too-many-instance-attributes  # a persist
     agent: str = ""
     # The agent now running has none of the conversation: its next message says so. Cleared by a turn that worked.
     takeover: bool = False
+    # Where the harness scripts were when an agent last worked here; empty for files saved before the field existed.
+    scripts: str = ""
     # The open offer to continue on the backup agent, as [channel, message]; empty when there is none.
     offer: list[str] = field(default_factory=list)
     # Tokens and cost by model: {model: {"in", "out", "cost", "turns"}}.

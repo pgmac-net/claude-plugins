@@ -223,6 +223,8 @@ class BackupMixin:
     async def after_answer(self, session: Session) -> None:
         """A turn worked: the agent has taken over, and an offer to leave it is out of date."""
         session.conv.takeover = False
+        session.conv.scripts = str(harness.SCRIPTS)
+        self._save()
         if session.conv.offer:
             await self.close_offer(session, f"{agent_name(session.driver_agent)} answered again.")
 
