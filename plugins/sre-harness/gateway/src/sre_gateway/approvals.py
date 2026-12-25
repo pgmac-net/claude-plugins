@@ -12,13 +12,16 @@ import json
 import logging
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sre_gateway.agent import PermissionAnswer
 from sre_gateway.carry_on import logged, name_of
 from sre_gateway.chat import ApprovalView, ChatAdapter, Click, Place, Posted
+
+if TYPE_CHECKING:
+    from sre_gateway.command_thread import RequestCopy
 
 log = logging.getLogger(__name__)
 
@@ -63,8 +66,12 @@ class Decision:
 Recorder = Callable[[Decision], None]
 
 
+async def nobody(_channel: str) -> tuple[str, ...]:
+    return ()
+
+
 @dataclass
-class _Pending:
+class _Pending:  # pylint: disable=too-many-instance-attributes
     view: ApprovalView
     incident: str
     tool_input: dict[str, Any]
@@ -77,6 +84,10 @@ class _Pending:
     # Set by withdraw alone. A settled 'done' does not say it: a click and an expiry settle it too.
     withdrawn: bool = False
     asked: float = field(default_factory=time.time)
+    # The latest outcome its card was given.
+    outcome: str | None = None
+    # The command thread's copy of the card (homelabia#720).
+    copy: RequestCopy | None = None
 
 
 def describe(tool: str, tool_input: dict[str, Any]) -> tuple[str, str | None]:
@@ -101,7 +112,12 @@ class ApprovalBroker:
         scrub: Callable[[str], str],
         closed: Callable[[str], bool] = lambda _incident: False,
         changed: Callable[[], None] = lambda: None,
+        mention: Callable[[str], Awaitable[tuple[str, ...]]] = nobody,
+        copy: Callable[[Place, ApprovalView, str | None], RequestCopy | None] = lambda _place, _view, _link: None,
     ):
+        # Who a request in this channel mentions, and what copies it to the command thread.
+        self._mention = mention
+        self._copy = copy
         self._closed = closed
         self._changed = changed
         self._chat = chat
@@ -181,7 +197,13 @@ class ApprovalBroker:
         self._pending[view.request_id] = pending
         self._changed()
         try:
-            pending.posted = await self._chat.post_approval(place, view)
+            # Asked for only now, so that a stop during the wait finds the request and withdraws it.
+            mention = await self._mention(place.channel)
+            if pending.withdrawn:
+                self._pending.pop(view.request_id, None)
+                self._changed()
+                return pending.done.result()
+            pending.posted = await self._chat.post_approval(place, view, mention)
         except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
             log.exception("could not post an approval request")
             pending.closed = True
@@ -190,8 +212,11 @@ class ApprovalBroker:
             return PermissionAnswer(False, "Refused: the approval request could not be posted to chat.")
         with logged(log, "could not fetch the request's link"):
             pending.link = await self._chat.permalink(pending.posted)
+        pending.copy = self._copy(place, view, pending.link)
         if pending.withdrawn:  # while it was being posted
             await self._close(pending, WITHDRAWN)
+        elif pending.copy is not None and pending.outcome is not None:  # answered before it had a copy
+            pending.copy.close(pending.outcome)
         try:
             return await asyncio.wait_for(asyncio.shield(pending.done), self._ttl)
         except TimeoutError:
@@ -285,6 +310,9 @@ class ApprovalBroker:
             self._record(Decision.unasked(incident, "refused", tool, tool_input, tool_use_id, reason))
 
     async def _close(self, pending: _Pending, outcome: str) -> None:
+        pending.outcome = outcome
+        if pending.copy is not None:
+            pending.copy.close(outcome)
         if pending.posted is None:
             return
         with logged(log, "could not update an approval request"):

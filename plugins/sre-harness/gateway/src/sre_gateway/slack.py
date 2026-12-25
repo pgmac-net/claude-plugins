@@ -35,12 +35,27 @@ from sre_gateway.chat import (
     Place,
     Posted,
     SharedImage,
+    ThreadGone,
     UploadRefused,
+)
+from sre_gateway.slack_requests import (
+    APPROVE,
+    DENY,
+    DENY_REASON,
+    REASON_VIEW,
+    escape,
+    mentioning,
+    reason_modal,
+    request_blocks,
 )
 
 log = logging.getLogger(__name__)
 
-APPROVE, DENY, DENY_REASON, REASON_VIEW = "sre_approve", "sre_deny", "sre_deny_reason", "sre_deny_reason_view"
+# What Slack says when a thread takes no more replies.
+THREAD_GONE = frozenset(
+    {"thread_not_found", "message_not_found", "cannot_reply_to_message", "restricted_action_thread_locked"}
+)
+MEMBERS_PAGE, MEMBERS_PAGES = 200, 5
 IGNORED_INVITE_ERRORS = {"already_in_channel", "cant_invite_self"}
 TYPING = "is writing…"  # Slack puts the app's name in front.
 # A message with an attachment has this subtype; every other subtype (edits, joins, bot posts) is ignored.
@@ -79,11 +94,6 @@ def file_refs(event: dict[str, Any]) -> tuple[FileRef, ...]:
             )
         )
     return tuple(refs)
-
-
-def escape(text: str) -> str:
-    """Slack's three control characters, so text cannot form a mention or a link."""
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 # The agent's text is untrusted input to these checks, so none of them uses a pattern
@@ -398,60 +408,8 @@ def to_markdown_block(text: str, hosts: frozenset[str] = frozenset()) -> str:
     return "\n".join(out)
 
 
-def _request_blocks(view: ApprovalView, footer: str, buttons: bool) -> list[dict[str, Any]]:
-    """The request. What will run is a literal preformatted block: nothing in it can format, mention or link.
-
-    The agent's description and the outcome are plain text for the same reason.
-    """
-    header = f"*Approval needed* for `{escape(view.tool)}`. This will run:"
-    if view.statement_link:
-        header += f"\n<{view.statement_link}|The agent's statement of the command and its blast radius>"
-    elif not view.description:
-        header += "\nNo statement of intent was given."
-    blocks: list[dict[str, Any]] = [
-        {"type": "section", "text": {"type": "mrkdwn", "text": header}},
-        {
-            "type": "rich_text",
-            "elements": [{"type": "rich_text_preformatted", "elements": [{"type": "text", "text": view.summary}]}],
-        },
-    ]
-    if view.description:
-        blocks.append(
-            {
-                "type": "context",
-                "elements": [{"type": "plain_text", "text": f"Agent's description (unverified): {view.description}"}],
-            }
-        )
-    blocks.append({"type": "context", "elements": [{"type": "plain_text", "text": footer}]})
-    if buttons:
-        blocks.append(
-            {
-                "type": "actions",
-                "elements": [
-                    {
-                        "type": "button",
-                        "action_id": APPROVE,
-                        "style": "primary",
-                        "text": {"type": "plain_text", "text": "Approve"},
-                        "value": view.request_id,
-                    },
-                    {
-                        "type": "button",
-                        "action_id": DENY,
-                        "style": "danger",
-                        "text": {"type": "plain_text", "text": "Deny"},
-                        "value": view.request_id,
-                    },
-                    {
-                        "type": "button",
-                        "action_id": DENY_REASON,
-                        "text": {"type": "plain_text", "text": "Deny with reason"},
-                        "value": view.request_id,
-                    },
-                ],
-            }
-        )
-    return blocks
+def _gone(exc: SlackApiError, thread: str | None) -> bool:
+    return thread is not None and exc.response.get("error") in THREAD_GONE
 
 
 class SlackAdapter:  # pylint: disable=too-many-public-methods,too-many-instance-attributes
@@ -777,7 +735,7 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods,too-many-instance
         @app.action(DENY_REASON)
         async def _deny_reason(ack: Any, body: dict[str, Any]) -> None:
             await ack()
-            modal = _reason_modal(body["actions"][0]["value"])
+            modal = reason_modal(body["actions"][0]["value"])
             await self._client.views_open(trigger_id=body["trigger_id"], view=modal)
 
         @app.view(REASON_VIEW)
@@ -846,6 +804,8 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods,too-many-instance
         try:
             reply = await self._client.chat_postMessage(**args, **({"blocks": blocks} if blocks else {}))
         except SlackApiError as exc:
+            if _gone(exc, place.thread):
+                raise ThreadGone(str(exc.response.get("error"))) from exc
             if not blocks:
                 raise
             self._note_refused(exc)
@@ -901,22 +861,49 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods,too-many-instance
         reply = await self._client.chat_getPermalink(channel=posted.channel, message_ts=posted.ts)
         return reply.get("permalink")
 
-    async def post_approval(self, place: Place, view: ApprovalView) -> Posted:
+    async def post_approval(self, place: Place, view: ApprovalView, mention: tuple[str, ...] = ()) -> Posted:
         footer = f"Expires in {max(1, view.expires_in_seconds // 60)} min. Only listed approvers can answer."
         reply = await self._client.chat_postMessage(
             channel=place.channel,
             thread_ts=place.thread,
-            text=f"Approval needed for {view.tool}",
-            blocks=_request_blocks(view, footer, buttons=True),
+            text=f"{mentioning(mention)}Approval needed for {escape(view.tool)}",
+            blocks=request_blocks(view, footer, buttons=True, mention=mention),
         )
         return Posted(reply["channel"], reply["ts"])
+
+    async def post_approval_copy(self, place: Place, view: ApprovalView, link: str | None) -> Posted:
+        # Not one broadcast reply: Slack does not promise buttons on the channel's side of a broadcast.
+        try:
+            reply = await self._client.chat_postMessage(
+                channel=place.channel,
+                thread_ts=place.thread,
+                text=escape(f"Approval asked for in the channel: {view.tool}"),
+                blocks=request_blocks(view, "Asked for in the channel.", buttons=False, answer_at=link),
+            )
+        except SlackApiError as exc:
+            if _gone(exc, place.thread):
+                raise ThreadGone(str(exc.response.get("error"))) from exc
+            raise
+        return Posted(reply["channel"], reply["ts"])
+
+    async def members(self, channel: str) -> frozenset[str]:
+        """Needs groups:read, or channels:read for a public channel. Reads the first 1,000 members at most."""
+        found: set[str] = set()
+        cursor = ""
+        for _page in range(MEMBERS_PAGES):
+            reply = await self._client.conversations_members(channel=channel, limit=MEMBERS_PAGE, cursor=cursor)
+            found.update(reply.get("members") or [])
+            cursor = (reply.get("response_metadata") or {}).get("next_cursor") or ""
+            if not cursor:
+                break
+        return frozenset(found)
 
     async def close_approval(self, posted: Posted, view: ApprovalView, outcome: str) -> None:
         await self._client.chat_update(
             channel=posted.channel,
             ts=posted.ts,
             text=escape(f"Approval request for {view.tool}: {outcome}"),
-            blocks=_request_blocks(view, outcome, buttons=False),
+            blocks=request_blocks(view, outcome, buttons=False),
         )
 
     async def tell(self, place: Place, user: str, text: str) -> None:
@@ -958,22 +945,3 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods,too-many-instance
 
     def escape(self, text: str) -> str:
         return escape(text)
-
-
-def _reason_modal(request_id: str) -> dict[str, Any]:
-    return {
-        "type": "modal",
-        "callback_id": REASON_VIEW,
-        "private_metadata": request_id,
-        "title": {"type": "plain_text", "text": "Deny with reason"},
-        "submit": {"type": "plain_text", "text": "Deny"},
-        "close": {"type": "plain_text", "text": "Cancel"},
-        "blocks": [
-            {
-                "type": "input",
-                "block_id": "reason",
-                "label": {"type": "plain_text", "text": "Why not?"},
-                "element": {"type": "plain_text_input", "action_id": "reason", "multiline": True, "max_length": 500},
-            }
-        ],
-    }

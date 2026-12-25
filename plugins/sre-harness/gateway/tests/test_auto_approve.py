@@ -33,8 +33,8 @@ def state(monkeypatch, tmp_path):
     return tmp_path
 
 
-@pytest.fixture
-def rules(state):
+def read_rules(state):
+    """A site with one file to read and one key that may not be."""
     site = state / "site"
     site.mkdir()
     (site / "notes.md").write_text("web\n", encoding="utf-8")
@@ -42,6 +42,11 @@ def rules(state):
     (state / ".ssh" / "id").write_text("secret", encoding="utf-8")
     policy = harness.tool_policy.Policy.from_rules(harness.chat_policy.rules({}), home=state)
     return ReadOnlyRules(policy=policy, cwd=site)
+
+
+@pytest.fixture
+def rules(state):
+    return read_rules(state)
 
 
 def ask(command, call_id="t-9"):

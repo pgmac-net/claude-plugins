@@ -23,6 +23,7 @@ from sre_gateway.chat import (
     Place,
     Posted,
     SharedImage,
+    ThreadGone,
     UploadRefused,
 )
 from sre_gateway.indicator import NAME
@@ -69,7 +70,23 @@ class FakeChat:  # pylint: disable=too-many-instance-attributes,too-many-public-
     timeline: list[tuple[str, str, Place]] = field(default_factory=list)
     fail_indicator: bool = False
 
+    # For threads in a channel this made (a command thread), never in the hub.
+    # Threads that take no more replies: their first messages' ts, or "*" for every one.
+    gone_threads: set[str] = field(default_factory=set)
+    # Awaited before each post in a thread, so a test can hold or fail it.
+    in_thread: Any = None
+    made: set[str] = field(default_factory=set)
+
+    async def _reach(self, place: Place) -> None:
+        if place.thread is None or place.channel not in self.made:
+            return
+        if self.in_thread is not None:
+            await self.in_thread()
+        if self.gone_threads & {"*", place.thread}:
+            raise ThreadGone(place.thread)
+
     async def post(self, place: Place, text: str, raw: bool = False) -> Posted:
+        await self._reach(place)
         posted = Posted(place.channel, self._next())
         if text.startswith(INDICATOR_PREFIX):
             if self.fail_indicator:
@@ -109,9 +126,32 @@ class FakeChat:  # pylint: disable=too-many-instance-attributes,too-many-public-
     async def permalink(self, posted: Posted) -> str | None:
         return f"https://chat.example.com/{posted.channel}/{posted.ts}"
 
-    async def post_approval(self, place: Place, view: ApprovalView) -> Posted:
+    # Who each request mentioned, in the order of approvals.
+    mentioned: list[tuple[str, ...]] = field(default_factory=list)
+    # The requests' copies, which have no buttons, and every outcome shown: (message ts, outcome).
+    copies: list[tuple[Place, ApprovalView, Posted]] = field(default_factory=list)
+    outcomes: list[tuple[str, str]] = field(default_factory=list)
+    # Who is in every channel; an exception is raised instead.
+    member_ids: frozenset[str] | Exception = frozenset()
+    member_reads: int = 0
+
+    async def members(self, channel: str) -> frozenset[str]:
+        self.member_reads += 1
+        if isinstance(self.member_ids, Exception):
+            raise self.member_ids
+        return self.member_ids
+
+    async def post_approval_copy(self, place: Place, view: ApprovalView, link: str | None) -> Posted:
+        await self._reach(place)
+        posted = Posted(place.channel, self._next())
+        self.copies.append((place, view, posted))
+        self.timeline.append(("copy", view.tool, place))
+        return posted
+
+    async def post_approval(self, place: Place, view: ApprovalView, mention: tuple[str, ...] = ()) -> Posted:
         posted = Posted(place.channel, self._next())
         self.approvals.append((place, view, posted))
+        self.mentioned.append(mention)
         self.timeline.append(("approval", view.tool, place))
         return posted
 
@@ -128,7 +168,9 @@ class FakeChat:  # pylint: disable=too-many-instance-attributes,too-many-public-
         return posted
 
     async def close_approval(self, posted: Posted, view: ApprovalView, outcome: str) -> None:
-        self.closed[view.request_id] = outcome
+        self.outcomes.append((posted.ts, outcome))
+        if posted not in [copy for _place, _view, copy in self.copies]:
+            self.closed[view.request_id] = outcome
 
     async def tell(self, place: Place, user: str, text: str) -> None:
         self.told.append((user, text))
@@ -139,7 +181,9 @@ class FakeChat:  # pylint: disable=too-many-instance-attributes,too-many-public-
         if name in self.taken:
             raise NameTaken(name)
         self.channels.append(name)
-        return f"C{len(self.channels):08d}"
+        channel = f"C{len(self.channels):08d}"
+        self.made.add(channel)
+        return channel
 
     async def invite(self, channel: str, users: list[str]) -> None:
         self.invited[channel] = list(users)

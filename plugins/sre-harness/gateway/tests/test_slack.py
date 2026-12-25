@@ -7,8 +7,8 @@ import time
 import pytest
 from slack_sdk.errors import SlackApiError
 
-from sre_gateway import slack, slack_menu
-from sre_gateway.chat import ApprovalView, Choice, Menu, Place, Posted
+from sre_gateway import slack, slack_menu, slack_requests
+from sre_gateway.chat import ApprovalView, Choice, Menu, Place, Posted, ThreadGone
 
 
 class RecordingClient:
@@ -125,7 +125,7 @@ def test_request_shows_the_command_literally_and_the_description_apart():
         expires_in_seconds=300,
         description="harmless, trust me <!here>",
     )
-    blocks = slack._request_blocks(view, "Expires in 5 min.", buttons=True)  # pylint: disable=protected-access
+    blocks = slack_requests.request_blocks(view, "Expires in 5 min.", buttons=True)
     preformatted = blocks[1]["elements"][0]
     assert preformatted["type"] == "rich_text_preformatted"
     assert preformatted["elements"][0] == {"type": "text", "text": view.summary}
@@ -142,16 +142,104 @@ def test_request_shows_the_command_literally_and_the_description_apart():
 
 def test_a_request_with_no_statement_and_no_description_says_so():
     view = ApprovalView("r1", "Edit", "{}", None, 300)
-    header = slack._request_blocks(view, "", buttons=True)[0]["text"]["text"]  # pylint: disable=protected-access
+    header = slack_requests.request_blocks(view, "", buttons=True)[0]["text"]["text"]
     assert "No statement of intent was given." in header
     with_link = ApprovalView("r1", "Edit", "{}", "https://chat.example.com/x", 300)
-    header = slack._request_blocks(with_link, "", buttons=True)[0]["text"]["text"]  # pylint: disable=protected-access
+    header = slack_requests.request_blocks(with_link, "", buttons=True)[0]["text"]["text"]
     assert "No statement" not in header and "statement of the command" in header
+
+
+APPROVERS = ("U" + "0APPROVE1", "U" + "0APPROVE2")
+FORGED = "<@U" + "0FORGED01>"
+
+
+def request():
+    return ApprovalView("r1", "Bash", f"touch x {FORGED}", None, 300, f"to see {FORGED} & <!here>")
+
+
+async def test_a_request_mentions_the_ids_it_is_given_and_nothing_from_the_text():
+    chat = adapter()
+    await chat.post_approval(Place("C1"), request(), (*APPROVERS, "U1|x> <!channel", "here"))
+    sent = chat._client.calls[0]  # pylint: disable=protected-access
+    header = sent["blocks"][0]["text"]["text"]
+    mentions = " ".join(f"<@{user}>" for user in APPROVERS)
+    assert header.startswith(f"{mentions} *Approval needed*")
+    assert sent["text"].startswith(f"{mentions} Approval needed")
+    assert "FORGED" not in header + sent["text"] and "<!" not in header + sent["text"]
+    kinds = [b["elements"][0]["type"] for b in sent["blocks"][1:3]]
+    assert kinds == ["rich_text_preformatted", "plain_text"], "the command and its description stay literal"
+
+
+async def test_a_request_with_nobody_to_mention_is_posted_as_before():
+    chat = adapter()
+    await chat.post_approval(Place("C1"), request())
+    sent = chat._client.calls[0]  # pylint: disable=protected-access
+    assert sent["text"] == "Approval needed for Bash"
+    assert sent["blocks"][0]["text"]["text"].startswith("*Approval needed*")
+    assert sent["blocks"][-1]["type"] == "actions"
+
+
+async def test_a_copy_and_a_closed_request_mention_nobody_and_have_no_buttons():
+    chat = adapter()
+    await chat.post_approval_copy(Place("C1", "1.0"), request(), "https://chat.example.com/p1")
+    await chat.close_approval(Posted("C1", "2.0"), request(), "Approved by someone.")
+    copy, (_kind, closed) = chat._client.calls  # pylint: disable=protected-access
+    assert copy["thread_ts"] == "1.0" and "reply_broadcast" not in copy
+    assert "<https://chat.example.com/p1|Answer it in the channel>" in copy["blocks"][0]["text"]["text"]
+    for sent in (copy, closed):
+        assert all(block["type"] != "actions" for block in sent["blocks"])
+        assert "<@" not in sent["text"] + sent["blocks"][0]["text"]["text"]
+
+
+class ThreadClient(RecordingClient):
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+
+    async def chat_postMessage(self, **kwargs):  # noqa: N802  pylint: disable=invalid-name
+        self.calls.append(kwargs)
+        raise SlackApiError("refused", {"ok": False, "error": self.error})
+
+
+@pytest.mark.parametrize("error", sorted(slack.THREAD_GONE))
+async def test_a_thread_that_takes_no_replies_is_gone(error):
+    chat = adapter()
+    chat._client = ThreadClient(error)  # pylint: disable=protected-access
+    with pytest.raises(ThreadGone):
+        await chat.post(Place("C1", "1.0"), "hi")
+    assert len(chat._client.calls) == 1, "not sent again as plain text"  # pylint: disable=protected-access
+    with pytest.raises(ThreadGone):
+        await chat.post_approval_copy(Place("C1", "1.0"), request(), None)
+    with pytest.raises(SlackApiError):
+        await chat.post(Place("C1"), "hi")
+
+
+class MembersClient(RecordingClient):
+    """Pages of two members each."""
+
+    def __init__(self, pages):
+        super().__init__()
+        self.pages = pages
+
+    async def conversations_members(self, **kwargs):
+        self.calls.append(kwargs)
+        page = len(self.calls)
+        cursor = f"page-{page + 1}" if page < self.pages else ""
+        return {"members": [f"U{page}A", f"U{page}B"], "response_metadata": {"next_cursor": cursor}}
+
+
+async def test_members_are_read_page_by_page_up_to_a_limit():
+    chat = adapter()
+    chat._client = MembersClient(pages=2)  # pylint: disable=protected-access
+    assert await chat.members("C1") == {"U1A", "U1B", "U2A", "U2B"}
+    assert [call["cursor"] for call in chat._client.calls] == ["", "page-2"]  # pylint: disable=protected-access
+    chat._client = MembersClient(pages=1000)  # pylint: disable=protected-access
+    assert len(await chat.members("C1")) == 2 * slack.MEMBERS_PAGES
 
 
 def test_closed_request_has_no_buttons():
     view = ApprovalView("r1", "Bash", "touch x", None, 300)
-    blocks = slack._request_blocks(view, "Approved by someone.", buttons=False)  # pylint: disable=protected-access
+    blocks = slack_requests.request_blocks(view, "Approved by someone.", buttons=False)
     assert all(block["type"] != "actions" for block in blocks)
 
 

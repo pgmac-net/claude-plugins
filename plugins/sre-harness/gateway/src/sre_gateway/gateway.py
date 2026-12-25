@@ -42,9 +42,11 @@ from sre_gateway.asking import Questions, log_question
 from sre_gateway.auto_approve import AutoApprove
 from sre_gateway.carry_on import logged, name_of
 from sre_gateway.chat import ChatAdapter, Click, Command, Incoming, Pick, Place, Posted
+from sre_gateway.command_thread import CommandThread
 from sre_gateway.commands import Commands, GatewayStatus, Vitals, answer_command
 from sre_gateway.incidents import Incidents
 from sre_gateway.indicator import THINKING, IndicatedChat, activity_for
+from sre_gateway.mentions import Mentions
 from sre_gateway.model_choice import ChosenModels, Failover, ModelCommands, ModelRecorder
 from sre_gateway.models import ModelChoice
 from sre_gateway.moved_scripts import MovedScripts
@@ -133,6 +135,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             quiet_triages=lambda: len(security.quiet) if security else 0,
             stopping=lambda: self._stopping,
         )
+        self.command_thread = CommandThread(self.chat, self.sessions, scrub, self._save, self._say)
         self.broker = ApprovalBroker(
             self.chat,
             approvers=settings.approvers,
@@ -141,6 +144,8 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             scrub=scrub,
             closed=audit_closed or (lambda _incident: False),
             changed=self.busy_file.publish,
+            mention=Mentions(self.chat, settings.approvers).in_channel,
+            copy=self.command_thread.asked,
         )
         self.store = Store(settings.state_dir / "conversations.json")
         self.slots = Slots(settings.max_sessions, self.sessions)
@@ -303,7 +308,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             release=self._release,
             stop=self.stops.command,
         )
-        self.auto_approve = AutoApprove(settings.read_only, record, log_question, self._say)
+        self.auto_approve = AutoApprove(settings.read_only, record, log_question, self.command_thread.ran)
         self.permissions = Permissions(
             self.chat, self.moved_scripts, self.auto_approve, self.broker, record, log_question
         )
@@ -341,6 +346,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             await self._park(session)
             if session.question:
                 log_question(session, "ended", "the gateway stopped")
+        await self.command_thread.flush()
         self._save()
         self.busy_file.publish()
         await self.security_triage.quiet.cut_off()  # last: everything is saved, and it is bounded

@@ -10,7 +10,8 @@ a security triage), the call runs at once. It is never silent:
   nothing is approved and the call goes the usual way (an approval request, or a refusal). A question writes
   it to its own log instead, which like every question-log write is best-effort and reported in status. A
   triage with no record yet has no log to write to; the chat line below is its trace.
-- one line in the conversation says what ran and which rule allowed it, redacted and cut short.
+- one line says what ran and which rule allowed it, redacted and cut short: in the incident's command thread, or
+  in the conversation when that is itself a thread (homelabia#720).
 
 A site turns this off with `chat.auto_approve_reads: false`.
 """
@@ -30,7 +31,6 @@ from sre_gateway.carry_on import noted
 from sre_gateway.session import SECURITY, TRIAGE
 
 if TYPE_CHECKING:
-    from sre_gateway.chat import Place, Posted
     from sre_gateway.session import Session
 
 log = logging.getLogger(__name__)
@@ -70,7 +70,8 @@ class AutoApprove:
     rules: ReadOnlyRules | None
     record: Recorder
     log_question: Callable[..., None]
-    say: Callable[[Place, str], Awaitable[Posted | None]]
+    # Shows the line, without holding up the command.
+    show: Callable[[Session, str], Awaitable[None]]
 
     async def answer(
         self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str
@@ -88,7 +89,7 @@ class AutoApprove:
             return None
         if not self._recorded(session, tool, tool_input, tool_use_id, verdict.reason):
             return None
-        await self.say(session.place, ran_line(command, verdict.reason))
+        await self.show(session, ran_line(command, verdict.reason))
         return PermissionAnswer(True)
 
     @staticmethod

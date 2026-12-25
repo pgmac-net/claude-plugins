@@ -182,7 +182,7 @@ async def test_approval_wait_clears_typing_and_says_so(state):
     assert "waiting for approval" in chat.edits[-1][1]
     assert chat.typing[-1][1] is False
     # The line moved below the request, and typing stayed off.
-    assert chat.timeline[-1][0] == "line"
+    assert [kind for kind, _text, place in chat.timeline if place.thread is None][-1] == "line"
     await gateway.on_click(Click(view.request_id, OWNER, "approve"))
     await settle()
     assert "Done." in chat.texts()[-1]
