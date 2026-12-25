@@ -201,7 +201,7 @@ async def test_one_unreadable_source_does_not_hide_the_others(state):
     feed = FakeFeed()
     feed.fail = True
     gateway, _chat, _records, _policies = make_runner(state, [], {}, feed)
-    gateway.tracker.records = Summary([incident_record()])
+    gateway.incidents.tracker.records = Summary([incident_record()])
     said = await Asker(gateway)("sre", "status")
     assert "could not be read (ConnectionError)" in said and "[incidents-7]" in said
 
