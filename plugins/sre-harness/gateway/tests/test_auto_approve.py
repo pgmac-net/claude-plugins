@@ -65,6 +65,22 @@ async def test_a_read_only_command_runs_without_asking_and_is_recorded_and_shown
     await gateway.shutdown()
 
 
+async def test_a_piped_harness_read_runs_and_a_piped_harness_write_asks(state, rules):
+    """homelabia#723: the real scripts directory of the gateway is the one the judge accepts."""
+    scripts = harness.SCRIPTS
+    gateway, chat, records, log = await incident_turn(state, rules, f"uv run {scripts}/kube_read.py get pods | head")
+    assert chat.approvals == [] and log["answers"][-1].allow
+    assert records[-1].reason == "read-only: kube_read.py, head"
+    await gateway.shutdown()
+    gateway, chat, _t, _records, session, _log = await opened(
+        state, [[ask(f"uv run {scripts}/timeline.py add --type action --text x | tail -1")]], read_only=rules
+    )
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "look", "51.0"))
+    await settle()
+    assert len(chat.approvals) == 1
+    await gateway.shutdown()
+
+
 async def test_a_mutation_still_asks(state, rules):
     gateway, chat, records, _log = await incident_turn(state, rules, WRITE)
     assert len(chat.approvals) == 1
