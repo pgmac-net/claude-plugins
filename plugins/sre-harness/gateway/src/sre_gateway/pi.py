@@ -88,15 +88,6 @@ class PiSetup:
         return argv
 
 
-def _write_private(path: Path, data: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.parent.chmod(0o700)
-    temp = path.with_name(f".{path.name}.tmp")
-    temp.write_text(data, encoding="utf-8")
-    temp.chmod(0o600)
-    temp.replace(path)
-
-
 def prepare_home(
     home: Path, mcp_servers: dict[str, dict[str, Any]], nagios: dict[str, str] | None, nagios_command: str | None
 ) -> list[str]:
@@ -119,7 +110,7 @@ def prepare_home(
     if nagios is not None and nagios_command:
         config = home / "nagios-mcp.json"
         payload = {"ca_cert_path": None, **nagios}
-        _write_private(config, json.dumps(payload) + "\n")
+        harness.private_files.write_private(config, json.dumps(payload) + "\n")
         servers["nagios"] = {
             "command": nagios_command,
             "args": ["--transport", "stdio", "--config", str(config)],
@@ -127,9 +118,11 @@ def prepare_home(
         }
     elif nagios is not None:
         warnings.append("no nagios-mcp command: the agent has no Nagios tools")
-    _write_private(home / "mcp.json", json.dumps({"autoEnableCodemode": False, "mcpServers": servers}, indent=2))
+    harness.private_files.write_private(
+        home / "mcp.json", json.dumps({"autoEnableCodemode": False, "mcpServers": servers}, indent=2)
+    )
     if not (home / "settings.json").exists():
-        _write_private(home / "settings.json", "{}\n")
+        harness.private_files.write_private(home / "settings.json", "{}\n")
     return warnings
 
 

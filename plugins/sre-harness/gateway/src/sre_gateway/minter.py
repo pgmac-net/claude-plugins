@@ -26,7 +26,6 @@ import json
 import logging
 import os
 import sys
-import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -36,6 +35,7 @@ from typing import Any
 PLUGIN_ROOT = Path(os.environ.get("SRE_HARNESS_PLUGIN") or Path(__file__).resolve().parents[3]).resolve()
 sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
 import github_app  # noqa: E402  pylint: disable=wrong-import-position,import-error
+import private_files  # noqa: E402  pylint: disable=wrong-import-position,import-error
 
 log = logging.getLogger("sre_gateway.minter")
 
@@ -94,19 +94,6 @@ class Settings:
         )
 
 
-def _replace(folder: Path, name: str, text: str, mode: int) -> None:
-    """Write folder/name atomically with this mode: a reader sees the old file or the new one, never half."""
-    handle, temporary = tempfile.mkstemp(dir=folder, prefix=f".{name}.")
-    try:
-        os.fchmod(handle, mode)
-        with os.fdopen(handle, "w", encoding="utf-8") as out:
-            out.write(text)
-        os.replace(temporary, folder / name)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
-
-
 def bot_login(app: github_app.App, now: float) -> str:
     """The App's bot account, as commits and comments name it: '<slug>[bot]'."""
     return f"{github_app.request('GET', f'{app.api}/app', app.jwt(now))['slug']}[bot]"
@@ -123,7 +110,7 @@ def mint(settings: Settings, now: float, login: str) -> github_app.Token:
             f"the token covers {sorted(token.repositories)}, not {list(settings.repositories)}: "
             "install the App on every repository listed"
         )
-    _replace(settings.folder, TOKEN_FILE, token.value, 0o640)
+    private_files.replace(settings.folder / TOKEN_FILE, token.value, 0o640)
     meta = {
         "login": login,
         "minted_at": now,
@@ -131,7 +118,7 @@ def mint(settings: Settings, now: float, login: str) -> github_app.Token:
         "repositories": token.repositories,
         "permissions": token.permissions,
     }
-    _replace(settings.folder, META_FILE, json.dumps(meta, sort_keys=True) + "\n", 0o644)
+    private_files.replace(settings.folder / META_FILE, json.dumps(meta, sort_keys=True) + "\n", 0o644)
     return token
 
 

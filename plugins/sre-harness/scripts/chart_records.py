@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +28,7 @@ import audit_hook
 import image_files
 import redact
 import sre_common
+from private_files import write_private
 from sre_common import SiteError
 
 MAX_TEXT = 1000
@@ -53,22 +53,9 @@ def charts_dir(incident_id: str) -> Path:
     return sre_common.state_dir() / "charts" / incident_id
 
 
-def _write_private(path: Path, data: bytes) -> None:
-    """Write a file only its owner can read, in a directory only its owner can enter."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.parent.chmod(0o700)
-    if path.is_symlink():
-        raise SiteError(f"{path} is a link; not writing through it")
-    handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    try:
-        os.write(handle, data)
-    finally:
-        os.close(handle)
-
-
 def _write_record(incident_id: str, record: dict[str, Any]) -> None:
     path = charts_dir(incident_id) / f"{record['sha256']}.json"
-    _write_private(path, (json.dumps(record, sort_keys=True, indent=1) + "\n").encode())
+    write_private(path, (json.dumps(record, sort_keys=True, indent=1) + "\n").encode())
 
 
 def _read_record(path: Path) -> dict[str, Any] | None:
@@ -217,7 +204,7 @@ def keep_drawn(incident_id: str, data: bytes, provenance: dict[str, Any], doc: d
     if image_files.sniff(data[:16]) != "png":
         raise SiteError("chart.py keeps only the PNGs it drew")
     env_values = redact.env_secrets(extra_names=sre_common.credential_names(doc))
-    _write_private(charts_dir(incident_id) / f"{digest}.png", data)
+    write_private(charts_dir(incident_id) / f"{digest}.png", data)
     earlier = load_records(incident_id).get(digest) or {}
     record = {**redacted(provenance, env_values), "sha256": digest, "type": "png", "incident": incident_id}
     for field in ("drawn_at", "shows", "conclusion", "noted_at"):

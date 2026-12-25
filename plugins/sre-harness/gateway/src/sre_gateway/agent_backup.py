@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from sre_gateway import harness
 from sre_gateway.agent import DriverFactory, Limit, TurnEnd
+from sre_gateway.carry_on import logged
 from sre_gateway.chat import Choice, Menu, Place, Posted
 from sre_gateway.limit_warnings import AGENT_NAMES
 from sre_gateway.models import CLAUDE_ALIASES, MAX_OPTIONS, ModelChoice
@@ -215,10 +216,8 @@ class BackupMixin:
         channel, ts = session.conv.offer
         session.conv.offer = []
         self._save()
-        try:
+        with logged(log, "could not close the offer of the backup agent", logging.WARNING):
             await self.chat.update(Posted(channel, ts), self._scrub(outcome))
-        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.warning("could not close the offer of the backup agent", exc_info=True)
 
     async def after_answer(self, session: Session) -> None:
         """A turn worked: the agent has taken over, and an offer to leave it is out of date."""

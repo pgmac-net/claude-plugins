@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from sre_gateway.agent import PermissionAnswer
+from sre_gateway.carry_on import logged, name_of
 from sre_gateway.chat import ApprovalView, ChatAdapter, Click, Place, Posted
 
 log = logging.getLogger(__name__)
@@ -165,10 +166,8 @@ class ApprovalBroker:
             self._pending.pop(view.request_id, None)
             self._changed()
             return PermissionAnswer(False, "Refused: the approval request could not be posted to chat.")
-        try:
+        with logged(log, "could not fetch the request's link"):
             pending.link = await self._chat.permalink(pending.posted)
-        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.exception("could not fetch the request's link")
         try:
             return await asyncio.wait_for(asyncio.shield(pending.done), self._ttl)
         except TimeoutError:
@@ -183,10 +182,8 @@ class ApprovalBroker:
             return await pending.done
         pending.closed = True
         answer = PermissionAnswer(False, "Refused: the approval request expired with no answer. Ask again in chat.")
-        try:
+        with logged(log, "could not record an expiry"):
             self._write(pending, "expired", None, None)
-        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.exception("could not record an expiry")
         await self._close(pending, "Expired with no answer. Nothing ran.")
         return answer
 
@@ -245,30 +242,21 @@ class ApprovalBroker:
         self, incident: str, tool: str, tool_input: dict[str, Any], tool_use_id: str, reason: str
     ) -> None:
         """Record a call refused before any request was posted. A failure is logged: the refusal stands."""
-        try:
+        with logged(log, "could not record a refusal"):
             self._record(Decision.unasked(incident, "refused", tool, tool_input, tool_use_id, reason))
-        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.exception("could not record a refusal")
 
     async def _close(self, pending: _Pending, outcome: str) -> None:
         if pending.posted is None:
             return
-        try:
+        with logged(log, "could not update an approval request"):
             await self._chat.close_approval(pending.posted, pending.view, outcome)
-        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.exception("could not update an approval request")
 
     async def _tell(self, pending: _Pending | None, click: Click, text: str) -> None:
         if pending is None:
             log.info("click on unknown or finished request %s", click.request_id)
             return
-        try:
+        with logged(log, "could not answer a click"):
             await self._chat.tell(pending.place, click.user, text)
-        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.exception("could not answer a click")
 
     async def _name(self, user: str) -> str:
-        try:
-            return await self._chat.user_name(user)
-        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            return user
+        return await name_of(self._chat, user)

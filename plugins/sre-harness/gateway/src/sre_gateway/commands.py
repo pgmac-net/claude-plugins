@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from sre_gateway import cluster, github_token, harness
+from sre_gateway.carry_on import logged
 from sre_gateway.chat import Command, Place
 from sre_gateway.naming import chunks
 from sre_gateway.notices import QUESTION_TURNS
@@ -151,11 +152,9 @@ class CommandsMixin:
         """
         for part in chunks(self._scrub(text), ANSWER_CHUNK)[:ANSWER_PARTS]:
             if command.answer is not None:
-                try:
+                with logged(log, "could not answer a command directly", logging.WARNING):
                     await command.answer(part)
                     continue
-                except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-                    log.warning("could not answer a command directly", exc_info=True)
             with contextlib.suppress(Exception):
                 await self.chat.tell(Place(command.channel), command.user, part)
 

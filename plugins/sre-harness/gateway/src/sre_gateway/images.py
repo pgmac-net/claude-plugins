@@ -8,7 +8,6 @@ directory; for a question, beside its log. The issue gets a description, never t
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -74,7 +73,7 @@ async def _deliver(
     problem = None
     for target in copies(image, where.incident, where.evidence_dir, where.qlog):
         try:
-            write_private(target, data)
+            harness.private_files.write_private(target, data)
         except OSError as exc:
             log.exception("could not keep a copy of a shared image")
             problem = f"keeping a copy of an image failed: {type(exc).__name__}"
@@ -100,17 +99,6 @@ def copies(image: dict[str, Any], incident: str | None, evidence_dir: Path | Non
     if qlog is not None:
         return [qlog.path.with_name(f"{qlog.id}.images") / name]
     return []
-
-
-def write_private(path: Path, data: bytes) -> None:
-    """Write a file only its owner can read, in a directory only its owner can enter."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.parent.chmod(0o700)
-    handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(handle, data)
-    finally:
-        os.close(handle)
 
 
 def issue_line(image: dict[str, Any], title: str, link: str | None) -> str:

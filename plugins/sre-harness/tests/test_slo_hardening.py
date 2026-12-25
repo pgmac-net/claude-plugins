@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 import slo
 import validate_site as vs
+from no_redirect import NoRedirect
 from sre_common import SiteError
 from test_slo import JOURNEY, REFS, SLO_SETTINGS, site_doc, slo_site  # noqa: F401  pylint: disable=unused-import
 
@@ -127,7 +128,7 @@ def test_linked_journey_files_are_errors(slo_site, tmp_path):  # noqa: F811
 def test_redirects_are_refused():
     request = urllib.request.Request("https://metrics.example.com/api/v1/query")
     with pytest.raises(urllib.error.HTTPError, match="redirect refused"):
-        slo._NoRedirect().redirect_request(request, None, 302, "Found", {}, "https://elsewhere/")  # pylint: disable=protected-access
+        NoRedirect().redirect_request(request, None, 302, "Found", {}, "https://elsewhere/")
 
 
 def test_token_header_is_never_forwarded_on_a_redirect(monkeypatch):

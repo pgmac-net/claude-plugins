@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from sre_gateway.carry_on import logged
 from sre_gateway.models import Limit, model_failure, provider_failure
 
 log = logging.getLogger(__name__)
@@ -229,10 +230,8 @@ class SdkDriver:
     async def stop(self) -> None:
         client, self._client = self._client, None
         if client is not None:
-            try:
+            with logged(log, "agent disconnect failed"):
                 await client.disconnect()
-            except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-                log.exception("agent disconnect failed")
 
 
 ERRORS = {

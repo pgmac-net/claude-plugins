@@ -30,17 +30,16 @@ import argparse
 import contextlib
 import hashlib
 import json
-import os
 import re
 import secrets
 import sys
-import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 import redact
 import sre_common
+from private_files import write_private
 from sre_common import SiteError, guarded, load_site
 
 DEFAULTS: dict[str, Any] = {
@@ -511,14 +510,7 @@ def _batch_path(token: str) -> Path:
 
 
 def _write(token: str, data: dict[str, Any]) -> None:
-    path = _batch_path(token)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.parent.chmod(0o700)
-    # mkstemp makes a file only this user can read.
-    handle, temp = tempfile.mkstemp(dir=path.parent, prefix=".batch-")
-    with os.fdopen(handle, "w", encoding="utf-8") as out:
-        json.dump(data, out, indent=2)
-    os.replace(temp, path)
+    write_private(_batch_path(token), json.dumps(data, indent=2))
 
 
 def write_batch(batch: Batch) -> None:

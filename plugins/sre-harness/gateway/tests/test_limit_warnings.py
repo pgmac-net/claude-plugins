@@ -9,6 +9,7 @@ import time
 import pytest
 
 from fakes import FakeChat, settle
+from sre_gateway import harness
 from sre_gateway.agent import Limit, Text, TurnEnd
 from sre_gateway.chat import Command, Incoming
 from sre_gateway.limit_warnings import FILE, LimitWarnings, level_of, warning_text
@@ -284,12 +285,16 @@ async def test_a_warning_nobody_got_is_tried_again(state):
 
 
 async def test_a_record_that_cannot_be_saved_does_not_repeat_in_this_run(state, monkeypatch, caplog):
-    def full(_path, _data):
-        raise OSError("disk full")
+    write = harness.private_files.write_private
+
+    def full(path, data):
+        if path.name == FILE:
+            raise OSError("disk full")
+        write(path, data)
 
     provider = Provider(0.1)
     gateway, chat, session = await opened(state, provider)
-    monkeypatch.setattr("sre_gateway.limit_warnings.write_private", full)
+    monkeypatch.setattr("sre_gateway.harness.private_files.write_private", full)
     provider.used = 0.9
     await say(gateway, session, "9.1")
     await say(gateway, session, "9.2")

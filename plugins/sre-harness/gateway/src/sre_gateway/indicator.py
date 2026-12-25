@@ -25,6 +25,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from sre_gateway.carry_on import logged
 from sre_gateway.chat import ApprovalView, ChatAdapter, Menu, Place, Posted, SharedImage
 
 log = logging.getLogger(__name__)
@@ -192,20 +193,16 @@ class Indicator:  # pylint: disable=too-many-instance-attributes
             await self._repost()
             return
         text = line(self._activity, self._clock() - self._started)
-        try:
+        with logged(log, "could not update the working indicator", logging.WARNING):
             await self._chat.update(self._posted, text)
             self._shown, self._last_beat = self._activity, self._clock()
-        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.warning("could not update the working indicator", exc_info=True)
 
     async def _repost(self) -> None:
         await self._remove()
         text = line(self._activity, self._clock() - self._started)
-        try:
+        with logged(log, "could not post the working indicator", logging.WARNING):
             self._posted = await self._chat.post(self.place, text)
             self._shown, self._last_beat = self._activity, self._clock()
-        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.warning("could not post the working indicator", exc_info=True)
 
     async def _remove(self) -> None:
         posted, self._posted = self._posted, None
@@ -220,15 +217,13 @@ class Indicator:  # pylint: disable=too-many-instance-attributes
 
     async def _typing(self, on: bool) -> None:
         place = self.place
-        try:
+        with logged(log, "could not set the typing indicator", logging.WARNING):
             if self._typing_place is not None and (not on or self._typing_place != place):
                 old, self._typing_place = self._typing_place, None
                 await self._chat.set_typing(old, False)
             if on:
                 self._typing_place, self._typing_since = place, self._clock()
                 await self._chat.set_typing(place, True)
-        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.warning("could not set the typing indicator", exc_info=True)
 
 
 class IndicatedChat:

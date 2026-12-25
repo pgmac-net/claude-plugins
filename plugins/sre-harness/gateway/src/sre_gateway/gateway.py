@@ -33,6 +33,7 @@ from sre_gateway.agent_backup import Backup, BackupMixin
 from sre_gateway.approvals import ApprovalBroker, Decision, Recorder
 from sre_gateway.auto_approve import AutoApproveMixin
 from sre_gateway.busy import BusyMixin
+from sre_gateway.carry_on import link_to, logged, name_of, noted
 from sre_gateway.chat import ChatAdapter, Click, Command, Incoming, NameTaken, Place, Posted
 from sre_gateway.commands import CommandsMixin, Vitals
 from sre_gateway.indicator import THINKING, IndicatedChat, activity_for
@@ -434,11 +435,8 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         """Write one record to a question's log. A failure is reported in status, never raised."""
         if session.qlog is None:
             return
-        try:
+        with noted(log, session, "could not write the question log", "writing the question log"):
             getattr(session.qlog, event)(*args)
-        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.exception("could not write the question log")
-            session.last_problem = f"writing the question log failed: {type(exc).__name__}"
 
     # --- unattended triage ---------------------------------------------------------
 
@@ -510,17 +508,12 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     async def _end_triage(self, session: Session, message: Incoming, name: str) -> None:
         """A responder has spoken: the session leaves triage-only, once and for good, on the record."""
         conv = session.conv
-        link = None
-        with contextlib.suppress(Exception):
-            link = await self.chat.permalink(Posted(message.channel, message.ts))
+        link = await link_to(self.chat, Posted(message.channel, message.ts))
         if conv.incident and self._record_policy is not None:
-            try:
+            with noted(log, session, "could not record the policy change", "recording the policy change"):
                 self._record_policy(
                     PolicyChange(conv.incident, conv.session_id, TRIAGE, CHAT, f"{name} ({message.user})", link)
                 )
-            except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
-                log.exception("could not record the policy change")
-                session.last_problem = f"recording the policy change failed: {type(exc).__name__}"
         conv.policy = CHAT
         self._cancel_retries(conv)
         self._save()
@@ -565,20 +558,16 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         An attachment is described, never copied: a log can hold a secret the redaction misses, and the issue is
         not the place for it. The link leads to the original in chat (ADR 0023).
         """
-        link = None
-        with contextlib.suppress(Exception):
-            link = await self.chat.permalink(Posted(message.channel, message.ts))
+        link = await link_to(self.chat, Posted(message.channel, message.ts))
         body = f"**{name}** (chat): {self._scrub(message.text.strip()) or ('(no text)' if reads else '')}"
         for line in attachments.metadata_lines(reads or []):
             body += f"\n\n{line}"
         if link:
             body += f"\n\n[message]({link})"
-        try:
+        with noted(log, session, "could not copy a message to the issue", "copying to the issue"):
             await self._tracker_for(session).comment(session.conv.incident or "", body)
-        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.exception("could not copy a message to the issue")
-            session.last_problem = f"copying to the issue failed: {type(exc).__name__}"
-            await self.chat.post(session.place, "This message could not be copied to the tracking issue.")
+            return
+        await self.chat.post(session.place, "This message could not be copied to the tracking issue.")
 
     # --- the agent -----------------------------------------------------------------
 
@@ -829,10 +818,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             # No approval request for a question: it is read-only for life (ADR 0022).
             self._log_question(session, "refused", tool, tool_input, tool_use_id)
             return PermissionAnswer(False, QUESTION_REFUSAL)
-        link = None
-        if session.last_text is not None:
-            with contextlib.suppress(Exception):
-                link = await self.chat.permalink(session.last_text)
+        link = await link_to(self.chat, session.last_text) if session.last_text is not None else None
         indicator = session.indicator
         if indicator is not None:
             await indicator.waiting()
@@ -854,15 +840,12 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     ) -> PermissionAnswer:
         """No approval request in an unattended triage: the call is refused, and the refusal is on the record."""
         if session.conv.incident:
-            try:
+            with noted(log, session, "could not record a triage refusal", "recording a refusal"):
                 self._record_decision(
                     Decision.unasked(
                         session.conv.incident, "refused", tool, tool_input, tool_use_id, "triage-only session"
                     )
                 )
-            except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
-                log.exception("could not record a triage refusal")
-                session.last_problem = f"recording a refusal failed: {type(exc).__name__}"
         return PermissionAnswer(False, TRIAGE_REFUSAL)
 
     # --- incidents -----------------------------------------------------------------
@@ -945,11 +928,9 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
 
     def prune_questions(self) -> None:
         """Remove question logs past their retention."""
-        try:
+        with logged(log, "could not prune the question logs"):
             questions.prune(self.settings.state_dir / "questions")
             self._prune_security()
-        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.exception("could not prune the question logs")
 
     async def archive_closed(self) -> None:
         """Archive the channel of each incident whose tracking issue a person has closed."""
@@ -975,14 +956,9 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     async def _say(self, place: Place, text: str) -> Posted | None:
         posted = None
         for part in chunks(self._scrub(text)):
-            try:
+            with logged(log, "could not post to chat"):
                 posted = await self.chat.post(place, part)
-            except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-                log.exception("could not post to chat")
         return posted
 
     async def _name(self, user: str) -> str:
-        try:
-            return await self.chat.user_name(user)
-        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            return user
+        return await name_of(self.chat, user)
