@@ -162,7 +162,7 @@ async def test_a_turn_that_fails_is_reported_and_frees_the_slot(state):
     assert any("It did not finish: RuntimeError" in text for text in chat.texts())
     assert "Security triage paused until" in chat.texts()[-1]
     assert not desk.running
-    assert gateway._live == 0 and not gateway._slots.locked()  # pylint: disable=protected-access
+    assert gateway.slots.live == 0 and not gateway.slots.full
     await gateway.shutdown()
 
 
@@ -842,7 +842,7 @@ async def test_status_says_what_holds_it(state):
     await settle(40)
     await poll(gateway)
     clock.now += 3600
-    facts = gateway._security_facts()  # pylint: disable=protected-access
+    facts = gateway.status.security_facts()
     assert "an outage is being worked" in facts.held and "(for 1h 0m)" in facts.held
     await gateway.shutdown()
 
@@ -944,11 +944,11 @@ def test_state_written_before_the_last_attempt_was_kept_still_loads(tmp_path):
 async def test_status_says_when_security_triage_is_paused(state):
     gateway, _chat, desk, clock, *_ = make(state, [[TurnEnd("s", LIMIT)]], {}, [issue()])
     await poll(gateway)
-    facts = gateway._security_facts()  # pylint: disable=protected-access
+    facts = gateway.status.security_facts()
     assert facts.paused == desk.paused_text() and facts.paused is not None
     assert "paused until" in facts.block
     clock.now += 3601
-    assert gateway._security_facts().paused is None  # pylint: disable=protected-access
+    assert gateway.status.security_facts().paused is None
     await gateway.shutdown()
 
 

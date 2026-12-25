@@ -139,11 +139,11 @@ async def test_a_busy_ended_incident_finishes_its_turn_then_gives_way(state):
 async def test_a_closed_incident_is_reclaimable_and_an_open_one_is_not(state):
     gateway, chat, _t, _r, session, _log = await opened(state, [close_turn()], max_sessions=1)
     assert not session.conv.ended
-    assert gateway._reclaimable(for_question=False) == []  # pylint: disable=protected-access
+    assert gateway.slots.reclaimable(for_question=False) == []
     await gateway.on_message(Incoming(session.conv.channel, OWNER, "close it", "50.0"))
     await settle()
     assert session.conv.ended and session.driver is not None
-    assert gateway._reclaimable(for_question=True) == [session]  # pylint: disable=protected-access
+    assert gateway.slots.reclaimable(for_question=True) == [session]
     assert RECLAIMED not in chat.texts()
     await gateway.shutdown()
 

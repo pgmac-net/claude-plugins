@@ -61,7 +61,7 @@ async def started(state, script, *texts, **kwargs):
 
 
 def live(gateway) -> int:
-    return gateway._live  # pylint: disable=protected-access
+    return gateway.slots.live
 
 
 # --- which commands the gateway answers itself ----------------------------------------------
@@ -400,7 +400,7 @@ async def test_release_refuses_while_a_message_is_queued(state):
     gateway, _c, _t, _log, _ask = await started(state, [[]], "Web down")
     session = next(iter(gateway.sessions.values()))
     session.queue.put_nowait("[chat] more")
-    assert "message" in gateway.release_problem(session)
+    assert "message" in gateway.status.release_problem(session)
     await settle()
     await gateway.shutdown()
 

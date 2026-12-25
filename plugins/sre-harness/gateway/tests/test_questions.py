@@ -213,7 +213,7 @@ async def test_an_idle_question_ends_and_its_thread_points_to_sre(state):
     assert len(log["messages"]) == 1
     assert records_of(question_logs(state)[0])[-1]["reason"] == "idle"
     # Its slot is free again.
-    assert gateway._live == 0  # pylint: disable=protected-access
+    assert gateway.slots.live == 0
 
 
 async def test_a_question_ends_at_its_turn_limit(state):
