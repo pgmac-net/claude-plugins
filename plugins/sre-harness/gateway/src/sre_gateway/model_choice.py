@@ -22,6 +22,7 @@ from sre_gateway.status import code
 
 if TYPE_CHECKING:
     from sre_gateway.gateway import Session, Settings
+    from sre_gateway.moved_scripts import MovedScripts
 
 log = logging.getLogger(__name__)
 
@@ -132,7 +133,7 @@ class ModelMixin:
         original = message
         while True:
             session.last_end = None
-            await self._turn(session, self.with_scripts(session, self.with_takeover(session, message)))
+            await self._turn(session, self.moved_scripts.told(session, self.with_takeover(session, message)))
             end = session.last_end
             if end is not None and not end.error:
                 await self.after_answer(session)
@@ -417,7 +418,7 @@ class ModelMixin:
         resolve_choice: Callable[[Session, str], Awaitable[tuple[str, str | None]]]
         other_options: Callable[[Session], Awaitable[tuple[list[str], list[Choice]]]]
         with_takeover: Callable[[Session, str], str]
-        with_scripts: Callable[[Session, str], str]
+        moved_scripts: MovedScripts
         after_answer: Callable[[Session], Awaitable[None]]
         provider_down: Callable[[Session, TurnEnd, str], Awaitable[bool]]
         move: Callable[[str, Session, str, str], Awaitable[str]]

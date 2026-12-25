@@ -28,6 +28,7 @@ from sre_gateway.security import SECURITY
 
 if TYPE_CHECKING:
     from sre_gateway.chat import Place, Posted
+    from sre_gateway.moved_scripts import MovedScripts
     from sre_gateway.session import Session, Settings
 
 log = logging.getLogger(__name__)
@@ -56,17 +57,13 @@ class AutoApproveMixin:
     """Mixed into Gateway, which owns the settings, the audit recorder and the chat."""
 
     settings: Settings
+    moved_scripts: MovedScripts
     _record_decision: Recorder
 
     async def _say(self, place: Place, text: str) -> Posted | None:  # pragma: no cover - Gateway's
         raise NotImplementedError
 
     def _log_question(self, session: Session, event: str, *args: Any) -> None:  # pragma: no cover - Gateway's
-        raise NotImplementedError
-
-    def refuse_moved(
-        self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str
-    ) -> PermissionAnswer | None:  # pragma: no cover - MovedScriptsMixin's
         raise NotImplementedError
 
     async def _decide(
@@ -76,7 +73,7 @@ class AutoApproveMixin:
 
     async def _ask(self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str) -> PermissionAnswer:
         """The answer to one permission request. A refused call never runs, so it cannot have moved the shell."""
-        answer = self.refuse_moved(session, tool, tool_input, tool_use_id)
+        answer = self.moved_scripts.refusal(session, tool, tool_input, tool_use_id)
         if answer is None:
             answer = await self._decide(session, tool, tool_input, tool_use_id)
         if not answer.allow and tool_use_id:

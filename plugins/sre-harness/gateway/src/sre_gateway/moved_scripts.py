@@ -7,6 +7,8 @@ commands in its own history. So it is told once when it resumes, and again if it
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from sre_gateway import harness
@@ -32,28 +34,27 @@ REFUSAL = (
 REASON = "a harness script at a path that does not exist"
 
 
-class MovedScriptsMixin:
-    """Mixed into Gateway, which owns the audit recorder and the question log."""
+@dataclass(frozen=True)
+class MovedScripts:
+    """Tells a conversation where the harness scripts are now, and refuses a call to where they were."""
 
-    _record_decision: Recorder
-
-    def _log_question(self, session: Session, event: str, *args: Any) -> None:  # pragma: no cover - Gateway's
-        raise NotImplementedError
+    record: Recorder
+    log_question: Callable[..., None]
 
     @staticmethod
-    def note_scripts(session: Session) -> None:
+    def note(session: Session) -> None:
         """Before an agent starts: one with no history knows only the current path."""
         if not session.conv.session_id:
             session.conv.scripts = str(harness.SCRIPTS)
 
     @staticmethod
-    def with_scripts(session: Session, message: str) -> str:
+    def told(session: Session, message: str) -> str:
         """The message, with where the scripts are if this conversation last knew them somewhere else."""
         if session.conv.scripts == str(harness.SCRIPTS):
             return message
         return MOVED.format(scripts=harness.SCRIPTS) + message
 
-    def refuse_moved(
+    def refusal(
         self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str
     ) -> PermissionAnswer | None:
         """A refusal that gives the right path, for a harness script called where there is none; else None."""
@@ -62,10 +63,8 @@ class MovedScriptsMixin:
         if name is None:
             return None
         if session.question:
-            self._log_question(session, "refused", tool, tool_input, tool_use_id)
+            self.log_question(session, "refused", tool, tool_input, tool_use_id)
         elif session.conv.incident:
             with noted(log, session, "could not record a refusal", "recording a refusal"):
-                self._record_decision(
-                    Decision.unasked(session.conv.incident, "refused", tool, tool_input, tool_use_id, REASON)
-                )
+                self.record(Decision.unasked(session.conv.incident, "refused", tool, tool_input, tool_use_id, REASON))
         return PermissionAnswer(False, REFUSAL.format(scripts=harness.SCRIPTS, name=name))
