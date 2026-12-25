@@ -15,8 +15,6 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "probes" / "alerting_probe.py"
-# alerting_probe imports nagios_cgi from its own directory, as it does in the image.
-sys.path.insert(0, str(SCRIPT.parent))
 SPEC = importlib.util.spec_from_file_location("alerting_probe", SCRIPT)
 alerting_probe = importlib.util.module_from_spec(SPEC)
 sys.modules["alerting_probe"] = alerting_probe

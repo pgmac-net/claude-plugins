@@ -26,8 +26,10 @@ import secrets
 import subprocess
 import time
 from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+
+import probe_server
 
 LOG = logging.getLogger("vm-write-probe")
 
@@ -146,38 +148,27 @@ def render(result: ProbeResult) -> str:
 def make_handler(cfg: Config, runner=subprocess.run):
     """HTTP handler class bound to cfg."""
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(probe_server.Handler):
         """Serves /probe?target=<guest> and /healthz."""
 
         def do_GET(self):  # pylint: disable=invalid-name
             """Run one probe, or refuse."""
             url = urlparse(self.path)
             if url.path == "/healthz":
-                self._send(200, "ok\n")
+                self.send_text(200, "ok\n", "text/plain")
                 return
             if url.path != "/probe":
-                self._send(404, "not found\n")
+                self.send_text(404, "not found\n", "text/plain")
                 return
             targets = parse_qs(url.query).get("target", [])
             if len(targets) != 1 or targets[0] not in cfg.guests:
-                self._send(400, "unknown target\n")
+                self.send_text(400, "unknown target\n", "text/plain")
                 return
             name = targets[0]
             result = run_probe(cfg, cfg.guests[name], runner)
             if not result.ok:
                 LOG.warning("%s: %s", name, result.detail)
-            self._send(200, render(result), "text/plain; version=0.0.4")
-
-        def _send(self, code: int, body: str, ctype: str = "text/plain") -> None:
-            data = body.encode()
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        def log_message(self, format, *args):  # pylint: disable=redefined-builtin
-            """Keep access logs out of the journal."""
+            self.send_text(200, render(result))
 
     return Handler
 
@@ -219,7 +210,6 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     cfg = parse_args(argv)
     server = ThreadingHTTPServer((cfg.listen, cfg.port), make_handler(cfg))
-    server.daemon_threads = True
     LOG.info("probing %s on %s:%d", ", ".join(sorted(cfg.guests)), cfg.listen, cfg.port)
     try:
         server.serve_forever()

@@ -16,12 +16,17 @@ from __future__ import annotations
 
 import base64
 import json
+import sys
 import threading
 import urllib.parse
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
+
+# The probes import their shared modules from beside them, as they do in the image.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "probes"))
 
 # The probe tests' fixed clock; test_alerting_probe.py and test_nagios_cgi.py use the same value.
 NOW = 1795400000

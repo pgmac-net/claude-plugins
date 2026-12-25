@@ -23,18 +23,18 @@ reported as 0, so a wedged loop reads as failing and never serves a stale 1.
 
 from __future__ import annotations
 
-import argparse
 import errno
 import logging
 import os
 import queue
-import signal
 import socket
 import subprocess
 import threading
 import time
 from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
+
+import probe_server
 
 LOG = logging.getLogger("nfs-probe")
 
@@ -126,11 +126,9 @@ class NfsProbe:
         self._held_fd: int | None = None
         self._held_lock = threading.Lock()
         self._fresh_lock = threading.Lock()
-        self._state_lock = threading.Lock()
         self._cycle_lock = threading.Lock()
         self.stopping = threading.Event()
-        self._last: CycleResult | None = None
-        self._finished_at = 0.0
+        self._last = probe_server.LastCycle()
 
     # --- helpers ---------------------------------------------------------------
     def _budget(self, own: float, limit: float) -> float:
@@ -300,28 +298,13 @@ class NfsProbe:
 
     def record(self, result: CycleResult) -> None:
         """Store a finished cycle and log it if it failed."""
-        with self._state_lock:
-            self._last = result
-            self._finished_at = time.monotonic()
+        self._last.keep(result.ok, result.duration)
         if not result.ok:
             LOG.error("step=%s err=%s", result.step, result.detail)
 
     def render(self) -> str | None:
         """Prometheus text for /metrics, or None before the first cycle."""
-        with self._state_lock:
-            last, finished = self._last, self._finished_at
-        if last is None:
-            return None
-        fresh = (time.monotonic() - finished) <= self.config.stale_after
-        success = 1 if (last.ok and fresh) else 0
-        return (
-            "# HELP probe_success Whether the last NFS probe cycle passed (0 if it is stale).\n"
-            "# TYPE probe_success gauge\n"
-            f"probe_success {success}\n"
-            "# HELP probe_duration_seconds Duration of the last finished probe cycle.\n"
-            "# TYPE probe_duration_seconds gauge\n"
-            f"probe_duration_seconds {last.duration:.3f}\n"
-        )
+        return self._last.render("Whether the last NFS probe cycle passed (0 if it is stale).", self.config.stale_after)
 
     def cleanup(self) -> None:
         """Stop cycling and make sure the fresh mount is not left mounted.
@@ -356,39 +339,9 @@ class NfsProbe:
             stop.wait(max(0.0, self.config.interval - result.duration))
 
 
-def make_handler(probe: NfsProbe):
-    """Build the /metrics request handler for probe."""
-
-    class Handler(BaseHTTPRequestHandler):
-        """Serves /metrics only."""
-
-        def do_GET(self):  # pylint: disable=invalid-name
-            """Answer GET /metrics; 503 before the first cycle has finished."""
-            body = probe.render() if self.path == "/metrics" else None
-            if body is None:
-                self.send_response(404 if self.path != "/metrics" else 503)
-                self.end_headers()
-                return
-            data = body.encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; version=0.0.4")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        def log_message(self, *_args):
-            """Silence per-request logging."""
-
-    return Handler
-
-
 def parse_args(argv=None) -> Config:
     """Build a Config from the command line."""
-    defaults = Config()
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    for name, value in vars(defaults).items():
-        parser.add_argument(f"--{name.replace('_', '-')}", type=type(value), default=value)
-    return Config(**vars(parser.parse_args(argv)))
+    return Config(**vars(probe_server.config_parser(__doc__, Config()).parse_args(argv)))
 
 
 def main(argv=None) -> None:
@@ -396,26 +349,8 @@ def main(argv=None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     config = parse_args(argv)
     probe = NfsProbe(config)
-    stop = threading.Event()
-    server = ThreadingHTTPServer((config.listen, config.port), make_handler(probe))
-
-    def on_signal(_signum, _frame):
-        # server.shutdown() blocks until serve_forever returns, so it cannot run on
-        # the thread that is inside serve_forever (this signal handler's thread).
-        threading.Thread(target=server.shutdown, daemon=True).start()
-
-    # Handlers first: a SIGTERM that arrives during startup (a deploy restarts the
-    # unit right after starting it) must still reach cleanup(), not the default action.
-    signal.signal(signal.SIGTERM, on_signal)
-    signal.signal(signal.SIGINT, on_signal)
-    threading.Thread(target=probe.loop, args=(stop,), daemon=True).start()
-    LOG.info("serving /metrics on %s:%d", config.listen, config.port)
-    try:
-        server.serve_forever()
-    finally:
-        stop.set()
-        probe.cleanup()
-        LOG.info("stopped")
+    server = ThreadingHTTPServer((config.listen, config.port), probe_server.metrics_handler(probe.render))
+    probe_server.serve(server, probe.loop, LOG, "/metrics", cleanup=probe.cleanup)
 
 
 if __name__ == "__main__":

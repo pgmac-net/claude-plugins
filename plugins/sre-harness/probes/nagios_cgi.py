@@ -110,7 +110,10 @@ def _error_text(body: str) -> str:
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Refuse redirects: the login must reach only the URL url_problem approved (as scripts/slo.py)."""
+    """Refuse redirects: the login must reach only the URL url_problem approved.
+
+    As scripts/no_redirect.py, which this image does not carry.
+    """
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: PLR0913, PLR0917  pylint: disable=too-many-arguments,too-many-positional-arguments
         raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)

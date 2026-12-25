@@ -15,7 +15,7 @@ ADR 0033 left Nagios reached through bind mounts: the alerting probe read `statu
 
 **A login goes over plain http only to a host the site names.** `nagios_cgi.py` refuses `http://` unless the host is loopback or listed in `--allow-http-host`, and refuses any URL that carries credentials. A site lists a host only when the traffic stays on the machine, as for a Nagios container on the probes' own host. Anywhere else needs https. The password comes from a file each request, never argv, the environment or a URL.
 
-**The client is shared.** The probes are one file each by design, but the rules that protect a login must exist once, so `nagios_cgi.py` is imported by both `alerting_probe.py` and `send_alerting_canary.py`.
+**The client is shared.** The probes are one file each by design, but the rules that protect a login must exist once, so `nagios_cgi.py` is imported by both `alerting_probe.py` and `send_alerting_canary.py`. (Since 0.54.6 the probes also share `probe_server.py`, their HTTP server and shutdown: one file each suited probes installed one by one as user services, and they now ship in one image, homelabia#717.)
 
 ## Consequences
 
