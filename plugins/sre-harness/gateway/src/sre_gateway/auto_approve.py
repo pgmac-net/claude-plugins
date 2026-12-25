@@ -16,6 +16,7 @@ A site turns this off with `chat.auto_approve_reads: false`.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -28,8 +29,7 @@ from sre_gateway.security import SECURITY
 
 if TYPE_CHECKING:
     from sre_gateway.chat import Place, Posted
-    from sre_gateway.moved_scripts import MovedScripts
-    from sre_gateway.session import Session, Settings
+    from sre_gateway.session import Session
 
 log = logging.getLogger(__name__)
 
@@ -53,56 +53,37 @@ def ran_line(command: str, rule: str) -> str:
     return RAN.format(rule=rule, command=flat.replace("`", "'"))
 
 
-class AutoApproveMixin:
-    """Mixed into Gateway, which owns the settings, the audit recorder and the chat."""
+@dataclass
+class AutoApprove:
+    """Allows a call that only reads, once the decision is recorded, and says so in the conversation."""
 
-    settings: Settings
-    moved_scripts: MovedScripts
-    _record_decision: Recorder
+    # None when the site has switched this off.
+    rules: ReadOnlyRules | None
+    record: Recorder
+    log_question: Callable[..., None]
+    say: Callable[[Place, str], Awaitable[Posted | None]]
 
-    async def _say(self, place: Place, text: str) -> Posted | None:  # pragma: no cover - Gateway's
-        raise NotImplementedError
-
-    def _log_question(self, session: Session, event: str, *args: Any) -> None:  # pragma: no cover - Gateway's
-        raise NotImplementedError
-
-    async def _decide(
-        self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str
-    ) -> PermissionAnswer:  # pragma: no cover - Gateway's
-        raise NotImplementedError
-
-    async def _ask(self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str) -> PermissionAnswer:
-        """The answer to one permission request. A refused call never runs, so it cannot have moved the shell."""
-        answer = self.moved_scripts.refusal(session, tool, tool_input, tool_use_id)
-        if answer is None:
-            answer = await self._decide(session, tool, tool_input, tool_use_id)
-        if not answer.allow and tool_use_id:
-            session.refused_calls.add(tool_use_id)
-            session.shell_moves.discard(tool_use_id)
-        return answer
-
-    async def _auto_approve(
+    async def answer(
         self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str
     ) -> PermissionAnswer | None:
         """An answer allowing the call if it only reads and is recorded; None to decide it the usual way."""
-        rules: ReadOnlyRules | None = self.settings.read_only
         command = tool_input.get("command")
-        if rules is None or tool != "Bash" or not isinstance(command, str) or session.conv.origin == SECURITY:
+        if self.rules is None or tool != "Bash" or not isinstance(command, str) or session.conv.origin == SECURITY:
             return None
         # This call's own report may have come first; it has not run yet, so it has moved nothing.
         session.shell_moves.discard(tool_use_id)
-        verdict = harness.read_only.judge(command, rules.policy, session.shell_dir)
+        verdict = harness.read_only.judge(command, self.rules.policy, session.shell_dir)
         # Until it is refused, the call may run and move the shell: from here on its directory is not known.
-        self._note_shell_move(session, tool, tool_input, tool_use_id)
+        self.note_shell_move(session, tool, tool_input, tool_use_id)
         if not verdict.read_only:
             return None
-        if not self._record_auto_approval(session, tool, tool_input, tool_use_id, verdict.reason):
+        if not self._recorded(session, tool, tool_input, tool_use_id, verdict.reason):
             return None
-        await self._say(session.place, ran_line(command, verdict.reason))
+        await self.say(session.place, ran_line(command, verdict.reason))
         return PermissionAnswer(True)
 
     @staticmethod
-    def _note_shell_move(session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str) -> None:
+    def note_shell_move(session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str) -> None:
         """Note a call that may move the shell, unless it was refused or each of the agent's calls has a new shell."""
         command = tool_input.get("command")
         if tool != "Bash" or not isinstance(command, str) or tool_use_id in session.refused_calls:
@@ -112,20 +93,18 @@ class AutoApproveMixin:
         if harness.read_only.changes_directory(command):
             session.shell_moves.add(tool_use_id)
 
-    def _record_auto_approval(  # noqa: PLR0913  pylint: disable=too-many-arguments,too-many-positional-arguments
+    def _recorded(  # noqa: PLR0913  pylint: disable=too-many-arguments,too-many-positional-arguments
         self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str, rule: str
     ) -> bool:
         """Write the decision before the call runs; False if it could not be written."""
         if session.question:
             if session.qlog is None:
                 return False
-            self._log_question(session, "auto_approved", tool, tool_input, tool_use_id, rule)
+            self.log_question(session, "auto_approved", tool, tool_input, tool_use_id, rule)
             return True
         if not session.conv.incident:
             return True
         with noted(log, session, "could not record an auto-approval", "recording an auto-approval"):
-            self._record_decision(
-                Decision.unasked(session.conv.incident, "auto-approved", tool, tool_input, tool_use_id, rule)
-            )
+            self.record(Decision.unasked(session.conv.incident, "auto-approved", tool, tool_input, tool_use_id, rule))
             return True
         return False

@@ -93,7 +93,7 @@ async def test_a_record_that_cannot_be_written_approves_nothing(state, rules):
             raise OSError("log is closed")
 
     gateway, chat, _t, _records, session, log = await opened(state, [[ask(READ)]], read_only=rules)
-    gateway._record_decision = broken  # pylint: disable=protected-access
+    gateway.auto_approve.record = broken
     await gateway.on_message(Incoming(session.conv.channel, OWNER, "look", "50.0"))
     await settle()
     assert len(chat.approvals) == 1, "a failed audit write must fall back to asking"
@@ -106,20 +106,18 @@ async def test_a_record_that_cannot_be_written_approves_nothing(state, rules):
 async def test_a_security_triage_never_runs_without_asking(state, rules):
     gateway, _chat, _t, _records, session, _log = await opened(state, [], read_only=rules)
     session.conv.origin = SECURITY
-    answer = await gateway._auto_approve(  # pylint: disable=protected-access
-        session, "Bash", {"command": READ}, "t-1"
-    )
+    answer = await gateway.auto_approve.answer(session, "Bash", {"command": READ}, "t-1")
     assert answer is None
     session.conv.origin = None
-    assert await gateway._auto_approve(session, "Bash", {"command": READ}, "t-2")  # pylint: disable=protected-access
+    assert await gateway.auto_approve.answer(session, "Bash", {"command": READ}, "t-2")
     await gateway.shutdown()
 
 
 async def test_only_shell_commands_are_judged(state, rules):
     gateway, _chat, _t, _records, session, _log = await opened(state, [], read_only=rules)
     edit = {"file_path": str(rules.cwd / "notes.md"), "old_string": "web", "new_string": "x"}
-    assert await gateway._auto_approve(session, "Edit", edit, "t-1") is None  # pylint: disable=protected-access
-    assert await gateway._auto_approve(session, "Bash", {}, "t-2") is None  # pylint: disable=protected-access
+    assert await gateway.auto_approve.answer(session, "Edit", edit, "t-1") is None
+    assert await gateway.auto_approve.answer(session, "Bash", {}, "t-2") is None
     await gateway.shutdown()
 
 
@@ -203,11 +201,9 @@ async def test_an_auto_approved_cd_forgets_the_directory(state, rules):
 async def test_an_absolute_cd_still_passes_once_the_directory_is_unknown(state, rules):
     gateway, _chat, _t, _records, session, _log = await opened(state, [], read_only=rules)
     session.shell_cwd = None
-    ok = await gateway._auto_approve(  # pylint: disable=protected-access
-        session, "Bash", {"command": f"cd {rules.cwd} && wc -l notes.md"}, "t-3"
-    )
+    ok = await gateway.auto_approve.answer(session, "Bash", {"command": f"cd {rules.cwd} && wc -l notes.md"}, "t-3")
     assert ok is not None and ok.allow
-    assert await gateway._auto_approve(session, "Bash", {"command": READ}, "t-4") is None  # pylint: disable=protected-access
+    assert await gateway.auto_approve.answer(session, "Bash", {"command": READ}, "t-4") is None
     await gateway.shutdown()
 
 
