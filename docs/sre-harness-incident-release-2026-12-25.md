@@ -1,4 +1,4 @@
-# sre-harness 0.55.0: `/incident release <id>` releases the agent (homelabia#722)
+# sre-harness 0.55.10: `/incident release <id>` releases the agent (homelabia#722)
 
 - **Ticket:** pgmac-net/homelabia#722
 - **Decision record:** none; no hard-to-reverse decision was made
