@@ -178,7 +178,7 @@ async def test_an_open_question_is_busy_and_clears_when_it_ends(state):
     await ask("sre", "why is web slow?")
     assert seen(gateway).questions == 1
     session = next(s for s in gateway.sessions.values() if s.question)
-    await gateway._end_question(session, None, "test")  # pylint: disable=protected-access
+    await gateway.questions.end(session, None, "test")
     assert seen(gateway).questions == 0
     await gateway.shutdown()
 
