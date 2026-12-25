@@ -18,9 +18,9 @@ from sre_gateway.gateway import (
     QUESTION_BUSY,
     QUESTION_ENDED,
     QUESTION_PREEMPTED,
-    QUESTION_REFUSAL,
     QUESTION_TURNS,
 )
+from sre_gateway.notices import QUESTION_REFUSAL
 from sre_gateway.store import Store
 from test_gateway import HUB, OTHER, OWNER, STRANGER, TOKEN  # pylint: disable=wrong-import-order
 from test_gateway import make as make_gateway  # pylint: disable=wrong-import-order

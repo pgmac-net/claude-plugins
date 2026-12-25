@@ -33,15 +33,14 @@ from sre_gateway.agent import (
     DriverFactory,
     Limit,
     Notice,
-    PermissionAnswer,
     Text,
     ToolCall,
     ToolOutput,
     TurnEnd,
 )
 from sre_gateway.agent_backup import Backup, BackupMixin
-from sre_gateway.approvals import ApprovalBroker, Decision, Recorder
-from sre_gateway.auto_approve import AutoApproveMixin
+from sre_gateway.approvals import ApprovalBroker, Recorder
+from sre_gateway.auto_approve import AutoApprove
 from sre_gateway.carry_on import link_to, logged, name_of, noted
 from sre_gateway.chat import ChatAdapter, Click, Command, Incoming, NameTaken, Place, Posted
 from sre_gateway.commands import CommandsMixin, Vitals
@@ -54,14 +53,13 @@ from sre_gateway.notices import (
     QUESTION_BUSY,
     QUESTION_ENDED,
     QUESTION_PREEMPTED,
-    QUESTION_REFUSAL,
     QUESTION_TURNS,
     RECLAIMED,
-    TRIAGE_REFUSAL,
 )
+from sre_gateway.permissions import Permissions
 from sre_gateway.runner import Alert, Runner
 from sre_gateway.security import NO_CONVERSATION, SECURITY, SecurityDesk, SecurityMixin
-from sre_gateway.session import QUESTION, Session, Settings
+from sre_gateway.session import CHAT, QUESTION, TRIAGE, Session, Settings
 from sre_gateway.stalled import StalledTriage
 from sre_gateway.store import Conversation, Store
 from sre_gateway.tracker import Tracker
@@ -74,7 +72,6 @@ START_ATTEMPTS = 3
 START_RETRY_SECONDS = 30
 MAX_TRACKED_CALLS = 200
 STATUS_WORDS = frozenset({"status", "!status"})
-TRIAGE, CHAT = "triage-only", "chat"
 RUNNER_NAME = "the alert source"
 DRILL_ALERT = re.compile(r"^alert\s+(\S+)\s*(.*)$", re.IGNORECASE | re.DOTALL)
 DRILL_SECURITY = re.compile(r"^security\s+(\S+)$", re.IGNORECASE)
@@ -89,7 +86,6 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     ModelMixin,
     BackupMixin,
     SecurityMixin,
-    AutoApproveMixin,
 ):  # pylint: disable=too-many-instance-attributes
     def __init__(  # noqa: PLR0913  # pylint: disable=too-many-arguments,too-many-locals
         self,
@@ -117,7 +113,6 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         self.runner = runner
         self.security = security
         self._driver_factory = driver_factory
-        self._record_decision = record
         self._record_policy = record_policy
         # Each conversation's model (homelabia#657): the choice, the audit of changes, the account's limits.
         self.models = models
@@ -188,6 +183,10 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         )
         self.stalled = StalledTriage(self.chat, self.sessions, runner, self._save, self._announce)
         self.moved_scripts = MovedScripts(record, self._log_question)
+        self.auto_approve = AutoApprove(settings.read_only, record, self._log_question, self._say)
+        self.permissions = Permissions(
+            self.chat, self.moved_scripts, self.auto_approve, self.broker, record, self._log_question
+        )
 
     # --- lifecycle -------------------------------------------------------------
 
@@ -718,7 +717,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         model = await self.model_for_start(session)
         agent, factory = self.agent_of(session), self.factory_for(session)
         driver = factory(
-            lambda tool, data, call_id: self._ask(session, tool, data, call_id),
+            lambda tool, data, call_id: self.permissions.answer(session, tool, data, call_id),
             triage,
             question=session.question,
             security=session.conv.triage_token if session.conv.origin == SECURITY else None,
@@ -780,7 +779,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             await self._say(session.place, event.text)
         elif isinstance(event, ToolCall):
             self._note_security_tool(session)
-            self._note_shell_move(session, event.name, event.input, event.tool_use_id)
+            self.auto_approve.note_shell_move(session, event.name, event.input, event.tool_use_id)
             if len(session.calls) >= MAX_TRACKED_CALLS:
                 session.calls.pop(next(iter(session.calls)))
             session.calls[event.tool_use_id] = event
@@ -840,49 +839,6 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         """The incident is resolved or dismissed: it takes no more alerts and no triage slot."""
         session.conv.ended = True
         self._save()
-
-    async def _decide(
-        self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str
-    ) -> PermissionAnswer:
-        # A read-only command runs at once, recorded and shown, in every session but a security triage (ADR 0040).
-        auto = await self._auto_approve(session, tool, tool_input, tool_use_id)
-        if auto is not None:
-            return auto
-        if session.conv.policy == TRIAGE:
-            return self._refuse_in_triage(session, tool, tool_input, tool_use_id)
-        if session.question:
-            # No approval request for a question: it is read-only for life (ADR 0022).
-            self._log_question(session, "refused", tool, tool_input, tool_use_id)
-            return PermissionAnswer(False, QUESTION_REFUSAL)
-        link = await link_to(self.chat, session.last_text) if session.last_text is not None else None
-        indicator = session.indicator
-        if indicator is not None:
-            await indicator.waiting()
-        try:
-            return await self.broker.ask(
-                incident=session.conv.incident,
-                place=session.place,
-                tool=tool,
-                tool_input=tool_input,
-                tool_use_id=tool_use_id,
-                statement_link=link,
-            )
-        finally:
-            if indicator is not None:
-                await indicator.resumed()
-
-    def _refuse_in_triage(
-        self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str
-    ) -> PermissionAnswer:
-        """No approval request in an unattended triage: the call is refused, and the refusal is on the record."""
-        if session.conv.incident:
-            with noted(log, session, "could not record a triage refusal", "recording a refusal"):
-                self._record_decision(
-                    Decision.unasked(
-                        session.conv.incident, "refused", tool, tool_input, tool_use_id, "triage-only session"
-                    )
-                )
-        return PermissionAnswer(False, TRIAGE_REFUSAL)
 
     # --- incidents -----------------------------------------------------------------
 

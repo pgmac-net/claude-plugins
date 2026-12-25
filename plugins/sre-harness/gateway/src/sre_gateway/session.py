@@ -21,6 +21,8 @@ if TYPE_CHECKING:
     from sre_gateway.auto_approve import ReadOnlyRules
 
 QUESTION = "question"
+# What a conversation's agent may do: an unattended triage only reads until a responder joins.
+TRIAGE, CHAT = "triage-only", "chat"
 
 
 @dataclass(frozen=True)
