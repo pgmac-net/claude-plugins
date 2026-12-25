@@ -171,7 +171,7 @@ async def test_with_an_incident_open_a_due_retry_is_relayed_like_any_alert(state
     log: dict = {}
     gateway, chat, runner, _clock, first = await first_dead(state, [DEAD, []], log)
     expire(first)
-    await gateway._expire_stalled()  # pylint: disable=protected-access
+    await gateway.stalled.expire()
     await start_incident(gateway, "Shop down")
     person = newest(gateway, besides=[first])
     await poll(gateway)
