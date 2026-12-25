@@ -1,4 +1,5 @@
-"""The incident tracker, as the gateway uses it: copy a chat message to the issue, ask whether it is closed."""
+"""The incident tracker, as the gateway uses it: copy a chat message to the issue, add an entry to the timeline,
+ask whether it is closed."""
 
 from __future__ import annotations
 
@@ -14,6 +15,8 @@ GH_SECONDS = 10
 
 class Tracker(Protocol):
     async def comment(self, incident: str, body: str) -> None: ...
+
+    async def entry(self, incident: str, entry_type: str, text: str, timezone: str) -> None: ...
 
     async def is_closed(self, incident: str) -> bool: ...
 
@@ -40,6 +43,11 @@ class PrivateOnly:
             raise PublicRecord(incident)
         await self._tracker.comment(incident, body)
 
+    async def entry(self, incident: str, entry_type: str, text: str, timezone: str) -> None:
+        if not self._tracker.is_private(incident):
+            raise PublicRecord(incident)
+        await self._tracker.entry(incident, entry_type, text, timezone)
+
     async def is_closed(self, incident: str) -> bool:
         return await self._tracker.is_closed(incident)
 
@@ -63,6 +71,24 @@ class GhTracker:
             harness.sre_common.run_gh,
             ["issue", "comment", str(number), "--repo", repo, "--body-file", "-"],
             harness.timeline.defuse(body),
+            60,
+        )
+
+    async def entry(self, incident: str, entry_type: str, text: str, timezone: str) -> None:
+        """Add a typed entry to the timeline, dated now and pinned to the audit log.
+
+        The marker is written here, from the type alone, so no caller can hand one in: 'text' only ever follows
+        it. comment is for everything else.
+        """
+        if entry_type not in harness.timeline.TYPES:
+            raise ValueError(f"no timeline entry has the type {entry_type!r}")
+        now = harness.sre_common.utc_now()
+        body = harness.timeline.render(entry_type, text, now, timezone, harness.audit_hook.head(incident))
+        repo, number = harness.sre_common.split_incident_id(incident, self._doc)
+        await asyncio.to_thread(
+            harness.sre_common.run_gh,
+            ["issue", "comment", str(number), "--repo", repo, "--body-file", "-"],
+            body,
             60,
         )
 

@@ -294,6 +294,14 @@ class FakeTracker:
             raise RuntimeError("gh failed")
         self.comments.append((incident, body))
 
+    # Typed timeline entries: (incident, type, text).
+    entries: list[tuple[str, str, str]] = field(default_factory=list)
+
+    async def entry(self, incident: str, entry_type: str, text: str, _timezone: str) -> None:
+        if self.fail:
+            raise RuntimeError("gh failed")
+        self.entries.append((incident, entry_type, text))
+
     async def is_closed(self, incident: str) -> bool:
         return incident in self.closed
 

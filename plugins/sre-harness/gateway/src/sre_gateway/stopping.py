@@ -287,14 +287,8 @@ class Stops:  # pylint: disable=too-many-instance-attributes
         """A typed entry naming who stopped the agent. Returns the problem, if it could not be posted."""
         text = f"{name} stopped the agent, which was {stop.doing}. {told}".strip()
         try:
-            body = harness.timeline.render(
-                "decision",
-                self.scrub(text),
-                harness.sre_common.utc_now(),
-                self.settings.timezone,
-                harness.audit_hook.head(incident),
-            )
-            await self.private_records.tracker_for(session).comment(incident, body)
+            tracker = self.private_records.tracker_for(session)
+            await tracker.entry(incident, "decision", self.scrub(text), self.settings.timezone)
         except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
             log.exception("could not add a stop to the timeline")
             await self.say(session.place, "The stop could not be added to the incident's timeline.")
