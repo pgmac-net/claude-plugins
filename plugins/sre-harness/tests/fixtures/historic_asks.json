@@ -116,7 +116,7 @@
  },
  {
   "command": "ls -l [REDACTED:env SRE_HARNESS_SECRETS_DIR]/nagiosgraph-key 2>&1; id",
-  "auto_approved": true,
+  "auto_approved": false,
   "mutates": false
  },
  {
@@ -216,7 +216,7 @@
  },
  {
   "command": "ls /var/lib/sre-harness/gateway/example/sre-catalog/slo/ 2>&1; grep -rn \"freeze\" /var/lib/sre-harness/gateway/example/sre-catalog/slo/* 2>/dev/null | head",
-  "auto_approved": true,
+  "auto_approved": false,
   "mutates": false
  },
  {
@@ -731,7 +731,7 @@
  },
  {
   "command": "ls /opt/sre-harness/plugin/docs/adr/; echo ===; grep -rn \"623\\|sign\" /opt/sre-harness/plugin/docs/adr/0038* 2>/dev/null | head -40",
-  "auto_approved": true,
+  "auto_approved": false,
   "mutates": false
  },
  {

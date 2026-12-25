@@ -10,9 +10,10 @@ The gateway runs shell lines that only read without asking a responder. The judg
 - **Files named by options are checked** against the deny rules, however the option is written.
 - **`printf`** takes a literal format of text and conversions that print.
 - **`date`** asks when an operand is not a `+format`.
-- **Globs** ask before programs that would misread the result.
-- **`git`** has its own list of options.
-- **The shell's directory** becomes unknown after a line that starts with an assignment.
+- **Globs** may only be `*` or `?`, in the name of a file to read. One that could match a protected file asks, whether or not that file exists.
+- **Links inside a directory** are no longer followed without asking: `diff` of directories and `grep -R` ask.
+- **`git`** has its own list of options, and the whole repository is checked, not only the folder it runs in.
+- **The shell's directory** becomes unknown after a line that starts with an assignment, and `cd` asks for a path with `..` or a quoted `~`.
 
 Nothing that asked before runs now. Some rare options, and abbreviated long options, ask where they did not.
 
@@ -20,5 +21,5 @@ Nothing that asked before runs now. Some rare options, and abbreviated long opti
 
 - Table-driven tests: every file option of every listed program in every spelling, every letter that is not listed, and values that look like options.
 - The table was compared with `--help` of the GNU tools in the gateway's base image.
-- The 266 past approval requests in the replay fixture were judged again: no verdict changed.
+- The 266 past approval requests in the replay fixture were judged again. None went from asking to running. Three went from running to asking, all of them globs.
 - Generated command lines were judged by the old and the new version: none went from asking to running.

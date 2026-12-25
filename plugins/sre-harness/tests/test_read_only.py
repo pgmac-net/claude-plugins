@@ -763,7 +763,7 @@ def test_what_an_option_or_a_format_can_hide_asks(policy, home, command):
         "printf '%5d %-10s %.2f %%\\n' 1 2 3",
         "printf 'a b c'",
         "printf '%b %q %c %x %o %u %i %e %g' 1 2 3 4 5 6 7 8 9",
-        "grep -rniE --include=*.yaml -A3 -m 5 web catalog",
+        "grep -rniE --include='*.yaml' -A3 -m 5 web catalog",
         "ls -lahtr --time-style=long-iso catalog",
         "sort -t: -k2,2n -r notes.md",
         "git log --oneline -n5 --since=yesterday --stat",
@@ -777,11 +777,143 @@ def test_ordinary_options_still_run(policy, home, command):
     assert result.read_only, f"{command!r} asked: {result.reason}"
 
 
-def test_a_glob_that_matches_a_name_like_an_option_asks(policy, home):
-    assert passes(policy, home, "sort *.md")
-    (home / "site" / "-ox.md").write_text("", encoding="utf-8")
-    assert not passes(policy, home, "sort *.md")
-    assert passes(policy, home, f"sort {home}/site/*.md")
+@pytest.fixture
+def links(home):
+    """Links that lead out of a tree, and a repository with a protected file above the folder asked about."""
+    (home / "tree").mkdir()
+    (home / "tree" / "keys").symlink_to(home / ".ssh")
+    (home / "site" / "tree").symlink_to(home / "tree")
+    (home / "empty").mkdir()
+    (home / "repo" / ".git").mkdir(parents=True)
+    (home / "repo" / "sub").mkdir()
+    (home / "repo" / ".env").write_text("TOKEN=x\n", encoding="utf-8")
+    return home
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # A glob anywhere but in a file's name, after a first character that no option has.
+        "cat *",
+        "cat ?otes.md",
+        "cat *.md",
+        "cat -- *.md",
+        "cat -*",
+        "cat [n]otes.md",
+        "cat n[!x]tes.md",
+        "cat n[^x]tes.md",
+        "cat {home}/site/[[:alpha:]]otes.md",
+        "cat {home}/site/n*[a]",
+        "cat {home}/*/notes.md",
+        "cat {home}/site/'n[o]'*",
+        "head -n* {home}/site/notes.md",
+        "head -n 5* {home}/site/notes.md",
+        "grep x* {home}/site/notes.md",
+        "grep -e x* {home}/site/notes.md",
+        "grep -f n* {home}/site/notes.md",
+        "grep -fn* {home}/site/notes.md",
+        "grep --file=n* {home}/site/notes.md",
+        "grep --include=*.md -r x {home}/site",
+        "grep -m 1* x {home}/site/notes.md",
+        "sort -k 1* {home}/site/notes.md",
+        "tr a* b",
+        "id r*",
+        "df {home}/site/n*",
+        "sed -n 1p {home}/site/n*",
+        "git -C {home}/site log n*",
+        "git -C {home}/sit* log",
+        "systemctl status w*",
+        "cd {home}/sit* && ls",
+        # A glob that could match something protected, whether or not it is there now.
+        "ls {home}/*",
+        "ls ~/.s*",
+        "ls ~/.?sh",
+        "cat ~/.net*",
+        "cat {home}/.config/gh*",
+        "cat {home}/site/n*",
+        "cat {home}/site/*.e?v",
+        "cat {home}/site/.e*",
+        "cat {home}/site/x*V",
+        "cat /run/sec*",
+        "cat /pro*",
+        "cat ~/.vault_pass_o*",
+        # What it matches now, through a link.
+        "cat {home}/site/innocen?",
+        # Links inside a tree.
+        "diff {home}/tree {home}/empty",
+        "diff -r {home}/tree {home}/empty",
+        "diff {home}/tree/keys {home}/empty",
+        "diff --from-file={home}/tree {home}/empty",
+        "diff --to-file={home}/tree {home}/empty",
+        "diff --to-file {home}/tree {home}/empty",
+        "diff {home}/site/notes.md {home}/empty",
+        "grep -R TOKEN {home}/tree",
+        "grep -nR TOKEN {home}/tree",
+        "grep --dereference-recursive TOKEN {home}/tree",
+        "du -L {home}/tree",
+        "ls -RL {home}/tree",
+        # git reads the whole repository, from any folder of it.
+        "git -C {home}/repo/sub diff",
+        "git -C {home}/repo/sub log",
+        "cd {home}/repo/sub && git diff",
+        # A home the shell does not expand, and a '..' it may read another way.
+        "cd '~/site'; cat notes.md",
+        "cd '~' && ls",
+        "cat '~/site/notes.md'",
+        'cat "~/site/notes.md"',
+        "grep --file=~/site/notes.md x notes.md",
+        "grep -f~/site/notes.md notes.md",
+        "cd {home}/site/tree/.. && ls",
+        "cd .. && ls",
+        # The environment of a process.
+        "ps -o environ",
+        "ps -o pid,environ -p 1",
+        "ps -eopid,environ",
+        "ps --format=environ",
+        "ps -o ENVIRON:200",
+    ],
+)
+def test_what_the_shell_or_a_link_can_change_asks(policy, links, command):
+    for cwd in (links / "site", None):
+        result = read_only.judge(command.replace("{home}", str(links)), policy, cwd)
+        assert not result.read_only, f"{command!r} was judged read-only: {result.reason}"
+
+
+def test_a_folder_that_cannot_be_entered_is_no_place_to_judge_from(policy, home, monkeypatch):
+    assert passes(policy, home, f"cd {home}/site; cat notes.md")
+    monkeypatch.setattr(read_only.os, "access", lambda *_args: False)
+    assert not passes(policy, home, f"cd {home}/site; cat notes.md")
+
+
+@pytest.mark.parametrize("command", ["cat {d}/*.yaml", "grep -rn x ~/site/catalog/services/d?.yaml", "ls {d}/web.*l"])
+def test_a_glob_for_files_that_cannot_be_protected_runs(policy, home, command):
+    line = command.replace("{d}", f"{home}/site/catalog/services")
+    for cwd in (home / "site", None):
+        result = read_only.judge(line, policy, cwd)
+        assert result.read_only, result.reason
+    assert passes(policy, home, "cat catalog/services/*.yaml") and passes(policy, home, "cat ./*.md")
+    assert not read_only.judge("cat catalog/services/*.yaml", policy, None).read_only
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "meet"),
+    [
+        ("*.env", "*", True),
+        ("*.env", "*.yaml", False),
+        ("*.env", "a*v", True),
+        ("*.env", "*.e", False),
+        (".env", ".en?", True),
+        (".env", "?.env", False),
+        ("a*b*c", "*x*", True),
+        ("a?c", "abc", True),
+        ("", "*", True),
+        ("", "?", False),
+        ("abc", "ab", False),
+    ],
+)
+def test_two_patterns_overlap_when_a_name_fits_both(one, other, meet):
+    # pylint: disable-next=protected-access
+    assert read_only._overlap(one, other) is meet and read_only._overlap(other, one) is meet
 
 
 @pytest.mark.parametrize("cwd", ["site", None])
