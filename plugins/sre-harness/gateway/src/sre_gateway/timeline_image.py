@@ -31,7 +31,7 @@ from sre_gateway.chat import ImageRefused, Place, Posted
 from sre_gateway.store import Conversation
 
 if TYPE_CHECKING:
-    from sre_gateway.gateway import Session
+    from sre_gateway.session import Session
 
 log = logging.getLogger(__name__)
 
@@ -88,6 +88,9 @@ class TimelineGraphic:  # pylint: disable=too-many-instance-attributes
     # Whether the live charts canvas shows this conversation's graphic (homelabia#483): then a replaced file is
     # held for the canvas to release once it shows the new one, rather than deleted at once.
     holds: Callable[[Conversation], bool] = lambda _conv: False
+    # Called after each redraw, whether or not it worked: the canvas shows the graphic on top, and releases the
+    # file it replaced.
+    redrawn: Callable[[Session], None] = lambda _session: None
     _locks: dict[str, asyncio.Lock] = field(default_factory=dict)
     # Redraws under way, kept so they are not garbage collected mid-flight.
     tasks: set[asyncio.Task] = field(default_factory=set)
@@ -96,6 +99,21 @@ class TimelineGraphic:  # pylint: disable=too-many-instance-attributes
     def applies(self, conv: Conversation) -> bool:
         """Only an incident (or drill) in a channel of its own: never a hub thread or a question."""
         return self.on and bool(conv.incident) and bool(conv.channel) and conv.thread is None and not conv.archived
+
+    def redraw(self, session: Session) -> None:
+        """Update the incident's graphic in the background, without holding up the agent's turn."""
+        if not self.applies(session.conv):
+            return
+
+        async def run() -> None:
+            problem = await self.refresh(session.conv)
+            if problem:
+                session.last_problem = problem
+            self.redrawn(session)
+
+        task = asyncio.create_task(run())
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
 
     async def refresh(self, conv: Conversation) -> str | None:
         """Redraw and show the graphic. Never raises: returns a problem for the gateway's status, or None."""
@@ -194,39 +212,3 @@ class TimelineGraphic:  # pylint: disable=too-many-instance-attributes
     async def _forget_file(self, file_id: str) -> None:
         with logged(log, "could not delete an old timeline graphic file", logging.INFO):
             await self.chat.delete_file(file_id)
-
-
-def for_gateway(chat: Any, scrub: Callable[[str], str], save: Callable[[], None], settings: Any,
-                drawer: Drawer | None = None) -> TimelineGraphic:  # fmt: skip
-    """The gateway's graphic, from its settings (timezone, timeline, tracker_responders)."""
-    return TimelineGraphic(
-        chat=chat,
-        scrub=scrub,
-        save=save,
-        timezone=settings.timezone,
-        responders=list(settings.tracker_responders),
-        on=settings.timeline,
-        drawer=drawer or draw_with_script,
-    )
-
-
-class TimelineMixin:  # pylint: disable=too-few-public-methods
-    """The gateway's side: start a redraw without holding up the agent's turn."""
-
-    timeline_graphic: TimelineGraphic
-
-    def _redraw(self, session: Session) -> None:
-        """Update the incident's pinned timeline graphic in the background."""
-        if not self.timeline_graphic.applies(session.conv):
-            return
-
-        async def run() -> None:
-            problem = await self.timeline_graphic.refresh(session.conv)
-            if problem:
-                session.last_problem = problem
-            # The live charts canvas shows the graphic on top, and releases the file it replaced (homelabia#483).
-            self._refresh_charts(session)
-
-        task = asyncio.create_task(run())
-        self.timeline_graphic.tasks.add(task)
-        task.add_done_callback(self.timeline_graphic.tasks.discard)
