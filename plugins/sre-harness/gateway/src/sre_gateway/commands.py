@@ -131,7 +131,7 @@ class CommandsMixin:
         if text.lower() in ("", "help"):
             await self._answer(command, self._help(command.name))
             return True
-        if await self.model_command(command, text):
+        if await self.model_commands.command(command, text):
             return True
         status = STATUS.fullmatch(text)
         release = RELEASE.fullmatch(text) if command.name == "sre" else None
@@ -183,7 +183,7 @@ class CommandsMixin:
             f"Approval requests open: {self.broker.open_requests}",
             f"Agent sessions in use: {self._live} of {self.settings.max_sessions}",
         ]
-        model = self.model_shown(session)
+        model = self.chosen_models.shown(session)
         if model:
             lines.insert(3, f"Model: {model}")
         if session.last_problem:
@@ -278,7 +278,7 @@ class CommandsMixin:
             parks_at=parks,
             releasable=self.release_problem(session) is None,
             reclaimable=session in self._reclaimable(for_question=False),
-            model=self.model_shown(session),
+            model=self.chosen_models.shown(session),
         )
 
     def _quiet_projects(self) -> list[str]:

@@ -42,10 +42,10 @@ from sre_gateway.agent_backup import Agents, Backup, Takeover
 from sre_gateway.approvals import ApprovalBroker, Recorder
 from sre_gateway.auto_approve import AutoApprove
 from sre_gateway.carry_on import link_to, logged, name_of, noted
-from sre_gateway.chat import ChatAdapter, Click, Command, Incoming, NameTaken, Place, Posted
+from sre_gateway.chat import ChatAdapter, Click, Command, Incoming, NameTaken, Pick, Place, Posted
 from sre_gateway.commands import CommandsMixin, Vitals
 from sre_gateway.indicator import THINKING, IndicatedChat, activity_for
-from sre_gateway.model_choice import ModelMixin, ModelRecorder
+from sre_gateway.model_choice import ChosenModels, Failover, ModelCommands, ModelRecorder
 from sre_gateway.models import ModelChoice
 from sre_gateway.moved_scripts import MovedScripts
 from sre_gateway.naming import channel_name, chunks
@@ -83,7 +83,6 @@ PolicyRecorder = Callable[[PolicyChange], None]
 
 class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     CommandsMixin,
-    ModelMixin,
     SecurityMixin,
 ):  # pylint: disable=too-many-instance-attributes
     def __init__(  # noqa: PLR0913  # pylint: disable=too-many-arguments,too-many-locals
@@ -114,7 +113,6 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         # The gateway's agent, and the one a conversation can be moved to (homelabia#657, homelabia#668).
         self.agents = Agents(settings.agent, driver_factory, models, backup)
         self._record_policy = record_policy
-        self._record_model = record_model
         self._scrub = scrub
         self._pollers: list[asyncio.Task] = []
         self._source_failing = False
@@ -180,6 +178,28 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         self.takeover = Takeover(self.chat, self.agents, scrub, self._save, self._say)
         self.stalled = StalledTriage(self.chat, self.sessions, runner, self._save, self._announce)
         self.moved_scripts = MovedScripts(record, self._log_question)
+        self.chosen_models = ChosenModels(self.agents, record_model, self._save, self._say, self._park)
+        self.failover = Failover(
+            self.agents,
+            self.chosen_models,
+            self.takeover,
+            self.moved_scripts,
+            say=self._say,
+            run_turn=self._turn,
+            start=self._start_with_retries,
+        )
+        self.model_commands = ModelCommands(
+            self.chat,
+            self.sessions,
+            settings.responders,
+            self.agents,
+            self.chosen_models,
+            self.takeover,
+            scrub=scrub,
+            say=self._say,
+            name=self._name,
+            answer=self._answer,
+        )
         self.auto_approve = AutoApprove(settings.read_only, record, self._log_question, self._say)
         self.permissions = Permissions(
             self.chat, self.moved_scripts, self.auto_approve, self.broker, record, self._log_question
@@ -311,7 +331,10 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             return text
         return f"{text or '(no text)'}\n\n{attachments.prompt_block(reads)}"
 
-    async def on_click(self, click: Click) -> None:  # on_pick: ModelMixin
+    async def on_pick(self, pick: Pick) -> None:
+        await self.model_commands.picked(pick)
+
+    async def on_click(self, click: Click) -> None:
         await self.broker.on_click(click)
 
     # --- conversations -----------------------------------------------------------
@@ -628,7 +651,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             if message is None:
                 await self._park(session)
                 return
-            await self.apply_pending_model(session)
+            await self.chosen_models.apply_pending(session)
             session.indicator = await self.chat.open(lambda: session.place)
             try:
                 if not await self._begin(session, message):
@@ -637,7 +660,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
                     message = "\n\n".join([*session.held, message])
                     session.held.clear()
                 session.indicator.set_activity(THINKING)
-                await self.turn_with_failover(session, message)
+                await self.failover.turn(session, message)
             finally:
                 indicator, session.indicator = session.indicator, None
                 await self.chat.close(indicator)
@@ -711,7 +734,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         self.takeover.start_afresh(session)
         self.moved_scripts.note(session)
         triage = session.conv.triage_token if session.conv.policy == TRIAGE else None
-        model = await self.model_for_start(session)
+        model = await self.chosen_models.for_start(session)
         agent, factory = self.agents.agent_of(session), self.agents.factory_for(session)
         driver = factory(
             lambda tool, data, call_id: self.permissions.answer(session, tool, data, call_id),
@@ -795,10 +818,10 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
                 return
             await self._on_tool_output(session, event)
         elif isinstance(event, Limit):
-            self.note_limit(event, session)
+            self.chosen_models.note_limit(event, session)
         elif isinstance(event, TurnEnd):
             session.conv.remember_session(event.session_id, session.driver_agent)
-            self.note_usage(session, event)
+            self.chosen_models.note_usage(session, event)
             self.note_end(session, event.error)
             if event.error:
                 session.last_problem = event.error
