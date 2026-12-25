@@ -207,6 +207,19 @@ async def test_an_ask_goes_to_the_approval_callback_and_runs_when_allowed(fake_a
     assert any(isinstance(event, ToolOutput) and event.text == "approved" for event in events)
 
 
+async def test_the_shell_tool_asks_for_the_description_an_approver_reads(fake_api, tmp_path):
+    asked = {"command": "printf approved", "description": "Prints a word; changes nothing."}
+    driver, ask = await started(fake_api, tmp_path, [response(tool_calls=[call("bash", asked)]), response("done")])
+    try:
+        await events_of(driver)
+    finally:
+        await driver.stop()
+    tools = {item["function"]["name"]: item["function"]["parameters"] for item in fake_api.requests[0]["body"]["tools"]}
+    # The approval broker refuses a command with no description, so the model must be told to give one.
+    assert "description" in tools["bash"]["properties"] and "description" in tools["bash"]["required"]
+    assert ask.asked == [("Bash", asked, "call-1")]
+
+
 async def test_an_ask_refusal_blocks_execution(fake_api, tmp_path):
     driver, ask = await started(
         fake_api,

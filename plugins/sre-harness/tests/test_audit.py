@@ -116,6 +116,44 @@ class TestRedaction:
         assert out.count("[REDACTED:") == 3
         assert "REDACTED:REDACTED" not in out and "[REDACTED:[" not in out
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "date -u '+%Y-%m-%dT%H:%M:%SZ'",
+            'date -u "+%Y-%m-%d %H:%M"',
+            "date -u +%Y-%m-%dT%H:%M:%SZ && uptime",
+        ],
+    )
+    def test_a_date_format_after_u_is_not_a_login(self, command):
+        assert redact.redact_text(command) == command
+        assert redact.find_secrets_in_text(command) == []
+
+    @pytest.mark.parametrize("login", ["+shop:hunter2", "'+shop:hunter2%d'", "%Y:hunter2", "shop:%H:%M"])
+    def test_a_login_that_only_resembles_a_date_format_is_replaced(self, login):
+        out = redact.redact_text(f"curl -u {login} https://example.com")
+        assert "[REDACTED:user:password argument]" in out
+        assert "hunter2" not in out and "%M" not in out
+
+    @pytest.mark.parametrize("login", ["shop:hunter2", "'shop:hunter2 hunter2'", '"shop:hunter2"', "1000:1000"])
+    def test_a_replaced_login_is_not_a_secret(self, login):
+        out = redact.redact_text(f"curl -u {login} https://example.com")
+        assert "[REDACTED:user:password argument]" in out
+        assert redact.find_secrets_in_text(out) == []
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "curl -u shop:hunter2 https://example.com",
+            "curl -u shop:[REDACTED:user:password argument]hunter2 https://example.com",
+            "curl -u shop:hunter2[REDACTED:env SITE_CRED] https://example.com",
+            "curl -u 'shop:[REDACTED:env SITE_CRED] hunter2' https://example.com",
+            "curl -u shop:[REDACTED:hunter2] https://example.com",
+            "curl -u a:[REDACTED:env SITE_CRED] x; curl -u shop:hunter2 https://example.com",
+        ],
+    )
+    def test_what_is_left_beside_a_replacement_still_counts(self, text):
+        assert redact.find_secrets_in_text(text) == ["user:password argument"]
+
     def test_file_content_is_stored_as_a_digest_only(self):
         secret_file = "db_password = hunter2hunter2\n" * 3
         out = redact.redact(
@@ -608,9 +646,19 @@ class TestHardening:
         assert "still look like they hold a secret" in err and TOKEN not in err
 
     @pytest.mark.usefixtures("state")
-    def test_redacted_lines_are_not_mistaken_for_secrets(self):
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"curl -H 'Authorization: Bearer {TOKEN}' x",
+            "curl -u shop:hunter2hunter2 x",
+            "date -u '+%Y-%m-%dT%H:%M:%SZ'",
+            # As logged before homelabia#719: the format's end was replaced as a password.
+            "date -u '+%Y-%m-%dT%H:[REDACTED:user:password argument]'",
+        ],
+    )
+    def test_redacted_lines_are_not_mistaken_for_secrets(self, command):
         open_incident()
-        audit_hook.handle(call("PreToolUse", tool_input={"command": f"curl -H 'Authorization: Bearer {TOKEN}' x"}))
+        audit_hook.handle(call("PreToolUse", tool_input={"command": command}))
         assert audit.verify(audit.read_log("incidents-7"))["leftover_secrets"] == []
 
     @pytest.mark.usefixtures("state")

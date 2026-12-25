@@ -321,7 +321,7 @@ def leftover_secrets(entries: list[tuple[str, dict[str, Any]]]) -> list[dict[str
     """Lines that still contain something secret-shaped after redaction. Values are not returned."""
     found = []
     for number, (line, _record) in enumerate(entries, start=1):
-        labels = redact.find_secrets_in_text(line.replace("[REDACTED:", "[R "))
+        labels = redact.find_secrets_in_text(line)
         if labels:
             found.append({"line": number, "looks_like": sorted(set(labels))})
     return found
