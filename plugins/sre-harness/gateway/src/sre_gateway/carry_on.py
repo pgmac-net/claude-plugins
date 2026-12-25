@@ -1,14 +1,15 @@
 """Failures the gateway outlives: one chat or record call that fails must not end an incident's session.
 
-Each helper swallows Exception only, so a cancelled task still stops.
+A helper that swallows a failure swallows Exception only, so a cancelled task still stops.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
-from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Coroutine, Iterator
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from sre_gateway.chat import ChatAdapter, Posted
@@ -36,6 +37,28 @@ def noted(log: logging.Logger, session: Session, message: str, doing: str) -> It
     except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
         log.error(message, exc_info=True, stacklevel=CALLER)
         session.last_problem = f"{doing} failed: {type(exc).__name__}"
+
+
+def in_background(
+    tasks: set[asyncio.Task],
+    session: Session,
+    work: Coroutine[Any, Any, str | None],
+    then: Callable[[], None] = lambda: None,
+) -> None:
+    """Run work that returns its problem, or None, without holding up the turn; `status` shows the problem.
+
+    The task is kept in tasks until it is done, so it is not garbage collected mid-flight.
+    """
+
+    async def run() -> None:
+        problem = await work
+        if problem:
+            session.last_problem = problem
+        then()
+
+    task = asyncio.create_task(run())
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
 
 
 async def link_to(chat: ChatAdapter | IndicatedChat, posted: Posted) -> str | None:

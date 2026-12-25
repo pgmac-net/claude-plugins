@@ -70,6 +70,11 @@ class Conversation:  # pylint: disable=too-many-instance-attributes  # a persist
     # Tokens and cost by model: {model: {"in", "out", "cost", "turns"}}.
     usage: dict[str, dict[str, float]] = field(default_factory=dict)
 
+    @property
+    def own_channel(self) -> bool:
+        """An incident (or drill) with a channel to itself, not yet archived: never a hub thread or a question."""
+        return bool(self.incident) and bool(self.channel) and self.thread is None and not self.archived
+
     def reset_for_agent(self, agent: str) -> bool:
         """Drop a session ID that belongs to another agent; return whether one was cleared."""
         if self.session_id and self.session_agent != agent:

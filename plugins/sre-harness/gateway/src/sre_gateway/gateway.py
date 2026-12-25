@@ -82,7 +82,6 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     limit_warnings.LimitWarningsMixin,
     SecurityMixin,
     StalledMixin,
-    charts_view.ChartsMixin,
     images.SharingMixin,
     BusyMixin,
     MovedScriptsMixin,  # ahead of AutoApproveMixin, which calls it
@@ -145,7 +144,9 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         self._waiting = 0
         self._ended_questions: dict[str, None] = {}
         self._env_values = env_values or {}
-        self.charts_view = charts_view.for_gateway(self.chat, scrub, self._save, settings)
+        self.charts_view = charts_view.ChartsView(
+            chat=self.chat, scrub=scrub, save=self._save, timezone=settings.timezone, on=settings.charts
+        )
         self.timeline_graphic = timeline_image.TimelineGraphic(
             chat=self.chat,
             scrub=scrub,
@@ -155,7 +156,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             on=settings.timeline,
             drawer=draw_timeline or timeline_image.draw_with_script,
             holds=self.charts_view.shows_timeline,
-            redrawn=self._refresh_charts,
+            redrawn=self.charts_view.update,
         )
 
     # --- lifecycle -------------------------------------------------------------
@@ -803,7 +804,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         if kind in ("open", "attach", "promote", "close") or harness.changes_timeline_graphic(command):
             self.timeline_graphic.redraw(session)
         if kind in ("open", "attach", "promote", "close") or harness.changes_charts_view(command):
-            self._refresh_charts(session)
+            self.charts_view.update(session)
 
     # --- shared images (ADR 0027) -------------------------------------------------
 

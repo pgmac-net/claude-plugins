@@ -12,6 +12,7 @@ from fakes import FakeChat, settle
 from sre_gateway import charts_view, harness
 from sre_gateway.agent import ToolCall, ToolOutput
 from sre_gateway.chat import Incoming
+from sre_gateway.session import Session
 from sre_gateway.store import Conversation, Store
 from test_gateway import OWNER, make, open_events, start_incident, write_incident  # pylint: disable=wrong-import-order
 from test_timeline_image import Drawn, incident_file  # pylint: disable=wrong-import-order
@@ -478,6 +479,23 @@ async def test_a_failure_is_a_problem_not_an_exception(monkeypatch):
 
     monkeypatch.setattr(harness.chart_records, "entries", broken)
     assert await view(FakeChat()).refresh(conv()) == "updating the live charts view failed: OSError"
+
+
+@pytest.mark.usefixtures("incident")
+async def test_an_update_runs_in_the_background_and_reports_its_problem(monkeypatch):
+    drawn(b"1")
+    chat, session = FakeChat(), Session(conv())
+    shown = view(chat)
+    shown.update(session)
+    assert not chat.canvases, "the caller is not held up"
+    await asyncio.gather(*list(shown.tasks))
+    assert chat.canvases and session.last_problem is None
+    monkeypatch.setattr(harness.chart_records, "entries", lambda _incident: 1 / 0)
+    shown.update(session)
+    await asyncio.gather(*list(shown.tasks))
+    assert "ZeroDivisionError" in session.last_problem
+    shown.update(Session(conv(archived=True)))
+    assert not shown.tasks, "nothing is drawn where the view does not apply"
 
 
 def test_switch():
