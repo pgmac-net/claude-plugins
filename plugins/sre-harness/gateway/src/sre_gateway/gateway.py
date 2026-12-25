@@ -41,6 +41,7 @@ from sre_gateway.agent import (
 )
 from sre_gateway.agent_backup import Agents, Backup, Takeover
 from sre_gateway.approvals import ApprovalBroker, Recorder
+from sre_gateway.asking import Questions, log_question
 from sre_gateway.auto_approve import AutoApprove
 from sre_gateway.carry_on import link_to, logged, name_of, noted
 from sre_gateway.chat import ChatAdapter, Click, Command, Incoming, NameTaken, Pick, Place, Posted
@@ -54,7 +55,6 @@ from sre_gateway.notices import (
     QUESTION_BUSY,
     QUESTION_ENDED,
     QUESTION_PREEMPTED,
-    QUESTION_TURNS,
     RECLAIMED,
 )
 from sre_gateway.permissions import Permissions
@@ -67,7 +67,7 @@ from sre_gateway.security import (
     SecurityGate,
     SecurityTriage,
 )
-from sre_gateway.session import CHAT, QUESTION, SECURITY, TRIAGE, Session, Settings, open_sessions
+from sre_gateway.session import CHAT, SECURITY, TRIAGE, Session, Settings, open_sessions
 from sre_gateway.slots import Slots
 from sre_gateway.stalled import StalledTriage
 from sre_gateway.store import Conversation, Store
@@ -84,7 +84,6 @@ STATUS_WORDS = frozenset({"status", "!status"})
 RUNNER_NAME = "the alert source"
 DRILL_ALERT = re.compile(r"^alert\s+(\S+)\s*(.*)$", re.IGNORECASE | re.DOTALL)
 DRILL_SECURITY = re.compile(r"^security\s+(\S+)$", re.IGNORECASE)
-ENDED_QUESTIONS_KEPT = 200
 
 PolicyChange = harness.audit.PolicyChange
 PolicyRecorder = Callable[[PolicyChange], None]
@@ -152,9 +151,19 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         self.slots = Slots(settings.max_sessions, self.sessions)
         self._archiver: asyncio.Task | None = None
         self._busy_task: asyncio.Task | None = None
-        # The threads of questions that have ended.
-        self._ended_questions: dict[str, None] = {}
-        self._env_values = env_values or {}
+        self.questions = Questions(
+            settings,
+            self.chat,
+            self.sessions,
+            self.slots,
+            env_values or {},
+            scrub,
+            say=self._say,
+            name=self._name,
+            add=self._add,
+            park=self._park,
+            changed=self.busy_file.publish,
+        )
         self.charts_view = charts_view.ChartsView(
             chat=self.chat, scrub=scrub, save=self._save, timezone=settings.timezone, on=settings.charts
         )
@@ -181,7 +190,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         )
         self.takeover = Takeover(self.chat, self.agents, scrub, self._save, self._say)
         self.stalled = StalledTriage(self.chat, self.sessions, runner, self._save, self._announce)
-        self.moved_scripts = MovedScripts(record, self._log_question)
+        self.moved_scripts = MovedScripts(record, log_question)
         self.chosen_models = ChosenModels(self.agents, record_model, self._save, self._say, self._park)
         self.failover = Failover(
             self.agents,
@@ -220,7 +229,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
                 self.chosen_models,
                 self.limit_watch,
                 self.vitals,
-                self._env_values,
+                env_values or {},
                 scrub,
                 self._say,
             ),
@@ -256,9 +265,9 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             say=self._say,
             release=self._release,
         )
-        self.auto_approve = AutoApprove(settings.read_only, record, self._log_question, self._say)
+        self.auto_approve = AutoApprove(settings.read_only, record, log_question, self._say)
         self.permissions = Permissions(
-            self.chat, self.moved_scripts, self.auto_approve, self.broker, record, self._log_question
+            self.chat, self.moved_scripts, self.auto_approve, self.broker, record, log_question
         )
 
     # --- lifecycle -------------------------------------------------------------
@@ -293,7 +302,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
                 session.worker.cancel()
             await self._park(session)
             if session.question:
-                self._log_question(session, "ended", "the gateway stopped")
+                log_question(session, "ended", "the gateway stopped")
         self._save()
         self.busy_file.publish()
 
@@ -315,7 +324,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         if await self.commands.own(command):
             return
         if command.name == "sre":
-            await self._start_question(command)
+            await self.questions.start(command)
             return
         if command.name != "incident":
             return
@@ -357,7 +366,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         if session is not None:
             reads = await self._read_files(message, session.place)
             await self._converse(session, message, reads)
-        elif message.thread is not None and f"{message.channel}:{message.thread}" in self._ended_questions:
+        elif message.thread is not None and self.questions.has_ended(f"{message.channel}:{message.thread}"):
             await self.chat.tell(Place(message.channel, message.thread), message.user, QUESTION_ENDED)
         elif self.security is not None and f"{message.channel}:{message.thread}" in self.security.threads:
             await self.chat.tell(Place(message.channel, message.thread), message.user, NO_CONVERSATION)
@@ -441,44 +450,12 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             return
         if session.question:
             logged = "\n".join([text, *attachments.metadata_lines(reads)])
-            self._log_question(session, "message", message.user, logged)
+            log_question(session, "message", message.user, logged)
         if session.busy:
             await self.chat.tell(session.place, message.user, "Queued: the agent is still on the previous message.")
         await session.queue.put(f"[chat] {name}: {heard}")
 
     # --- questions -----------------------------------------------------------------
-
-    async def _start_question(self, command: Command) -> None:
-        """'/sre <question>': a read-only session in a hub thread that opens no incident (ADR 0022)."""
-        where = Place(command.channel)
-        if command.user not in self.settings.responders:
-            await self.chat.tell(where, command.user, "Only listed responders can ask the agent.")
-            return
-        text = command.text.strip()
-        if not self.slots.question_room():
-            await self.chat.tell(where, command.user, QUESTION_BUSY)
-            return
-        qlog = questions.QuestionLog(self.settings.state_dir / "questions", questions.new_id(), self._env_values)
-        try:
-            qlog.asked(command.user, text)
-        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            # A question that left no record is not asked.
-            log.exception("could not write the question log")
-            await self.chat.tell(where, command.user, "The question could not be recorded, so it was not asked.")
-            return
-        name = await self._name(command.user)
-        posted = await self.chat.post(Place(self.settings.hub), self._scrub(f"{name} asked: {text}"))
-        place = Place(self.settings.hub, posted.ts)
-        conv = Conversation(
-            key=f"{place.channel}:{place.thread}",
-            channel=place.channel,
-            thread=place.thread,
-            started_by=command.user,
-            policy=QUESTION,
-        )
-        session = self._add(conv)
-        session.qlog = qlog
-        await session.queue.put(prompts.question_message(name, text))
 
     async def _reclaim(self, for_question: bool) -> bool:
         """Stop one reclaimable agent so other work can take its slot. False if there was none."""
@@ -491,44 +468,10 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
     async def _release(self, session: Session, notice: str | None = None, reason: str = "preempted") -> None:
         """Free a session's slot for other work: a question ends; an incident is parked, to resume later."""
         if session.question:
-            await self._end_question(session, notice or QUESTION_PREEMPTED, reason)
+            await self.questions.end(session, notice or QUESTION_PREEMPTED, reason)
             return
         await self._park(session)
         await self._say(session.place, notice or RECLAIMED)
-
-    async def _after_question_turn(self, session: Session) -> None:
-        if session.conv.ended:
-            return
-        session.turns += 1
-        if session.turns >= QUESTION_TURNS:
-            await self._end_question(
-                session, f"This question reached its limit of {QUESTION_TURNS} turns. Ask again with `/sre`.", "turns"
-            )
-
-    async def _end_question(self, session: Session, notice: str | None, reason: str) -> None:
-        """Stop a question for good: its slot is freed, its thread answers only with a pointer to /sre."""
-        conv = session.conv
-        if conv.ended:
-            return
-        conv.ended = conv.archived = True
-        await self._park(session)
-        self.sessions.pop(conv.key, None)
-        self.busy_file.publish()
-        self._ended_questions[conv.key] = None
-        while len(self._ended_questions) > ENDED_QUESTIONS_KEPT:
-            self._ended_questions.pop(next(iter(self._ended_questions)))
-        self._log_question(session, "ended", reason)
-        if notice:
-            await self._say(session.place, notice)
-        # The worker takes this as its signal to stop.
-        await session.queue.put(None)
-
-    def _log_question(self, session: Session, event: str, *args: Any) -> None:
-        """Write one record to a question's log. A failure is reported in status, never raised."""
-        if session.qlog is None:
-            return
-        with noted(log, session, "could not write the question log", "writing the question log"):
-            getattr(session.qlog, event)(*args)
 
     # --- unattended triage ---------------------------------------------------------
 
@@ -662,12 +605,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
                     message = await session.queue.get()
             except TimeoutError:
                 if session.question:
-                    minutes = max(1, idle // 60)
-                    await self._end_question(
-                        session,
-                        f"This question ended after {minutes} minute(s) with no message. Ask again with `/sre`.",
-                        "idle",
-                    )
+                    await self.questions.idled(session, idle)
                     continue
                 await self._park(session)
                 continue
@@ -688,7 +626,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
                 indicator, session.indicator = session.indicator, None
                 await self.chat.close(indicator)
             if session.question:
-                await self._after_question_turn(session)
+                await self.questions.after_turn(session)
             await self.security_triage.after_turn(session)
             if self.slots.waiting and session.driver is not None and (session.question or session.conv.ended):
                 # Work is waiting for a slot this session holds without needing it.
@@ -703,7 +641,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             if await self._ensure_driver(session):
                 return True
             # One try, no waiting: a question that cannot start now is simply asked again later.
-            await self._end_question(session, None, "did not start")
+            await self.questions.end(session, None, "did not start")
             return False
         if await self._start_with_retries(session):
             return True
@@ -826,7 +764,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
                 session.calls.pop(next(iter(session.calls)))
             session.calls[event.tool_use_id] = event
             if session.question:
-                self._log_question(session, "attempt", event.name, event.input, event.tool_use_id)
+                log_question(session, "attempt", event.name, event.input, event.tool_use_id)
             if session.indicator is not None:
                 session.indicator.set_activity(activity_for(event.name, event.input))
         elif isinstance(event, ToolOutput):
@@ -836,7 +774,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             if session.question:
                 # A question has no record to follow: its output is only logged, never read for incident calls.
                 session.calls.pop(event.tool_use_id, None)
-                self._log_question(session, "complete", event.tool_use_id, event.text, event.is_error)
+                log_question(session, "complete", event.tool_use_id, event.text, event.is_error)
                 return
             await self._on_tool_output(session, event)
         elif isinstance(event, Limit):
@@ -963,7 +901,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
     def prune_questions(self) -> None:
         """Remove question logs past their retention."""
         with logged(log, "could not prune the question logs"):
-            questions.prune(self.settings.state_dir / "questions")
+            questions.prune(self.questions.log_dir)
             self.security_triage.prune()
 
     async def archive_closed(self) -> None:

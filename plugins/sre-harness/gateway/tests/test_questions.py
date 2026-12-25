@@ -18,9 +18,8 @@ from sre_gateway.gateway import (
     QUESTION_BUSY,
     QUESTION_ENDED,
     QUESTION_PREEMPTED,
-    QUESTION_TURNS,
 )
-from sre_gateway.notices import QUESTION_REFUSAL
+from sre_gateway.notices import QUESTION_REFUSAL, QUESTION_TURNS
 from sre_gateway.session import open_sessions
 from sre_gateway.store import Store
 from test_gateway import HUB, OTHER, OWNER, STRANGER, TOKEN  # pylint: disable=wrong-import-order
@@ -131,6 +130,23 @@ async def test_tool_calls_are_logged_redacted_hashed_and_chained(state):
     assert "slo.py status" in events[1]["input"]["command"]
     assert events[2]["output"]["bytes"] == len("ingress 99.7%") and "ingress" not in json.dumps(events[2])
     assert questions.verify(path)
+    await gateway.shutdown()
+
+
+async def test_a_known_secret_in_a_question_reaches_neither_the_hub_nor_the_log(state):
+    # Shaped like no known token, so only its value gives it away.
+    secret = "plum-kettle"
+    gateway, chat, _t, _r = make_gateway(
+        state,
+        [[Text("It is a login.")]],
+        {},
+        scrub=lambda text: text.replace(secret, "[REDACTED]"),
+        env_values={secret: "SITE_LOGIN"},
+    )
+    await ask(gateway, f"what uses {secret}?")
+    assert chat.posts[0] == (Place(HUB), f"name-{OWNER} asked: what uses [REDACTED]?")
+    (path,) = question_logs(state)
+    assert records_of(path)[0]["text"] == "what uses [REDACTED:env SITE_LOGIN]?"
     await gateway.shutdown()
 
 
