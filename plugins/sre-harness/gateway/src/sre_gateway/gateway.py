@@ -18,7 +18,17 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from sre_gateway import attachments, charts_view, harness, images, limit_warnings, prompts, questions, timeline_image
+from sre_gateway import (
+    attachments,
+    busy,
+    charts_view,
+    harness,
+    images,
+    limit_warnings,
+    prompts,
+    questions,
+    timeline_image,
+)
 from sre_gateway.agent import (
     DriverFactory,
     Limit,
@@ -32,7 +42,6 @@ from sre_gateway.agent import (
 from sre_gateway.agent_backup import Backup, BackupMixin
 from sre_gateway.approvals import ApprovalBroker, Decision, Recorder
 from sre_gateway.auto_approve import AutoApproveMixin
-from sre_gateway.busy import BusyMixin
 from sre_gateway.carry_on import link_to, logged, name_of, noted
 from sre_gateway.chat import ChatAdapter, Click, Command, Incoming, NameTaken, Place, Posted
 from sre_gateway.commands import CommandsMixin, Vitals
@@ -82,7 +91,6 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     limit_warnings.LimitWarningsMixin,
     SecurityMixin,
     StalledMixin,
-    BusyMixin,
     MovedScriptsMixin,  # ahead of AutoApproveMixin, which calls it
     AutoApproveMixin,
 ):  # pylint: disable=too-many-instance-attributes
@@ -125,6 +133,14 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         self._pollers: list[asyncio.Task] = []
         self._source_failing = False
         self.vitals = Vitals.new()
+        self.sessions: dict[str, Session] = {}
+        self._stopping = False
+        self.busy_file = busy.BusyFile(
+            settings.state_dir / busy.FILE,
+            self.sessions,
+            open_requests=lambda: self.broker.open_requests,  # the broker is made next, and reports to this
+            stopping=lambda: self._stopping,
+        )
         self.broker = ApprovalBroker(
             self.chat,
             approvers=settings.approvers,
@@ -132,13 +148,13 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             record=record,
             scrub=scrub,
             closed=audit_closed or (lambda _incident: False),
-            changed=self._publish_busy,
+            changed=self.busy_file.publish,
         )
         self.store = Store(settings.state_dir / "conversations.json")
-        self.sessions: dict[str, Session] = {}
         self._slots = asyncio.Semaphore(settings.max_sessions)
         self._live = 0
         self._archiver: asyncio.Task | None = None
+        self._busy_task: asyncio.Task | None = None
         # Sessions waiting for a free agent slot, and the threads of questions that have ended.
         self._waiting = 0
         self._ended_questions: dict[str, None] = {}
@@ -178,7 +194,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     async def run(self) -> None:
         self.load()
         self._archiver = asyncio.create_task(self._archive_loop())
-        self._busy_task = asyncio.create_task(self._busy_loop())
+        self._busy_task = asyncio.create_task(self.busy_file.beat())
         if self.runner is not None and self.runner.settings.enabled:
             self._pollers.append(asyncio.create_task(self._poll_loop()))
         if self.security is not None and self.security.config["enabled"]:
@@ -201,14 +217,14 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             if session.question:
                 self._log_question(session, "ended", "the gateway stopped")
         self._save()
-        self._publish_busy()
+        self.busy_file.publish()
 
     def _add(self, conv: Conversation) -> Session:
         session = Session(conv, sid=self.vitals.next_id())
         conv.last_active = conv.last_active or time.time()
         self.sessions[conv.key] = session
         session.worker = asyncio.create_task(self._work(session))
-        self._publish_busy()
+        self.busy_file.publish()
         return session
 
     def _save(self) -> None:
@@ -437,7 +453,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         conv.ended = conv.archived = True
         await self._park(session)
         self.sessions.pop(conv.key, None)
-        self._publish_busy()
+        self.busy_file.publish()
         self._ended_questions[conv.key] = None
         while len(self._ended_questions) > ENDED_QUESTIONS_KEPT:
             self._ended_questions.pop(next(iter(self._ended_questions)))
@@ -736,7 +752,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
 
     async def _turn(self, session: Session, message: str) -> None:
         session.busy, session.busy_since, session.noticed = True, time.time(), False
-        self._publish_busy()
+        self.busy_file.publish()
         try:
             assert session.driver is not None  # noqa: S101 - _ensure_driver ran
             async for event in session.driver.turn(message):
@@ -746,7 +762,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             session.idle_since = time.monotonic()
             session.conv.last_active = time.time()
             self._save()
-            self._publish_busy()
+            self.busy_file.publish()
             self.check_limits(session)
 
     async def _on_event(self, session: Session, event: object) -> None:  # noqa: PLR0912  # pylint: disable=too-many-branches

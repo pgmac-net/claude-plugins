@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -27,8 +28,7 @@ from typing import TYPE_CHECKING
 from sre_gateway import heartbeat
 
 if TYPE_CHECKING:
-    from sre_gateway.approvals import ApprovalBroker
-    from sre_gateway.session import Session, Settings
+    from sre_gateway.session import Session
 
 log = logging.getLogger(__name__)
 
@@ -118,38 +118,38 @@ def check(state: Path, now: float) -> tuple[int, str]:
     return (BUSY if snapshot.busy else IDLE), summary(snapshot)
 
 
-class BusyMixin:
-    """Mixed into Gateway, which owns the sessions, the approval broker and the state directory."""
+@dataclass
+class BusyFile:
+    """Keeps busy.json saying what this gateway has in flight."""
 
-    sessions: dict[str, Session]
-    broker: ApprovalBroker
-    settings: Settings
-    _busy_task: asyncio.Task | None = None
-    _stopping = False
+    path: Path
+    sessions: Mapping[str, Session]
+    open_requests: Callable[[], int]
+    stopping: Callable[[], bool]
 
-    def _busy_snapshot(self) -> Snapshot:
+    def in_flight(self) -> Snapshot:
         """Turns running, approvals waiting and questions open: the work a restart would lose."""
         sessions = list(self.sessions.values())
         return Snapshot(
             turns=tuple(s.conv.incident or s.sid for s in sessions if s.busy),
-            approvals=self.broker.open_requests,
+            approvals=self.open_requests(),
             questions=sum(1 for s in sessions if s.question),
         )
 
-    def _publish_busy(self) -> None:
+    def publish(self) -> None:
         """Write busy.json. Never raises: a deploy guard must not be able to stop a turn.
 
         Once the gateway is stopping it says idle: what is still running is about to be cut off, and a
         turn unwinding after shutdown must not mark it busy again.
         """
-        snapshot = Snapshot() if self._stopping else self._busy_snapshot()
+        snapshot = Snapshot() if self.stopping() else self.in_flight()
         try:
-            write(self.settings.state_dir / FILE, time.time(), snapshot)
+            write(self.path, time.time(), snapshot)
         except OSError as exc:
             log.warning("busy state could not be written: %s", type(exc).__name__)
 
-    async def _busy_loop(self) -> None:
+    async def beat(self) -> None:
         """Rewrite busy.json with every heartbeat, so a quiet gateway's file stays fresh."""
         while True:
-            self._publish_busy()
+            self.publish()
             await asyncio.sleep(heartbeat.BEAT_SECONDS)

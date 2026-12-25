@@ -199,7 +199,7 @@ async def test_the_file_is_rewritten_with_every_beat(state, monkeypatch):
     gateway, _c, _t, _log, _ask = await started(state, [])
     path = gateway.settings.state_dir / busy.FILE
     path.unlink(missing_ok=True)
-    task = asyncio.create_task(gateway._busy_loop())  # pylint: disable=protected-access
+    task = asyncio.create_task(gateway.busy_file.beat())
     await asyncio.sleep(0.1)
     assert path.exists()
     path.unlink()
