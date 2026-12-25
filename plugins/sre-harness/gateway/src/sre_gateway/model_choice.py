@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from sre_gateway import harness
 from sre_gateway.agent import Limit, TurnEnd
 from sre_gateway.agent_backup import Backup
+from sre_gateway.carry_on import logged, noted
 from sre_gateway.chat import Choice, Command, Menu, Pick, Place
 from sre_gateway.models import DEFAULT_WORD, MAX_OPTIONS, ModelChoice, ModelInfo, add_usage, reset_text
 from sre_gateway.status import code
@@ -117,11 +118,8 @@ class ModelMixin:
         agents = (before, agent) if before != agent else (None, None)
         self._save()
         if conv.incident and self._record_model is not None:
-            try:
+            with noted(log, session, "could not record the model change", "recording the model change"):
                 self._record_model(ModelChange(conv.incident, conv.session_id, old, new, cause, by, reason, *agents))
-            except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
-                log.exception("could not record the model change")
-                session.last_problem = f"recording the model change failed: {type(exc).__name__}"
 
     # --- failover -----------------------------------------------------------------------------
 
@@ -294,11 +292,9 @@ class ModelMixin:
     async def _offer(self, command: Command, session: Session, refused: str | None) -> None:
         menu = await self._menu(session, refused)
         if command.choose is not None:
-            try:
+            with logged(log, "could not offer the model menu", logging.WARNING):
                 await command.choose(menu)
                 return
-            except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-                log.warning("could not offer the model menu", exc_info=True)
         await self._answer(command, menu.text)
 
     async def _menu(self, session: Session, refused: str | None) -> Menu:
@@ -369,11 +365,9 @@ class ModelMixin:
             return
         reply = await self._switch_by(user, session, agent, model)
         if answer is not None:
-            try:
+            with logged(log, "could not answer a model change directly", logging.WARNING):
                 await answer(reply)
                 return
-            except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-                log.warning("could not answer a model change directly", exc_info=True)
         await self.chat.tell(Place(session.conv.channel, session.conv.thread), user, reply)
 
     async def _switch_by(self, user: str, session: Session, agent: str, model: str) -> str:
@@ -398,10 +392,8 @@ class ModelMixin:
 
         async def reply(text: str) -> None:
             if pick.answer is not None:
-                try:
+                with logged(log, "could not answer a pick", logging.WARNING):
                     await pick.answer(text)
-                except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-                    log.warning("could not answer a pick", exc_info=True)
 
         if pick.user not in self.settings.responders:
             await reply(RESPONDERS_ONLY)

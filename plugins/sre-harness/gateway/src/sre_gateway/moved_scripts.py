@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from sre_gateway import harness
 from sre_gateway.agent import PermissionAnswer
 from sre_gateway.approvals import Decision, Recorder
+from sre_gateway.carry_on import noted
 
 if TYPE_CHECKING:
     from sre_gateway.session import Session
@@ -63,11 +64,8 @@ class MovedScriptsMixin:
         if session.question:
             self._log_question(session, "refused", tool, tool_input, tool_use_id)
         elif session.conv.incident:
-            try:
+            with noted(log, session, "could not record a refusal", "recording a refusal"):
                 self._record_decision(
                     Decision.unasked(session.conv.incident, "refused", tool, tool_input, tool_use_id, REASON)
                 )
-            except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
-                log.exception("could not record a refusal")
-                session.last_problem = f"recording a refusal failed: {type(exc).__name__}"
         return PermissionAnswer(False, REFUSAL.format(scripts=harness.SCRIPTS, name=name))

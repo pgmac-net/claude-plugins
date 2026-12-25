@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sre_gateway import harness
+from sre_gateway.carry_on import logged
 from sre_gateway.chat import ImageRefused, Place, Posted
 from sre_gateway.store import Conversation
 
@@ -191,10 +192,8 @@ class TimelineGraphic:  # pylint: disable=too-many-instance-attributes
                 log.warning("could not pin the timeline graphic (does the app have pins:write?)", exc_info=True)
 
     async def _forget_file(self, file_id: str) -> None:
-        try:
+        with logged(log, "could not delete an old timeline graphic file", logging.INFO):
             await self.chat.delete_file(file_id)
-        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.info("could not delete an old timeline graphic file", exc_info=True)
 
 
 def for_gateway(chat: Any, scrub: Callable[[str], str], save: Callable[[], None], settings: Any,

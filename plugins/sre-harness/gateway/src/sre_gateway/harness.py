@@ -30,6 +30,7 @@ import chart_records  # noqa: E402
 import chat_policy  # noqa: E402
 import gateway_audit  # noqa: E402
 import incident_summary  # noqa: E402
+import private_files  # noqa: E402
 import read_only  # noqa: E402
 import redact  # noqa: E402
 import security_triage  # noqa: E402
@@ -50,6 +51,7 @@ __all__ = [
     "chart_records",
     "chat_policy",
     "incident_summary",
+    "private_files",
     "read_only",
     "redact",
     "security_triage",

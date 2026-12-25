@@ -24,7 +24,6 @@ from sre_gateway import direct_tools, harness
 from sre_gateway.agent import AskPermission, Event, Notice, Text, ToolCall, ToolOutput, TurnEnd
 from sre_gateway.direct_tools import AuditRecorder, DirectToolbox, MCPManager, ToolEnv
 from sre_gateway.models import model_failure, overloaded, provider_failure
-from sre_gateway.store import write_private
 
 log = logging.getLogger(__name__)
 
@@ -220,7 +219,9 @@ class OpenCodeDriver:  # pylint: disable=too-many-instance-attributes
             "system": self._system_prompt(),
             "messages": self._history,
         }
-        write_private(self._history_path(self._session_id), json.dumps(data, indent=2, sort_keys=True) + "\n")
+        harness.private_files.write_private(
+            self._history_path(self._session_id), json.dumps(data, indent=2, sort_keys=True) + "\n"
+        )
 
     def _tool_env(self) -> dict[str, str]:
         env = {**os.environ, **self._setup.env}

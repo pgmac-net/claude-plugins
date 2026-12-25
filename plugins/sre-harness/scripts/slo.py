@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from no_redirect import NoRedirect
 from sre_common import SiteError, guarded, load_site, load_yaml, schema_errors
 
 SLO_SUFFIX = ".slo.yaml"
@@ -430,14 +431,8 @@ def _token_from_file(path: Path) -> str:
     return path.read_text(encoding="utf-8").strip()
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Refuse redirects: the token must reach only the configured host."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: PLR0913, PLR0917  pylint: disable=too-many-arguments,too-many-positional-arguments
-        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
-
-
-_OPENER = urllib.request.build_opener(_NoRedirect)
+# Redirects are refused: the token must reach only the configured host.
+_OPENER = urllib.request.build_opener(NoRedirect)
 
 
 def authorise(request: urllib.request.Request, settings: dict[str, Any], token: str) -> None:

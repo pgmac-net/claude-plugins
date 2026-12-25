@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 import sre_common
+from no_redirect import NoRedirect
 from sre_common import SiteError, guarded, load_site
 
 DEFAULTS: dict[str, Any] = {
@@ -174,16 +175,10 @@ def cleartext_login_problem(url: str, allow_http: Iterable[str] = ()) -> str | N
     )
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Refuse redirects: the login must reach only the URL cleartext_login_problem approved."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: PLR0913, PLR0917  pylint: disable=too-many-arguments,too-many-positional-arguments
-        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
-
-
+# Redirects are refused: the login must reach only the URL cleartext_login_problem approved.
 # No proxies from the environment either: an http_proxy would carry the login, in clear text, to a host
 # cleartext_login_problem never saw.
-_OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect).open
+_OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect).open
 
 
 def fetch(  # pylint: disable=too-many-arguments,too-many-positional-arguments

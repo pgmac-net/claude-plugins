@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from sre_gateway import harness
 from sre_gateway.agent import PermissionAnswer
 from sre_gateway.approvals import Decision, Recorder
+from sre_gateway.carry_on import noted
 from sre_gateway.security import SECURITY
 
 if TYPE_CHECKING:
@@ -125,12 +126,9 @@ class AutoApproveMixin:
             return True
         if not session.conv.incident:
             return True
-        try:
+        with noted(log, session, "could not record an auto-approval", "recording an auto-approval"):
             self._record_decision(
                 Decision.unasked(session.conv.incident, "auto-approved", tool, tool_input, tool_use_id, rule)
             )
-        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.exception("could not record an auto-approval")
-            session.last_problem = f"recording an auto-approval failed: {type(exc).__name__}"
-            return False
-        return True
+            return True
+        return False

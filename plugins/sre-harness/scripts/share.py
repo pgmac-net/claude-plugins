@@ -32,7 +32,6 @@ import argparse
 import fnmatch
 import hashlib
 import json
-import os
 import stat
 import sys
 import time
@@ -42,6 +41,7 @@ from typing import Any
 import chat_policy
 import sre_common
 from image_files import TYPES, incident_images_dir, named_by_content, sniff
+from private_files import write_private
 from sre_common import SiteError
 
 __all__ = ["TYPES", "denied", "discard", "incident_images_dir", "load_spooled", "share", "sniff"]
@@ -127,14 +127,6 @@ def spool_paths(digest: str, kind: str) -> tuple[Path, Path]:
     return spool_dir() / f"{digest}.{kind}", spool_dir() / f"{digest}.json"
 
 
-def _write_private(path: Path, data: bytes) -> None:
-    handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(handle, data)
-    finally:
-        os.close(handle)
-
-
 def prune(now: float | None = None) -> int:
     """Remove spooled files older than SPOOL_DAYS: nothing reads them outside the gateway."""
     directory = spool_dir()
@@ -157,13 +149,10 @@ def share(path: Path, title: str, doc: dict[str, Any]) -> dict[str, Any]:
     caption = clean_title(title)
     data, kind = read_image(path, max_bytes(doc))
     digest = hashlib.sha256(data).hexdigest()
-    directory = spool_dir()
-    directory.mkdir(parents=True, exist_ok=True)
-    directory.chmod(0o700)
     image, meta = spool_paths(digest, kind)
-    _write_private(image, data)
+    write_private(image, data)
     description = {"sha256": digest, "type": kind, "bytes": len(data), "title": caption, "name": path.name[:120]}
-    _write_private(meta, (json.dumps(description, sort_keys=True) + "\n").encode())
+    write_private(meta, (json.dumps(description, sort_keys=True) + "\n").encode())
     prune()
     return {"shared": digest, "type": kind, "bytes": len(data), "title": caption}
 

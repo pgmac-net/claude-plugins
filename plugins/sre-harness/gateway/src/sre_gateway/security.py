@@ -23,8 +23,8 @@ from zoneinfo import ZoneInfo
 
 from sre_gateway import harness, prompts, questions
 from sre_gateway.agent import AgentDriver, Limit, PermissionAnswer, ToolCall, ToolOutput, TurnEnd
+from sre_gateway.carry_on import logged
 from sre_gateway.chat import Place
-from sre_gateway.store import write_private
 from sre_gateway.tracker import PrivateOnly, Tracker
 
 if TYPE_CHECKING:
@@ -116,7 +116,7 @@ class SecurityState:
             "gave_up": self.gave_up,
             "last_attempt": self.last_attempt,
         }
-        write_private(self.path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+        harness.private_files.write_private(self.path, json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
 @dataclass
@@ -330,11 +330,9 @@ class SecurityMixin:
     async def _security_loop(self) -> None:
         assert self.security is not None  # noqa: S101 - started only with a security source
         while True:
-            try:
+            # A failed start must not end the polling; the attempt is already counted.
+            with logged(log, "security triage poll failed"):
                 await self.security_poll_once()
-            except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-                # A failed start must not end the polling; the attempt is already counted.
-                log.exception("security triage poll failed")
             await asyncio.sleep(self.security.config["poll_seconds"])
 
     async def security_poll_once(self) -> None:

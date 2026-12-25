@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from sre_gateway import harness
-from sre_gateway.store import write_private
 
 Alert = harness.alerts.Alert
 Selection = harness.alerts.Selection
@@ -161,7 +160,7 @@ class RunnerState:
 
     def save(self) -> None:
         data = {"v": 1, "seen": self.seen, "cooldowns": self.cooldowns, "retries": self.retries}
-        write_private(self.path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+        harness.private_files.write_private(self.path, json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
 class Runner:

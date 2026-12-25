@@ -16,6 +16,8 @@ from typing import Any
 from mcp.client.client import Client
 from mcp.client.stdio import StdioServerParameters
 
+from sre_gateway import harness
+
 log = logging.getLogger(__name__)
 
 TOOL_OUTPUT_LIMIT = 32_000
@@ -480,14 +482,8 @@ def prepare_mcp_servers(
         if "command" in spec or "url" in spec:
             servers[name] = dict(spec)
     if nagios is not None and nagios_command:
-        home.mkdir(parents=True, exist_ok=True)
-        home.chmod(0o700)
         config = home / "nagios-mcp.json"
-        payload = {"ca_cert_path": None, **nagios}
-        temp = config.with_name(f".{config.name}.tmp")
-        temp.write_text(json.dumps(payload) + "\n", encoding="utf-8")
-        temp.chmod(0o600)
-        temp.replace(config)
+        harness.private_files.write_private(config, json.dumps({"ca_cert_path": None, **nagios}) + "\n")
         servers["nagios"] = {
             "command": nagios_command,
             "args": ["--transport", "stdio", "--config", str(config)],

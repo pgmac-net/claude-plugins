@@ -16,9 +16,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sre_gateway import harness
 from sre_gateway.chat import Place, Posted
 from sre_gateway.models import Limit, ModelChoice, reset_text
-from sre_gateway.store import write_private
 
 if TYPE_CHECKING:
     from sre_gateway.gateway import Session, Settings
@@ -110,7 +110,7 @@ class LimitWarnings:
 
     def save(self) -> None:
         try:
-            write_private(self.path, json.dumps(self.sent, indent=2, sort_keys=True) + "\n")
+            harness.private_files.write_private(self.path, json.dumps(self.sent, indent=2, sort_keys=True) + "\n")
         except OSError as exc:
             log.warning("could not save which limit warnings were sent: %s", type(exc).__name__)
 

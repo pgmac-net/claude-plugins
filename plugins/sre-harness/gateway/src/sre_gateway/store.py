@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+
+from sre_gateway import harness
 
 
 @dataclass
@@ -98,19 +98,4 @@ class Store:
 
     def save(self, conversations: list[Conversation]) -> None:
         data = json.dumps({"v": 1, "conversations": [asdict(c) for c in conversations]}, indent=2) + "\n"
-        write_private(self.path, data)
-
-
-def write_private(path: Path, data: str) -> None:
-    """Write a file atomically, in a directory and with a mode only this user can read."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.parent.chmod(0o700)
-    handle, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}-")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as out:
-            out.write(data)
-        os.chmod(temp, 0o600)
-        os.replace(temp, path)
-    except BaseException:
-        Path(temp).unlink(missing_ok=True)
-        raise
+        harness.private_files.write_private(self.path, data)

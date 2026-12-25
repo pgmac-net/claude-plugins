@@ -9,10 +9,10 @@ counting as open.
 
 from __future__ import annotations
 
-import contextlib
 import time
 from typing import TYPE_CHECKING
 
+from sre_gateway.carry_on import link_to
 from sre_gateway.chat import Posted
 from sre_gateway.runner import MAX_RETRIES
 
@@ -70,8 +70,7 @@ class StalledMixin:
         channel, _, stamp = thread.partition(":")
         link = None
         if stamp:
-            with contextlib.suppress(Exception):
-                link = await self.chat.permalink(Posted(channel, stamp))
+            link = await link_to(self.chat, Posted(channel, stamp))
         earlier = f"; earlier attempt: {link}" if link else ""
         return f" (retry {max(n for n, _where in found)} of {MAX_RETRIES}{earlier})"
 
@@ -99,6 +98,5 @@ class StalledMixin:
         """' ([thread](url))' for a conversation still in its hub thread, or nothing."""
         conv, link = session.conv, None
         if conv.thread:
-            with contextlib.suppress(Exception):
-                link = await self.chat.permalink(Posted(conv.channel, conv.thread))
+            link = await link_to(self.chat, Posted(conv.channel, conv.thread))
         return f" ({link})" if link else ""
