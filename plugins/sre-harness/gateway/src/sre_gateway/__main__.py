@@ -454,6 +454,7 @@ def build(config: Config) -> Gateway:
         models=model_choice(config),
         record_model=harness.gateway_audit.record_model_change,
         backup=build_backup(config),
+        record_stop=harness.gateway_audit.record_stop,
     )
 
 

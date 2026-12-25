@@ -322,6 +322,14 @@ _Avoid_: Dashboard, report, stats
 A responder's decision to stop an idle agent so its slot is free (`/sre release <id>`). It changes the slot and nothing else: the conversation resumes on its next message, except a question, which ends.
 _Avoid_: Reclaim (the gateway's own choice), kill, close (that ends an incident)
 
+**Stop**:
+A responder's decision to end the turn of a working agent, its command and its pending approval requests (`stop` as a whole message, or `/incident stop [<id>]`). Nothing already done is undone. The agent stays stopped until a responder writes to it, or goes on with the messages that were waiting.
+_Avoid_: Release (an idle agent, for its slot), cancel, abort, close (that ends an incident)
+
+**Withdrawn**:
+Said of an approval request that a stop ended. Nobody decided it, and it cannot be approved after.
+_Avoid_: Denied, expired
+
 **Awaiting close**:
 Said of an incident that is resolved while its tracking issue is still open for a person to close.
 _Avoid_: Pending, half-closed

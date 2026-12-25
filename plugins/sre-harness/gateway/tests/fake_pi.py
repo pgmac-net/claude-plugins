@@ -7,6 +7,7 @@ Prompts:
 - "confirm": an ordinary (non-policy) confirm dialog; reports whether it was cancelled.
 - "error": a provider error (usage limit).
 - "garbage": writes a non-JSON line and a non-object, then replies.
+- "hang": starts a command that never ends, until an abort command.
 - "crash": exits in the middle of the turn.
 Anything else is echoed back.
 
@@ -157,6 +158,14 @@ class Fake:
             sys.stdout.write("this is not json\n[1, 2]\n")
             sys.stdout.flush()
             self.reply("still here")
+        elif text == "hang":
+            send({"type": "tool_execution_start", "toolCallId": "call-1", "toolName": "bash", "args": {"command": "x"}})
+            record = json.loads(sys.stdin.readline())
+            assert record["type"] == "abort", record
+            send({"type": "response", "id": record["id"], "command": "abort", "success": True})
+            self.run_tool("call-1", "bash", {}, "Command aborted")
+            send({"type": "agent_settled", "aborted": True})
+            return
         elif text == "crash":
             sys.exit(3)
         else:

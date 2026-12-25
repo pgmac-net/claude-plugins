@@ -68,6 +68,7 @@ from sre_gateway.security import (
 from sre_gateway.session import SECURITY, TRIAGE, Session, Settings
 from sre_gateway.slots import Slots
 from sre_gateway.stalled import StalledTriage
+from sre_gateway.stopping import StopRecorder, Stops, after_stop
 from sre_gateway.store import Conversation, Store
 from sre_gateway.tracker import Tracker
 from sre_gateway.unattended import AlertTriage, PolicyRecorder, Unattended
@@ -102,6 +103,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         models: ModelChoice | None = None,
         record_model: ModelRecorder | None = None,
         backup: Backup | None = None,
+        record_stop: StopRecorder | None = None,
     ):
         self.settings = settings
         # Every post goes through the indicators, so the working line stays last and typing clears first.
@@ -274,6 +276,22 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             security,
             security_busy=self.security_gate.busy,
         )
+        self.stops = Stops(
+            settings,
+            self.chat,
+            self.sessions,
+            self.broker,
+            self.stalled,
+            self.private_records,
+            record_stop,
+            log_question,
+            scrub,
+            save=self._save,
+            say=self._say,
+            name=self._name,
+            answer=answer,
+            end_question=self.questions.end,
+        )
         self.commands = Commands(
             settings,
             self.sessions,
@@ -283,6 +301,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             name=self._name,
             say=self._say,
             release=self._release,
+            stop=self.stops.command,
         )
         self.auto_approve = AutoApprove(settings.read_only, record, log_question, self._say)
         self.permissions = Permissions(
@@ -371,6 +390,8 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         return await self.alert_triage.drill(command, text)
 
     async def on_message(self, message: Incoming) -> None:
+        if await self.stops.heard(message, self._find(message)):
+            return
         if message.user not in self.settings.responders:
             log.info("ignored a message from a user who is not a responder")
             return
@@ -458,14 +479,14 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         heard = self._with_files(text, reads)
         if session.conv.policy == TRIAGE:
             await self.unattended.joined(session, message, name)
-            await session.queue.put(prompts.joined_message(name, heard))
+            await session.queue.put(after_stop(session, prompts.joined_message(name, heard)))
             return
         if session.question:
             logged = "\n".join([text, *attachments.metadata_lines(reads)])
             log_question(session, "message", message.user, logged)
         if session.busy:
             await self.chat.tell(session.place, message.user, "Queued: the agent is still on the previous message.")
-        await session.queue.put(f"[chat] {name}: {heard}")
+        await session.queue.put(after_stop(session, f"[chat] {name}: {heard}"))
 
     # --- questions -----------------------------------------------------------------
 
@@ -491,6 +512,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         """Feed one session its messages, one turn at a time; stop the agent when idle."""
         idle = self.settings.question_idle_seconds if session.question else self.settings.idle_seconds
         while True:
+            await self.stops.finish(session)
             try:
                 if session.driver is not None:
                     message = await asyncio.wait_for(session.queue.get(), idle)
@@ -505,6 +527,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             if message is None:
                 await self._park(session)
                 return
+            session.handling = True
             await self.chosen_models.apply_pending(session)
             session.indicator = await self.chat.open(lambda: session.place)
             try:
@@ -516,7 +539,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
                 session.indicator.set_activity(THINKING)
                 await self.failover.turn(session, message)
             finally:
-                indicator, session.indicator = session.indicator, None
+                indicator, session.indicator, session.handling = session.indicator, None, False
                 await self.chat.close(indicator)
             if session.question:
                 await self.questions.after_turn(session)
@@ -548,6 +571,8 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         for attempt in range(1, START_ATTEMPTS + 1):
             if await self._ensure_driver(session):
                 return True
+            if session.stopping is not None:
+                return False
             if attempt < START_ATTEMPTS:
                 wait = START_RETRY_SECONDS * attempt
                 await self.chat.post(session.place, f"Trying again in {wait} seconds ({attempt} of {START_ATTEMPTS}).")
@@ -629,19 +654,36 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         self._save()
 
     async def _turn(self, session: Session, message: str) -> None:
+        if session.stopping is not None:
+            # Stopped before the agent had this message.
+            session.held.append(message)
+            return
         session.busy, session.busy_since, session.noticed = True, time.time(), False
         self.busy_file.publish()
         try:
-            assert session.driver is not None  # noqa: S101 - _ensure_driver ran
-            async for event in session.driver.turn(message):
-                await self._on_event(session, event)
+            # A task of its own, so that a stop can cancel it and leave the worker running.
+            session.turn = asyncio.create_task(self._run_turn(session, message))
+            await asyncio.wait({session.turn})
+            if not session.turn.cancelled():
+                session.turn.result()
         finally:
+            if session.turn is not None and not session.turn.done():
+                session.turn.cancel()
+                await asyncio.gather(session.turn, return_exceptions=True)
+            session.turn = None
+            session.calls.clear()
             session.busy = False
             session.idle_since = time.monotonic()
             session.conv.last_active = time.time()
             self._save()
             self.busy_file.publish()
             self.limit_watch.check(session)
+
+    async def _run_turn(self, session: Session, message: str) -> None:
+        assert session.driver is not None  # noqa: S101 - _ensure_driver ran
+        async with contextlib.aclosing(session.driver.turn(message)) as events:
+            async for event in events:
+                await self._on_event(session, event)
 
     async def _on_event(self, session: Session, event: object) -> None:  # noqa: PLR0912  # pylint: disable=too-many-branches
         if isinstance(event, Text):
@@ -651,6 +693,8 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             self.vitals.note_turn(event.text)
             await self._say(session.place, event.text)
         elif isinstance(event, ToolCall):
+            if session.stopping is not None:
+                session.stopping.calls[event.tool_use_id] = event
             self.security_triage.note_tool(session)
             self.auto_approve.note_shell_move(session, event.name, event.input, event.tool_use_id)
             if len(session.calls) >= MAX_TRACKED_CALLS:
@@ -661,6 +705,8 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             if session.indicator is not None:
                 session.indicator.set_activity(activity_for(event.name, event.input))
         elif isinstance(event, ToolOutput):
+            if session.stopping is not None:
+                session.stopping.ended[event.tool_use_id] = event.is_error
             if session.indicator is not None:
                 session.indicator.set_activity(THINKING)
             await self.image_sharing.on_output(session, event)
@@ -675,6 +721,9 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         elif isinstance(event, TurnEnd):
             session.conv.remember_session(event.session_id, session.driver_agent)
             self.chosen_models.note_usage(session, event)
+            if session.stopping is not None:
+                session.last_end = None  # it neither failed nor finished: nothing is retried or moved elsewhere
+                return
             self.vitals.note_end(session, event.error)
             if event.error:
                 session.last_problem = event.error

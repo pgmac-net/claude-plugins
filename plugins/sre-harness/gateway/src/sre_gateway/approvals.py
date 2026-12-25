@@ -31,6 +31,8 @@ INTENT_REFUSAL = (
     "then ask again. The approver sees the description beside the command."
 )
 WHY_LIMIT = 300
+WITHDRAWN_REFUSAL = "Refused: a responder stopped this turn. Do not retry."
+WITHDRAWN = "Withdrawn: a responder stopped the agent. Nothing ran."
 CLOSED_REFUSAL = (
     "Refused: the audit log of {incident} is committed and closed, so no approval can be recorded. "
     "Do not retry; a person can run it from a terminal, or start a new incident with /incident."
@@ -115,6 +117,24 @@ class ApprovalBroker:
         """When the open request in this conversation was made, or None when there is none."""
         return min((p.asked for p in self._pending.values() if p.place == place and not p.closed), default=None)
 
+    def withdraw(self, place: Place, reason: str) -> list[_Pending]:
+        """Withdraw every unanswered request in this conversation, so that no click can approve it any more.
+
+        It awaits nothing: the agent's answer is settled before anything else runs. That holds for a request
+        someone has clicked, too, until the agent has been answered. show_withdrawn then updates the cards.
+        """
+        found = [p for p in self._pending.values() if p.place == place and not p.done.done()]
+        for pending in found:
+            pending.closed = True
+            pending.done.set_result(PermissionAnswer(False, WITHDRAWN_REFUSAL))
+            with logged(log, "could not record a withdrawn request"):
+                self._write(pending, "withdrawn", None, reason)
+        return found
+
+    async def show_withdrawn(self, withdrawn: list[_Pending]) -> None:
+        """Take the buttons off withdrawn requests. One not posted yet is closed by ask, once it is."""
+        await asyncio.gather(*(self._close(pending, WITHDRAWN) for pending in withdrawn))
+
     async def ask(  # noqa: PLR0913, PLR0911  pylint: disable=too-many-arguments,too-many-return-statements
         self,
         *,
@@ -168,6 +188,9 @@ class ApprovalBroker:
             return PermissionAnswer(False, "Refused: the approval request could not be posted to chat.")
         with logged(log, "could not fetch the request's link"):
             pending.link = await self._chat.permalink(pending.posted)
+        if pending.done.done():
+            # Withdrawn while it was being posted.
+            await self._close(pending, WITHDRAWN)
         try:
             return await asyncio.wait_for(asyncio.shield(pending.done), self._ttl)
         except TimeoutError:
@@ -182,6 +205,7 @@ class ApprovalBroker:
             return await pending.done
         pending.closed = True
         answer = PermissionAnswer(False, "Refused: the approval request expired with no answer. Ask again in chat.")
+        pending.done.set_result(answer)
         with logged(log, "could not record an expiry"):
             self._write(pending, "expired", None, None)
         await self._close(pending, "Expired with no answer. Nothing ran.")
@@ -200,21 +224,35 @@ class ApprovalBroker:
         pending.closed = True
         outcome = "approved" if click.action == "approve" else "denied"
         name = await self._name(click.user)
+        if pending.done.done():
+            await self._tell(pending, click, WITHDRAWN)
+            return
         try:
             self._write(pending, outcome, click.user, click.reason)
         except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
             log.exception("could not record a decision")
             why = self._why(exc)
-            await self._close(pending, f"{name} answered, but the decision could not be recorded ({why}). Refused.")
-            pending.done.set_result(PermissionAnswer(False, f"Refused: the approval could not be recorded: {why}"))
+            await self._answer(
+                pending,
+                f"{name} answered, but the decision could not be recorded ({why}). Refused.",
+                PermissionAnswer(False, f"Refused: the approval could not be recorded: {why}"),
+            )
             return
         if outcome == "approved":
-            await self._close(pending, f"Approved by {name}.")
-            pending.done.set_result(PermissionAnswer(True))
+            await self._answer(pending, f"Approved by {name}.", PermissionAnswer(True))
         else:
             reason = f": {self._scrub(click.reason)[:500]}" if click.reason else ""
-            await self._close(pending, f"Denied by {name}{reason}")
-            pending.done.set_result(PermissionAnswer(False, f"Refused by {name}{reason}"))
+            await self._answer(
+                pending, f"Denied by {name}{reason}", PermissionAnswer(False, f"Refused by {name}{reason}")
+            )
+
+    async def _answer(self, pending: _Pending, shown: str, answer: PermissionAnswer) -> None:
+        """Show the decision, then answer the agent, unless the request was withdrawn while it was being shown."""
+        await self._close(pending, shown)
+        if pending.done.done():
+            await self._close(pending, WITHDRAWN)
+            return
+        pending.done.set_result(answer)
 
     def _why(self, exc: Exception) -> str:
         """Why a decision could not be written, scrubbed and short enough for a card (homelabia#266)."""

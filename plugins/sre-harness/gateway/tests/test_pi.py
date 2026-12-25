@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import stat
@@ -403,3 +404,19 @@ def test_check_refuses_pi_without_a_model_a_binary_or_the_readonly_login(tmp_pat
         pi=sys.executable,
     )
     assert not pi_problems(ready)
+
+
+async def test_interrupt_ends_the_turn_and_its_command(setup):
+    driver = pi.PiDriver(setup, policy(), None, system_append="x")
+    await driver.start(None)
+    try:
+        events = []
+        async with asyncio.timeout(5):
+            async for event in driver.turn("hang"):
+                events.append(event)
+                if isinstance(event, ToolCall):
+                    asyncio.get_running_loop().create_task(driver.interrupt())
+    finally:
+        await driver.stop()
+    assert [type(event) for event in events[-2:]] == [ToolOutput, TurnEnd]
+    assert events[-2].is_error and events[-1].error == "the turn was aborted"

@@ -14,6 +14,7 @@ from sre_gateway import harness, prompts
 from sre_gateway.carry_on import link_to, noted
 from sre_gateway.chat import Command, Incoming, Place, Posted
 from sre_gateway.session import CHAT, TRIAGE, open_sessions
+from sre_gateway.stopping import relay
 from sre_gateway.store import Conversation
 
 if TYPE_CHECKING:
@@ -138,7 +139,7 @@ class AlertTriage:  # pylint: disable=too-many-instance-attributes
             # The newest open incident hears about them; whether they belong to it is the agent's (and people's) call.
             session = open_now[-1]
             await self.say(session.place, "New alerts while this incident is open:\n" + "\n".join(lines))
-            await session.queue.put(prompts.alert_in_incident(lines))
+            relay(session, prompts.alert_in_incident(lines))
             self.stalled.remember_alerts(session.conv, alerts)
         else:
             # Only one unattended triage is ever being worked: while one is open, alerts join it (above).

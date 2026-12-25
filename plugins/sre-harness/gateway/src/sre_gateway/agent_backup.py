@@ -189,8 +189,8 @@ class Takeover:
         return TAKEOVER.format(record=record) + message
 
     def send_held(self, session: Session) -> bool:
-        """Give the kept messages to the agent now; whether there were any."""
-        if not session.held:
+        """Give the kept messages to the agent now; whether there were any. A stopped agent waits for a person."""
+        if not session.held or session.conv.stopped:
             return False
         message = "\n\n".join(session.held)
         session.held.clear()

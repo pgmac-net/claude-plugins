@@ -720,6 +720,18 @@ def test_an_ended_conversation_updates_nothing(joined):
     assert update(*VERDICT) == 2 and joined.writes == []
 
 
+def test_a_stopped_triage_may_submit_what_it_had_not_reached_once_a_responder_joins(session, monkeypatch):
+    st.close_batch(TOKEN, None)
+    assert submit() == 2 and session.writes == [], "one that ended by itself stays closed"
+    st.close_batch(TOKEN, None, stopped=True)
+    st.close_batch(TOKEN, "sec-9")  # as a restart does: it is still a stopped one
+    monkeypatch.setenv("SRE_HARNESS_TRIAGE", TOKEN)
+    assert submit() == 2 and session.writes == [], "no responder has joined"
+    monkeypatch.delenv("SRE_HARNESS_TRIAGE")
+    assert submit() == 0 and len(session.writes) == 1
+    assert submit() == 2 and len(session.writes) == 1, "from then on it is update's"
+
+
 @pytest.mark.usefixtures("session")
 def test_a_batch_already_gone_is_not_made_again_by_closing_it():
     st.close_batch(OTHER_TOKEN, "sec-9")

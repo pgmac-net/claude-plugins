@@ -344,6 +344,12 @@ class FakeDriver:
                 return
         yield TurnEnd(self.session_id)
 
+    async def interrupt(self) -> None:
+        """Counted; does nothing unless the test gives an 'interrupt' to call."""
+        self.log["interrupts"] = self.log.get("interrupts", 0) + 1
+        if "interrupt" in self.log:
+            self.log["interrupt"]()
+
     async def stop(self) -> None:
         self.log["stops"] = self.log.get("stops", 0) + 1
 

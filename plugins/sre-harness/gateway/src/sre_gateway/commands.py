@@ -108,6 +108,7 @@ def sre_help(settings: Settings) -> str:
             "No agent needed; only you see it.",
             "- `/sre status share`: the same, posted in the hub.",
             "- `/sre release <id>`: free an idle agent, by the id `/sre status` shows. Changes no incident.",
+            "- `/sre stop <id>`: stop a working agent's turn; in its thread, `stop` on its own does the same.",
             "- `/sre help`: this.",
             "",
             "All but help are for listed responders. To start an incident: `/incident help`.",
@@ -131,6 +132,8 @@ def incident_help(alerts: bool, security: bool) -> str:
         "- `/incident model [<model>|default]`: in an incident's channel, show its model and choose another, "
         "or move it to the backup agent if there is one. "
         "Elsewhere, name it: `/incident model <id> [<model>]`.",
+        "- `/incident stop [<id>]`: stop the agent's turn now, whatever it is doing. In the conversation itself, "
+        "`stop` on its own does the same.",
         "- `/incident usage [<id>]`: the tokens and cost an incident has used, by model.",
         "- `/incident status`: the same as `/sre status`.",
         "- `/incident release <id>`: the same as `/sre release`.",
@@ -438,6 +441,8 @@ class Commands:
     say: Callable[[Place, str], Awaitable[Posted | None]]
     # Frees a session's slot: a question ends, an incident's agent is parked.
     release: Callable[[Session, str, str], Awaitable[None]]
+    # '/incident stop': whether the command was one, and if so, answers it.
+    stop: Callable[[Command, str], Awaitable[bool]]
 
     async def own(self, command: Command) -> bool:
         """Whether this command is the gateway's own to answer, and if so, answer it."""
@@ -447,7 +452,7 @@ class Commands:
         if text.lower() in ("", "help"):
             await self.answer(command, self._help(command.name))
             return True
-        if await self.model_commands.command(command, text):
+        if await self.stop(command, text) or await self.model_commands.command(command, text):
             return True
         status = STATUS.fullmatch(text)
         release = RELEASE.fullmatch(text)

@@ -79,6 +79,9 @@ class AgentDriver(Protocol):
 
     def turn(self, message: str) -> AsyncIterator[Event]: ...
 
+    async def interrupt(self) -> None:
+        """Ask the agent to end the turn under way, and the command it is running; turn() then ends."""
+
     async def stop(self) -> None: ...
 
 
@@ -152,16 +155,27 @@ class SdkDriver:
         self._account_fault = False
         try:
             await self._client.query(message)
-            async for item in self._client.receive_response():
-                for event in self._events(item):
-                    yield event
-                    if isinstance(event, TurnEnd):
-                        return
+            waiting = True
+            while waiting:
+                waiting = False
+                # Each pass ends at a result. One about a background task is not the end of this message's turn.
+                async for item in self._client.receive_response():
+                    if _task_result(item):
+                        waiting = True
+                        continue
+                    for event in self._events(item):
+                        yield event
+                        if isinstance(event, TurnEnd):
+                            return
         except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
             log.exception("agent turn failed")
             yield TurnEnd(self.session_id, f"{type(exc).__name__}: {exc}")
             return
         yield TurnEnd(self.session_id, "the agent stopped without finishing its turn")
+
+    async def interrupt(self) -> None:
+        if self._client is not None:
+            await self._client.interrupt()
 
     def _events(self, item: Any) -> list[Event]:
         """The gateway's events for one SDK message."""
@@ -258,6 +272,17 @@ def _result_error(result: Any) -> str | None:
     if reason and reason not in parts:
         parts.append(str(reason))
     return ", ".join(parts) or "the turn ended with an error"
+
+
+def _task_result(item: Any) -> bool:
+    """Whether this is the empty result the CLI gives, ahead of the message's own, for a background task.
+
+    A session resumed after its agent was stopped with a command in the background starts with one. Taken as
+    the end of the turn, it would leave the answer to be read as the next message's.
+    """
+    origin = getattr(item, "origin", None)
+    kind = origin.get("kind") if isinstance(origin, dict) else getattr(origin, "kind", None)
+    return hasattr(item, "num_turns") and item.num_turns == 0 and kind == "task-notification"
 
 
 def _assistant_error(kind: Any) -> str:

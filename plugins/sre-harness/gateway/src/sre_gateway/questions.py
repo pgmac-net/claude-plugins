@@ -113,6 +113,10 @@ class QuestionLog:
         """An image the agent posted; its copy is kept beside the log, as <id>.images/<sha256>.<type>."""
         self._append("shared", image={"sha256": sha256, "type": kind, "bytes": size}, title=self._text(title))
 
+    def stopped(self, user: str, doing: str, calls: list[dict[str, str]]) -> None:
+        """A responder stopped the turn under way: what the agent was doing, and what became of each open call."""
+        self._append("stopped", user=user, doing=doing, calls=calls)
+
     def ended(self, reason: str) -> None:
         self._append("ended", reason=reason)
 

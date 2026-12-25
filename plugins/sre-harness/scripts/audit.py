@@ -86,6 +86,9 @@ def verify(entries: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
             pending[key].pop(0)
     unfinished = sorted((r for records in pending.values() for r in records), key=lambda r: r["ts"])
 
+    # What became of the calls that were open when a responder stopped the agent (homelabia#721).
+    stops = [record for _line, record in entries if record.get("event") == "stop"]
+    stopped = {call["tool_use_id"]: {"stopped": call["outcome"]} for stop in stops for call in stop["calls"]}
     events: dict[str, int] = {}
     agents: dict[str, int] = {}
     for _line, record in entries:
@@ -102,7 +105,9 @@ def verify(entries: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
         "self_reported": sum(1 for _line, record in entries if record.get("capture") == "self-reported"),
         "capture_errors": events.get("capture_error", 0),
         "attempts_without_completion": [
-            {"ts": record["ts"], "tool": record.get("tool"), "input": record.get("input")} for record in unfinished
+            {"ts": record["ts"], "tool": record.get("tool"), "input": record.get("input")}
+            | stopped.get(record.get("tool_use_id"), {})
+            for record in unfinished
         ],
         "approvals": events.get("approval", 0),
         "tier2_claims": events.get("tier2", 0),
@@ -411,10 +416,11 @@ def cmd_record(args: argparse.Namespace, state: dict[str, Any], _doc: dict[str, 
     return 0
 
 
-CHAT_OUTCOMES = ("approved", "denied", "expired", "refused", "auto-approved")
-# Outcomes no person gave: a request that timed out, a call the session's policy refused without asking, or
-# one the gateway judged read-only and ran without asking (homelabia#656, ADR 0040).
-UNATTENDED_OUTCOMES = ("expired", "refused", "auto-approved")
+CHAT_OUTCOMES = ("approved", "denied", "expired", "refused", "auto-approved", "withdrawn")
+# Outcomes no approver gave: a request that timed out, a call the session's policy refused without asking, one
+# the gateway judged read-only and ran without asking (homelabia#656, ADR 0040), or a request withdrawn because
+# a responder stopped the agent (homelabia#721; the reason names them).
+UNATTENDED_OUTCOMES = ("expired", "refused", "auto-approved", "withdrawn")
 # The event each outcome is written as. Only "approval" ever credits a mutation (unauthorised_mutations), so a
 # call judged read-only that turned out to change something is still reported.
 OUTCOME_EVENTS = {"approved": "approval", "auto-approved": "auto_approval"}
@@ -445,8 +451,8 @@ def record_chat_decision(incident_id: str, decision: ChatDecision) -> dict[str, 
         raise ValueError(f"outcome must be one of {CHAT_OUTCOMES}")
     if decision.outcome not in UNATTENDED_OUTCOMES and not decision.approver:
         raise ValueError("an approval or denial needs the approver's identity")
-    if decision.outcome in ("refused", "auto-approved") and decision.approver:
-        raise ValueError("a decision by policy names no approver")
+    if decision.outcome in ("refused", "auto-approved", "withdrawn") and decision.approver:
+        raise ValueError("a decision by policy, or a withdrawn request, names no approver")
     if audit_hook.is_closed(incident_id):
         raise SiteError(closed_message(incident_id))
     env_values = redact.env_secrets(extra_names=audit_hook.credential_names(incident_id))

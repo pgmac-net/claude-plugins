@@ -8,15 +8,16 @@ directory. No Pi or other terminal harness is involved.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import re
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import aiohttp
 
@@ -27,6 +28,8 @@ from sre_gateway.models import model_failure, overloaded, provider_failure
 
 log = logging.getLogger(__name__)
 
+T = TypeVar("T")
+UNFINISHED = "This call did not finish: the turn was stopped. It may have taken effect in part."
 SESSION_ID = re.compile(r"^ses_[0-9a-f]{32}$")
 DIRECT_SYSTEM_PROMPT = """\
 You are a coding and operations agent working through the sre-harness chat gateway.
@@ -58,6 +61,10 @@ class OpenCodeError(RuntimeError):
     def __init__(self, message: str, status: int | None = None):
         super().__init__(message)
         self.status = status
+
+
+class Interrupted(Exception):
+    """The turn was interrupted."""
 
 
 ERRORS = {
@@ -168,6 +175,9 @@ class OpenCodeDriver:  # pylint: disable=too-many-instance-attributes
         self._history: list[dict[str, Any]] = []
         self._session_id: str | None = None
         self._started = False
+        self._interrupted = False
+        # The step of the turn being awaited: a request, an approval or a tool.
+        self._running: asyncio.Future | None = None
 
     @property
     def session_id(self) -> str | None:
@@ -175,6 +185,7 @@ class OpenCodeDriver:  # pylint: disable=too-many-instance-attributes
 
     async def start(self, resume: str | None) -> None:
         self._started = True
+        self._interrupted = False
         self._session_id = None
         self._history = []
         if resume and SESSION_ID.fullmatch(resume):
@@ -276,13 +287,47 @@ class OpenCodeDriver:  # pylint: disable=too-many-instance-attributes
             raise OpenCodeError("the API response was not an object")
         return data
 
+    async def _step(self, work: Coroutine[Any, Any, T]) -> T:
+        """Await one step of the turn, so that interrupt can end it."""
+        if self._interrupted:
+            work.close()
+            raise Interrupted
+        self._running = asyncio.ensure_future(work)
+        try:
+            return await self._running
+        except asyncio.CancelledError:
+            if self._interrupted and self._running.cancelled():
+                raise Interrupted from None
+            raise
+        finally:
+            self._running = None
+
+    async def interrupt(self) -> None:
+        self._interrupted = True
+        if self._running is not None:
+            self._running.cancel()
+
+    def _close_calls(self) -> None:
+        """Answer each tool call a stopped or crashed turn left open: the API refuses a history with one."""
+        repaired: list[dict[str, Any]] = []
+        waiting: list[str] = []
+        for item in [*self._history, {}]:
+            if item.get("role") == "tool":
+                waiting = [call_id for call_id in waiting if call_id != item.get("tool_call_id")]
+            else:
+                repaired += [{"role": "tool", "tool_call_id": call_id, "content": UNFINISHED} for call_id in waiting]
+                waiting = [str(call["id"]) for call in item.get("tool_calls") or []]
+            repaired.append(item)
+        self._history = repaired[:-1]
+
     async def _process_tool_call(  # noqa: PLR0914  # pylint: disable=too-many-locals
         self,
         raw_call: dict[str, Any],
         toolbox: DirectToolbox,
         auditor: AuditRecorder,
-    ) -> tuple[str, list[Event]]:
-        call_id = str(raw_call.get("id") or f"call_{uuid.uuid4().hex[:12]}")
+    ) -> AsyncIterator[ToolCall | ToolOutput]:
+        """Judge and run one call. The call is reported before it runs; the last event is its output."""
+        call_id = str(raw_call["id"])
         function = raw_call.get("function") if isinstance(raw_call.get("function"), dict) else {}
         name = str(function.get("name") or "")
         raw_args = function.get("arguments")
@@ -297,36 +342,38 @@ class OpenCodeDriver:  # pylint: disable=too-many-instance-attributes
         else:
             arguments = {}
         if arguments is None:
-            error = "Invalid tool arguments: expected a JSON object"
-            return error, [ToolOutput(call_id, "Invalid tool arguments", True)]
+            yield ToolOutput(call_id, "Invalid tool arguments: expected a JSON object", True)
+            return
         if not name or not toolbox.has(name):
-            output = f"Unknown tool: {name}"
-            return output, [ToolOutput(call_id, output, True)]
+            yield ToolOutput(call_id, f"Unknown tool: {name}", True)
+            return
         canonical = harness.tool_policy.canonical_tool(name)
         await auditor.pre(canonical, arguments, call_id)
         verdict = harness.tool_policy.decide(self._policy, canonical, arguments, self._setup.cwd)
         if verdict.decision == harness.tool_policy.DENY:
-            output = f"Refused: {verdict.reason}"
-            return output, [ToolOutput(call_id, output, True)]
+            yield ToolOutput(call_id, f"Refused: {verdict.reason}", True)
+            return
         if verdict.decision == harness.tool_policy.ASK:
-            answer = await self._ask(canonical, arguments, call_id)
+            answer = await self._step(self._ask(canonical, arguments, call_id))
             if not answer.allow:
-                output = f"Refused: {answer.message or verdict.reason or 'denied'}"
-                return output, [ToolOutput(call_id, output, True)]
-        events: list[Event] = [ToolCall(call_id, canonical, arguments)]
+                yield ToolOutput(call_id, f"Refused: {answer.message or verdict.reason or 'denied'}", True)
+                return
+        yield ToolCall(call_id, canonical, arguments)
         try:
-            output, is_error = await toolbox.execute(name, arguments)
+            output, is_error = await self._step(toolbox.execute(name, arguments))
+        except Interrupted:
+            raise
         except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
             output, is_error = f"Tool {name} failed: {type(exc).__name__}: {exc}", True
         await auditor.post(canonical, arguments, call_id, output, is_error)
-        events.append(ToolOutput(call_id, output, is_error))
-        return output, events
+        yield ToolOutput(call_id, output, is_error)
 
     async def turn(self, message: str) -> AsyncIterator[Event]:  # noqa: C901, PLR0912, PLR0914, PLR0915  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
         if not self._started or not self._session_id:
             raise RuntimeError("the agent session is not started")
         if message.lstrip().startswith("/"):
             message = f"(chat message) {message}"
+        self._close_calls()
         self._history.append({"role": "user", "content": message})
         self._save_history()
         progressed = False
@@ -340,7 +387,7 @@ class OpenCodeDriver:  # pylint: disable=too-many-instance-attributes
                 auditor = AuditRecorder(self._setup.plugin_root, self._session_id, self._setup.model, self._tool_env())
                 while True:
                     messages = [{"role": "system", "content": self._system_prompt()}, *self._history]
-                    response = await self._request(messages, toolbox.specs())
+                    response = await self._step(self._request(messages, toolbox.specs()))
                     choices = response.get("choices")
                     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
                         raise OpenCodeError("the API response had no choices")
@@ -371,12 +418,21 @@ class OpenCodeDriver:  # pylint: disable=too-many-instance-attributes
                         )
                         return
                     for raw_call in calls:
-                        result, events = await self._process_tool_call(raw_call, toolbox, auditor)
-                        for event in events:
+                        result = ""
+                        async for event in self._process_tool_call(raw_call, toolbox, auditor):
+                            if isinstance(event, ToolOutput):
+                                result = event.text
                             yield event
-                        call_id = str(raw_call.get("id") or events[0].tool_use_id)
-                        self._history.append({"role": "tool", "tool_call_id": call_id, "content": result})
+                        self._history.append({"role": "tool", "tool_call_id": raw_call["id"], "content": result})
                         self._save_history()
+        except Interrupted:
+            yield TurnEnd(
+                self._session_id,
+                "the turn was interrupted",
+                cost_usd=total_cost or None,
+                tokens_in=tokens[0] if tokens else None,
+                tokens_out=tokens[1] if tokens else None,
+            )
         except OpenCodeError as exc:
             log.warning("OpenCode Go request failed: %s", exc)
             if not progressed and self._history and self._history[-1].get("role") == "user":
