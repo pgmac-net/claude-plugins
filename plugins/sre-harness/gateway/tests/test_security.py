@@ -94,7 +94,7 @@ def make(state, script, log, issues, **overrides):
 
 
 async def poll(gateway):
-    await gateway.security_poll_once()
+    await gateway.security_triage.poll_once()
     await settle(40)
 
 
@@ -354,7 +354,7 @@ async def test_messages_and_images_are_not_copied_to_a_public_record(state):
     assert tracker.comments == []
     assert any("could not be copied" in text for text in chat.texts())
     with pytest.raises(PublicRecord):
-        await gateway._tracker_for(session).comment(incident["id"], "image")  # pylint: disable=protected-access
+        await gateway.private_records.tracker_for(session).comment(incident["id"], "image")
     await gateway.shutdown()
 
 

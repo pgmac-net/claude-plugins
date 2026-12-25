@@ -59,8 +59,15 @@ from sre_gateway.notices import (
 )
 from sre_gateway.permissions import Permissions
 from sre_gateway.runner import Alert, Runner
-from sre_gateway.security import NO_CONVERSATION, SECURITY, SecurityDesk, SecurityMixin
-from sre_gateway.session import CHAT, QUESTION, TRIAGE, Session, Settings
+from sre_gateway.security import (
+    NO_CONVERSATION,
+    PrivateRecords,
+    QuietTriage,
+    SecurityDesk,
+    SecurityGate,
+    SecurityTriage,
+)
+from sre_gateway.session import CHAT, QUESTION, SECURITY, TRIAGE, Session, Settings, open_sessions
 from sre_gateway.slots import Slots
 from sre_gateway.stalled import StalledTriage
 from sre_gateway.store import Conversation, Store
@@ -83,9 +90,7 @@ PolicyChange = harness.audit.PolicyChange
 PolicyRecorder = Callable[[PolicyChange], None]
 
 
-class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
-    SecurityMixin,
-):  # pylint: disable=too-many-instance-attributes
+class Gateway:  # pylint: disable=too-many-instance-attributes
     def __init__(  # noqa: PLR0913  # pylint: disable=too-many-arguments,too-many-locals
         self,
         settings: Settings,
@@ -164,12 +169,13 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             holds=self.charts_view.shows_timeline,
             redrawn=self.charts_view.update,
         )
+        self.private_records = PrivateRecords(tracker, self._say)
         self.image_sharing = images.ImageSharing(
             chat=self.chat,
             scrub=scrub,
             save=self._save,
             say=self._say,
-            tracker_for=self._tracker_for,
+            tracker_for=self.private_records.tracker_for,
             linked=self.charts_view.update,
             evidence_dir=settings.evidence_dir,
         )
@@ -200,6 +206,33 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             name=self._name,
             answer=answer,
         )
+        self.security_gate = SecurityGate(security, self.sessions, self.slots, self.stalled, self._reclaim)
+        self.security_triage = SecurityTriage(
+            security,
+            self.security_gate,
+            QuietTriage(
+                security,
+                self.chat,
+                settings.hub,
+                self.sessions,
+                self.slots,
+                self.agents,
+                self.chosen_models,
+                self.limit_watch,
+                self.vitals,
+                self._env_values,
+                scrub,
+                self._say,
+            ),
+            self.chat,
+            settings.hub,
+            self.sessions,
+            scrub,
+            self._say,
+            self._save,
+            self._announce,
+            self._unattended,
+        )
         self.status = GatewayStatus(
             settings,
             self.sessions,
@@ -211,8 +244,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             tracker,
             runner,
             security,
-            open_sessions=self._open_sessions,
-            security_busy=self._security_busy,
+            security_busy=self.security_gate.busy,
         )
         self.commands = Commands(
             settings,
@@ -235,7 +267,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         for conv in self.store.load():
             if not conv.archived:
                 self._add(conv)
-        self._resume_security()
+        self.security_triage.resume()
 
     async def run(self) -> None:
         self.load()
@@ -244,7 +276,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         if self.runner is not None and self.runner.settings.enabled:
             self._pollers.append(asyncio.create_task(self._poll_loop()))
         if self.security is not None and self.security.config["enabled"]:
-            self._pollers.append(asyncio.create_task(self._security_loop()))
+            self._pollers.append(asyncio.create_task(self.security_triage.loop()))
         try:
             await self.chat.start(self)
         finally:
@@ -305,7 +337,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         """Whether a drill names a source's own path ('alert …' or 'security …'), which it then starts."""
         finding = DRILL_SECURITY.match(text)
         if finding:
-            await self._security_drill(command.channel, command.user, finding.group(1))
+            await self.security_triage.drill(command.channel, command.user, finding.group(1))
             return True
         alert = DRILL_ALERT.match(text)
         if alert is None:
@@ -500,24 +532,12 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
 
     # --- unattended triage ---------------------------------------------------------
 
-    def _open_sessions(self, drill: bool) -> list[Session]:
-        """Conversations whose incident is still being worked, real or drill; never a security one (ADR 0029).
-
-        One the agent has closed or dismissed is not, even while its channel waits for the archive sweep.
-        """
-        return [
-            s
-            for s in self.sessions.values()
-            if not s.question and not s.conv.archived and not s.conv.ended and s.conv.drill == drill
-            if s.conv.origin != SECURITY
-        ]
-
     async def on_alerts(self, alerts: list[Alert]) -> None:
         """New qualifying problems from one poll: into an open incident, else one new triage, else a notice."""
         if not alerts or self.runner is None:
             return
         lines = [alert.line() for alert in alerts]
-        open_now = self._open_sessions(drill=False)
+        open_now = open_sessions(self.sessions, drill=False)
         if open_now:
             # The newest open incident hears about them; whether they belong to it is the agent's (and people's) call.
             session = open_now[-1]
@@ -598,7 +618,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         assert self.runner is not None  # noqa: S101 - called only with a runner
         await self.stalled.expire()
         try:
-            selection = await self.runner.poll(starting=not self._open_sessions(drill=False))
+            selection = await self.runner.poll(starting=not open_sessions(self.sessions, drill=False))
         except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
             log.exception("polling the alert source failed")
             if not self.vitals.source_failing:
@@ -625,7 +645,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         if link:
             body += f"\n\n[message]({link})"
         with noted(log, session, "could not copy a message to the issue", "copying to the issue"):
-            await self._tracker_for(session).comment(session.conv.incident or "", body)
+            await self.private_records.tracker_for(session).comment(session.conv.incident or "", body)
             return
         await self.chat.post(session.place, "This message could not be copied to the tracking issue.")
 
@@ -669,7 +689,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
                 await self.chat.close(indicator)
             if session.question:
                 await self._after_question_turn(session)
-            await self._after_security_turn(session)
+            await self.security_triage.after_turn(session)
             if self.slots.waiting and session.driver is not None and (session.question or session.conv.ended):
                 # Work is waiting for a slot this session holds without needing it.
                 await self._release(session)
@@ -689,7 +709,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             return True
         # Kept, not dropped: an alert's first message is the only time the agent hears of it.
         session.held.append(message)
-        await self._after_security_turn(session)
+        await self.security_triage.after_turn(session)
         return False
 
     async def _start_with_retries(self, session: Session) -> bool:
@@ -800,7 +820,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             self.vitals.note_turn(event.text)
             await self._say(session.place, event.text)
         elif isinstance(event, ToolCall):
-            self._note_security_tool(session)
+            self.security_triage.note_tool(session)
             self.auto_approve.note_shell_move(session, event.name, event.input, event.tool_use_id)
             if len(session.calls) >= MAX_TRACKED_CALLS:
                 session.calls.pop(next(iter(session.calls)))
@@ -839,7 +859,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         kind = harness.incident_call(command := str(call.input.get("command", "")))
         if kind in ("open", "attach", "promote"):
             state = harness.opened_incident(event.text)
-            if state and not await self._refuses_record(session, state):
+            if state and not await self.private_records.refuses(session, state):
                 before = session.conv.incident
                 await self._incident_opened(session, state)
                 if kind == "promote" and before:
@@ -944,7 +964,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         """Remove question logs past their retention."""
         with logged(log, "could not prune the question logs"):
             questions.prune(self.settings.state_dir / "questions")
-            self._prune_security()
+            self.security_triage.prune()
 
     async def archive_closed(self) -> None:
         """Archive the channel of each incident whose tracking issue a person has closed."""

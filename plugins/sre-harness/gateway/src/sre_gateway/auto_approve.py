@@ -25,7 +25,7 @@ from sre_gateway import harness
 from sre_gateway.agent import PermissionAnswer
 from sre_gateway.approvals import Decision, Recorder
 from sre_gateway.carry_on import noted
-from sre_gateway.security import SECURITY
+from sre_gateway.session import SECURITY
 
 if TYPE_CHECKING:
     from sre_gateway.chat import Place, Posted

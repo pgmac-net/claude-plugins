@@ -15,6 +15,7 @@ import contextlib
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -25,11 +26,19 @@ from sre_gateway import harness, prompts, questions
 from sre_gateway.agent import AgentDriver, Limit, PermissionAnswer, ToolCall, ToolOutput, TurnEnd
 from sre_gateway.carry_on import logged
 from sre_gateway.chat import Place
+from sre_gateway.session import SECURITY, open_sessions
 from sre_gateway.tracker import PrivateOnly, Tracker
 
 if TYPE_CHECKING:
-    from sre_gateway.gateway import Session
+    from sre_gateway.agent_backup import Agents
+    from sre_gateway.chat import ChatAdapter, Posted
+    from sre_gateway.commands import Vitals
+    from sre_gateway.indicator import IndicatedChat
+    from sre_gateway.limit_warnings import LimitWatch
+    from sre_gateway.model_choice import ChosenModels
+    from sre_gateway.session import Session
     from sre_gateway.slots import Slots
+    from sre_gateway.stalled import StalledTriage
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +47,6 @@ Batch = harness.security_triage.Batch
 Selection = harness.security_triage.Selection
 select = harness.security_triage.select
 
-SECURITY = "security"
 SECURITY_NAME = "the security source"
 QUIET_LIMIT_SECONDS = 1800
 # How long an outage may keep security triage waiting before the hub is told.
@@ -320,56 +328,18 @@ def issue_links(issues: list[Issue], done: dict[str, str] | None = None) -> str:
     return ", ".join(f"[{issue.ref}]({(done or {}).get(issue.ref) or issue.url})" for issue in issues)
 
 
-class SecurityMixin:
-    """The gateway's security sessions. Mixed into Gateway, which owns the chat, the slots and the sessions."""
+@dataclass(frozen=True)
+class PrivateRecords:
+    """Keeps what a security conversation says out of a public tracker."""
 
-    security: SecurityDesk | None
     tracker: Tracker
-    slots: Slots
+    say: Callable[[Place, str], Awaitable[Posted | None]]
 
-    async def _security_loop(self) -> None:
-        assert self.security is not None  # noqa: S101 - started only with a security source
-        while True:
-            # A failed start must not end the polling; the attempt is already counted.
-            with logged(log, "security triage poll failed"):
-                await self.security_poll_once()
-            await asyncio.sleep(self.security.config["poll_seconds"])
-
-    async def security_poll_once(self) -> None:
-        desk = self.security
-        assert desk is not None  # noqa: S101 - called only with a security source
-        try:
-            found = await desk.poll(self._security_projects(drill=False))
-        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.exception("polling the security source failed")
-            if not desk.failing:
-                desk.failing = True
-                await self._announce(f"The security source could not be read ({type(exc).__name__}).")
-            return
-        if desk.failing:
-            desk.failing = False
-            await self._announce("The security source is readable again.")
-        for notice in desk.notices(found):
-            await self._announce(notice)
-        if found.batch is None:
-            if self._worked_outage() is None:
-                desk.unheld()
-            return
-        block = await self._security_block()
-        if block is None:
-            desk.unheld(started=True)
-            desk.mark(found.batch)
-            await self._start_security(found.batch)
-        elif self._worked_outage() is None:
-            desk.unheld()
-        elif notice := desk.hold(block):
-            await self._announce(notice)
-
-    def _tracker_for(self, session: Session) -> Tracker:
+    def tracker_for(self, session: Session) -> Tracker:
         """The tracker a conversation's messages and images are copied to; a security one's is private only."""
         return PrivateOnly(self.tracker) if session.conv.origin == SECURITY else self.tracker
 
-    async def _refuses_record(self, session: Session, state: dict[str, Any]) -> bool:
+    async def refuses(self, session: Session, state: dict[str, Any]) -> bool:
         """Whether a security conversation was pointed at a record in a repository not listed private."""
         if session.conv.origin != SECURITY:
             return False
@@ -378,10 +348,22 @@ class SecurityMixin:
             harness.security_triage.bind_batch(session.conv.triage_token, state["id"])
             return False
         session.last_problem = f"{state['id']} is not in a private repository"
-        await self._say(session.place, f"This conversation does not follow {session.last_problem}.")
+        await self.say(session.place, f"This conversation does not follow {session.last_problem}.")
         return True
 
-    def _security_projects(self, drill: bool) -> set[str]:
+
+@dataclass(frozen=True)
+class SecurityGate:
+    """Whether a security session may start now: it never competes with an outage for an agent."""
+
+    desk: SecurityDesk | None
+    sessions: Mapping[str, Session]
+    slots: Slots
+    stalled: StalledTriage
+    # Stops one idle agent so that other work can take its slot.
+    reclaim: Callable[..., Awaitable[bool]]
+
+    def projects(self, drill: bool) -> set[str]:
         """Projects that already have a security incident open."""
         return {
             s.conv.project
@@ -390,219 +372,71 @@ class SecurityMixin:
             if not s.conv.archived and not s.conv.ended
         }
 
-    def _security_busy(self) -> tuple[str, Session | None] | None:
+    def busy(self) -> tuple[str, Session | None] | None:
         """The work a security session waits for, and its conversation if it is an outage; None when there is none."""
-        assert self.security is not None  # noqa: S101
-        if self.security.running:
+        assert self.desk is not None  # noqa: S101
+        if self.desk.running:
             return "another security triage is running", None
-        outage = self._worked_outage()
+        outage = self.worked_outage()
         if outage is None:
             return None
         name = outage.conv.incident or "a conversation with no record yet"
         return f"an outage is being worked: {name}", outage
 
-    def _worked_outage(self) -> Session | None:
+    def worked_outage(self) -> Session | None:
         """The newest outage someone or something is working now; an open but quiet one holds nothing back.
 
         Being worked means a turn running or waiting, or activity within outage_quiet_minutes (homelabia#444:
         a record left open for days otherwise stopped security triage for all of them).
         """
-        assert self.security is not None  # noqa: S101
-        quiet = self.security.config["outage_quiet_minutes"] * 60
+        assert self.desk is not None  # noqa: S101
+        quiet = self.desk.config["outage_quiet_minutes"] * 60
         now = time.time()
         worked = [
             s
-            for s in self._open_sessions(drill=False)
+            for s in open_sessions(self.sessions, drill=False)
             if s.busy or s.indicator is not None or not s.queue.empty() or now - s.conv.last_active < quiet
         ]
         return worked[-1] if worked else None
 
-    async def _security_block(self) -> str | None:
+    async def block(self) -> str | None:
         """Why a security session may not start now, or None: one running, an outage, or no slot left after it."""
         await self.stalled.expire()
-        if self.security is not None and (until := self.security.paused_text()):
+        if self.desk is not None and (until := self.desk.paused_text()):
             return f"paused until {until}, after an error before it read its issues"
-        busy = self._security_busy()
+        busy = self.busy()
         if busy is not None:
             reason, outage = busy
             return f"{reason}{await self.stalled.thread_link(outage)}" if outage else reason
         if self.slots.question_room() and self.slots.full:
-            await self._reclaim(for_question=True)
+            await self.reclaim(for_question=True)
         if not self.slots.question_room() or self.slots.full:
-            return f"no agent session would be left free ({self.slots.live} of {self.settings.max_sessions} in use)"
+            return f"no agent session would be left free ({self.slots.live} of {self.slots.size} in use)"
         return None
 
-    async def _security_drill(self, channel: str, user: str, ref: str) -> None:
-        """'/incident drill security owner/repo#N': the whole path on one drill issue, enabled or not."""
-        desk = self.security
-        where = Place(channel)
-        if desk is None:
-            await self.chat.tell(where, user, "This site has no security triage configured.")
-            return
-        try:
-            issue = await desk.feed.drill_issue(ref)
-        except harness.sre_common.SiteError as exc:
-            await self.chat.tell(where, user, self._scrub(str(exc)))
-            return
-        reason = await self._security_block()
-        if reason is not None:
-            await self.chat.tell(where, user, self._scrub(f"The drill did not start: {reason}. Drill again later."))
-            return
-        # Not marked: a drill uses no cap, cooldown or attempt.
-        await self._start_security(
-            harness.security_triage.make_batch([issue], self._security_projects(drill=True), drill=True)
-        )
 
-    async def _start_security(self, batch: Batch) -> None:
-        desk = self.security
-        assert desk is not None  # noqa: S101
-        desk.running.add(batch.token)
-        try:
-            harness.security_triage.write_batch(batch)
-            if batch.urgent:
-                await self._start_urgent(batch)
-            else:
-                desk.task = asyncio.create_task(self._run_quiet(batch))
-        except Exception:
-            desk.running.discard(batch.token)
-            desk.spent.pop(batch.token, None)
-            harness.security_triage.remove_batch(batch.token)
-            raise
+@dataclass(frozen=True)
+class QuietTriage:  # pylint: disable=too-many-instance-attributes
+    """A batch that is not urgent: one turn, comments only, no conversation."""
 
-    # --- urgent: an unattended triage, with its own origin ------------------------------
+    desk: SecurityDesk | None
+    chat: ChatAdapter | IndicatedChat
+    hub: str
+    sessions: Mapping[str, Session]
+    slots: Slots
+    agents: Agents
+    chosen: ChosenModels
+    limit_watch: LimitWatch
+    vitals: Vitals
+    # Secrets the session's log must not hold.
+    env_values: Mapping[str, str]
+    scrub: Callable[[str], str]
+    say: Callable[[Place, str], Awaitable[Posted | None]]
 
-    async def _start_urgent(self, batch: Batch) -> None:
-        kind = "Drill: unattended security triage" if batch.drill else "Unattended security triage"
-        posted = await self.chat.post(
-            Place(self.settings.hub), self._scrub(f"{kind} of {batch.project} started: {issue_links(batch.issues)}")
-        )
-        await self._unattended(
-            posted,
-            prompts.security_message(batch),
-            drill=batch.drill,
-            started_by=SECURITY_NAME,
-            token=batch.token,
-            origin=SECURITY,
-            project=batch.project,
-        )
-
-    def _resume_security(self) -> None:
-        """After a restart: an urgent triage that had not opened its incident is told again; other batches close."""
-        if self.security is None:
-            return
-        for session in self.sessions.values():
-            conv = session.conv
-            if conv.origin == SECURITY and conv.incident:
-                harness.mark_security(conv.incident)
-            if conv.origin != SECURITY:
-                continue
-            if conv.policy != "triage-only" or conv.incident or conv.ended:
-                # Its turn is over, or was cut off after it opened its incident.
-                harness.security_triage.close_batch(conv.triage_token, conv.incident)
-                continue
-            batch = harness.security_triage.read_batch(conv.triage_token)
-            if batch is not None:
-                self.security.running.add(conv.triage_token)
-                session.queue.put_nowait(prompts.security_message(batch))
-        self._prune_security()
-
-    def _prune_security(self) -> None:
-        """Remove batches nobody can use any more, and quiet sessions' logs past their retention.
-
-        A conversation keeps its batch until its channel is archived, which is when its updates end. One with no
-        incident has no channel, so its batch goes once nobody has worked there for STATE_DAYS.
-        """
-        desk = self.security
-        if desk is None:
-            return
-        horizon = desk.now() - STATE_DAYS * 86400
-        kept = {
-            s.conv.triage_token
-            for s in self.sessions.values()
-            if s.conv.origin == SECURITY and not s.conv.archived
-            if s.conv.incident or s.conv.last_active >= horizon
-        }
-        harness.security_triage.prune_batches(kept | desk.running)
-        questions.prune(desk.log_dir)
-
-    async def _after_security_turn(self, session: Session) -> None:
-        """The first turn of an urgent triage is over, or never started: its right to submit ends.
-
-        The batch stays, closed, for a responder's session to ask to update what was submitted (homelabia#402).
-        """
-        desk, conv = self.security, session.conv
-        if desk is None or conv.triage_token not in desk.running:
-            return
-        batch = harness.security_triage.read_batch(conv.triage_token)
-        done = harness.security_triage.submitted(conv.triage_token)
-        desk.running.discard(conv.triage_token)
-        notice = self._settle(conv.triage_token, None if conv.triage_token in desk.tools else session.last_problem)
-        harness.security_triage.close_batch(conv.triage_token, conv.incident)
-        # Parked rather than left idle: a message here resumes it, and the slot is free until then.
-        session.release_after_turn = True
-        left = [issue.ref for issue in batch.issues if issue.ref not in done] if batch else []
-        if left:
-            await self._say(session.place, f"No triage comment was left on: {', '.join(left)}")
-        if not conv.incident:
-            conv.ended = True
-            self._save()
-            await self._announce(
-                f"Security triage of {conv.project} ended without opening its incident; "
-                "a message in its thread resumes it."
-            )
-        if notice:
-            await self._announce(notice)
-
-    def _note_security_tool(self, session: Session) -> None:
-        """An urgent triage's agent called a tool: it has read its batch."""
-        if self.security is not None and session.conv.triage_token in self.security.running:
-            self.security.tools.add(session.conv.triage_token)
-
-    # --- quiet: one turn, comments only ---------------------------------------------------
-
-    async def _run_quiet(self, batch: Batch) -> None:
-        desk = self.security
-        assert desk is not None  # noqa: S101
-        error: str | None = None
-        try:
-            error = await self._quiet_turn(batch)
-        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.exception("quiet security triage failed")
-            error = type(exc).__name__
-            self.vitals.note_turn(error)
-        finally:
-            done = harness.security_triage.submitted(batch.token)
-            harness.security_triage.remove_batch(batch.token)
-            desk.running.discard(batch.token)
-        notice = self._settle(batch.token, error)
-        await self._report_quiet(batch, done, error)
-        if notice:
-            await self._announce(notice)
-
-    def _settle(self, token: str, error: str | None) -> str | None:
-        """After a session's first turn: one that never read its batch gives it back and pauses; any other counts.
-
-        Reading is calling a tool: the agent starts with one. The pause notice, if any, is returned.
-        """
-        desk = self.security
-        assert desk is not None  # noqa: S101
-        read = token in desk.tools
-        desk.tools.discard(token)
-        if token not in desk.spent:  # a drill uses no attempt, so it neither gives one back nor pauses the source
-            return None
-        if read:
-            desk.read_batch(token)
-            return None
-        if error:
-            desk.refund(token)
-            return desk.pause(error)
-        desk.spent.pop(token, None)
-        return None
-
-    async def _quiet_turn(self, batch: Batch) -> str | None:
+    async def turn(self, batch: Batch) -> str | None:
         """Run the batch's one turn. Returns why it did not finish, or None."""
-        assert self.security is not None  # noqa: S101
-        qlog = questions.QuestionLog(self.security.log_dir, questions.new_id(), self._env_values)
+        assert self.desk is not None  # noqa: S101
+        qlog = questions.QuestionLog(self.desk.log_dir, questions.new_id(), self.env_values)
         # Raises if it cannot be written: a triage that left no record is not run.
         qlog.asked(SECURITY_NAME, f"{batch.project}: {', '.join(issue.ref for issue in batch.issues)}")
 
@@ -622,12 +456,12 @@ class SecurityMixin:
                 async for event in driver.turn(prompts.security_message(batch)):
                     # The agent's words are not posted: the hub line is built from what submit recorded.
                     if isinstance(event, ToolCall):
-                        self.security.tools.add(batch.token)
+                        self.desk.tools.add(batch.token)
                         qlog.attempt(event.name, event.input, event.tool_use_id)
                     elif isinstance(event, ToolOutput):
                         qlog.complete(event.tool_use_id, event.text, event.is_error)
                     elif isinstance(event, Limit):
-                        self.chosen_models.note_limit(event)
+                        self.chosen.note_limit(event)
                     elif isinstance(event, TurnEnd):
                         error = event.error
                         self.vitals.note_turn(error)
@@ -644,8 +478,8 @@ class SecurityMixin:
                 qlog.ended(error or "finished")
         return error
 
-    async def _report_quiet(self, batch: Batch, done: dict[str, str], error: str | None) -> None:
-        desk = self.security
+    async def report(self, batch: Batch, done: dict[str, str], error: str | None) -> None:
+        desk = self.desk
         assert desk is not None  # noqa: S101
         commented = [issue for issue in batch.issues if issue.ref in done]
         line = f"{'Drill: security' if batch.drill else 'Security'} triage of {batch.project}: "
@@ -656,7 +490,7 @@ class SecurityMixin:
             line += f". It did not finish: {error}"
         posted = None
         with contextlib.suppress(Exception):
-            posted = await self.chat.post(Place(self.settings.hub), self._scrub(line))
+            posted = await self.chat.post(Place(self.hub), self.scrub(line))
         if posted is not None:
             desk.threads[f"{posted.channel}:{posted.ts}"] = None
             while len(desk.threads) > THREADS_KEPT:
@@ -665,4 +499,222 @@ class SecurityMixin:
             conv = session.conv
             same = conv.origin == SECURITY and conv.project == batch.project and conv.drill == batch.drill
             if same and conv.incident and not conv.archived and not conv.ended:
-                await self._say(session.place, line)
+                await self.say(session.place, line)
+
+
+@dataclass(frozen=True)
+class SecurityTriage:  # pylint: disable=too-many-instance-attributes
+    """Polls for finding issues, and runs each batch: a quiet one, or an urgent one as an unattended triage."""
+
+    desk: SecurityDesk | None
+    gate: SecurityGate
+    quiet: QuietTriage
+    chat: ChatAdapter | IndicatedChat
+    hub: str
+    sessions: Mapping[str, Session]
+    scrub: Callable[[str], str]
+    say: Callable[[Place, str], Awaitable[Posted | None]]
+    save: Callable[[], None]
+    # Says something in the hub.
+    announce: Callable[[str], Awaitable[None]]
+    # Starts a conversation that no person asked for.
+    unattended: Callable[..., Awaitable[None]]
+
+    async def loop(self) -> None:
+        assert self.desk is not None  # noqa: S101 - started only with a security source
+        while True:
+            # A failed start must not end the polling; the attempt is already counted.
+            with logged(log, "security triage poll failed"):
+                await self.poll_once()
+            await asyncio.sleep(self.desk.config["poll_seconds"])
+
+    async def poll_once(self) -> None:
+        desk = self.desk
+        assert desk is not None  # noqa: S101 - called only with a security source
+        try:
+            found = await desk.poll(self.gate.projects(drill=False))
+        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
+            log.exception("polling the security source failed")
+            if not desk.failing:
+                desk.failing = True
+                await self.announce(f"The security source could not be read ({type(exc).__name__}).")
+            return
+        if desk.failing:
+            desk.failing = False
+            await self.announce("The security source is readable again.")
+        for notice in desk.notices(found):
+            await self.announce(notice)
+        if found.batch is None:
+            if self.gate.worked_outage() is None:
+                desk.unheld()
+            return
+        block = await self.gate.block()
+        if block is None:
+            desk.unheld(started=True)
+            desk.mark(found.batch)
+            await self._start(found.batch)
+        elif self.gate.worked_outage() is None:
+            desk.unheld()
+        elif notice := desk.hold(block):
+            await self.announce(notice)
+
+    async def drill(self, channel: str, user: str, ref: str) -> None:
+        """'/incident drill security owner/repo#N': the whole path on one drill issue, enabled or not."""
+        desk = self.desk
+        where = Place(channel)
+        if desk is None:
+            await self.chat.tell(where, user, "This site has no security triage configured.")
+            return
+        try:
+            issue = await desk.feed.drill_issue(ref)
+        except harness.sre_common.SiteError as exc:
+            await self.chat.tell(where, user, self.scrub(str(exc)))
+            return
+        reason = await self.gate.block()
+        if reason is not None:
+            await self.chat.tell(where, user, self.scrub(f"The drill did not start: {reason}. Drill again later."))
+            return
+        # Not marked: a drill uses no cap, cooldown or attempt.
+        await self._start(harness.security_triage.make_batch([issue], self.gate.projects(drill=True), drill=True))
+
+    async def _start(self, batch: Batch) -> None:
+        desk = self.desk
+        assert desk is not None  # noqa: S101
+        desk.running.add(batch.token)
+        try:
+            harness.security_triage.write_batch(batch)
+            if batch.urgent:
+                await self._start_urgent(batch)
+            else:
+                desk.task = asyncio.create_task(self._run_quiet(batch))
+        except Exception:
+            desk.running.discard(batch.token)
+            desk.spent.pop(batch.token, None)
+            harness.security_triage.remove_batch(batch.token)
+            raise
+
+    async def _start_urgent(self, batch: Batch) -> None:
+        kind = "Drill: unattended security triage" if batch.drill else "Unattended security triage"
+        posted = await self.chat.post(
+            Place(self.hub), self.scrub(f"{kind} of {batch.project} started: {issue_links(batch.issues)}")
+        )
+        await self.unattended(
+            posted,
+            prompts.security_message(batch),
+            drill=batch.drill,
+            started_by=SECURITY_NAME,
+            token=batch.token,
+            origin=SECURITY,
+            project=batch.project,
+        )
+
+    def resume(self) -> None:
+        """After a restart: an urgent triage that had not opened its incident is told again; other batches close."""
+        if self.desk is None:
+            return
+        for session in self.sessions.values():
+            conv = session.conv
+            if conv.origin == SECURITY and conv.incident:
+                harness.mark_security(conv.incident)
+            if conv.origin != SECURITY:
+                continue
+            if conv.policy != "triage-only" or conv.incident or conv.ended:
+                # Its turn is over, or was cut off after it opened its incident.
+                harness.security_triage.close_batch(conv.triage_token, conv.incident)
+                continue
+            batch = harness.security_triage.read_batch(conv.triage_token)
+            if batch is not None:
+                self.desk.running.add(conv.triage_token)
+                session.queue.put_nowait(prompts.security_message(batch))
+        self.prune()
+
+    def prune(self) -> None:
+        """Remove batches nobody can use any more, and quiet sessions' logs past their retention.
+
+        A conversation keeps its batch until its channel is archived, which is when its updates end. One with no
+        incident has no channel, so its batch goes once nobody has worked there for STATE_DAYS.
+        """
+        desk = self.desk
+        if desk is None:
+            return
+        horizon = desk.now() - STATE_DAYS * 86400
+        kept = {
+            s.conv.triage_token
+            for s in self.sessions.values()
+            if s.conv.origin == SECURITY and not s.conv.archived
+            if s.conv.incident or s.conv.last_active >= horizon
+        }
+        harness.security_triage.prune_batches(kept | desk.running)
+        questions.prune(desk.log_dir)
+
+    async def after_turn(self, session: Session) -> None:
+        """The first turn of an urgent triage is over, or never started: its right to submit ends.
+
+        The batch stays, closed, for a responder's session to ask to update what was submitted (homelabia#402).
+        """
+        desk, conv = self.desk, session.conv
+        if desk is None or conv.triage_token not in desk.running:
+            return
+        batch = harness.security_triage.read_batch(conv.triage_token)
+        done = harness.security_triage.submitted(conv.triage_token)
+        desk.running.discard(conv.triage_token)
+        notice = self._settle(conv.triage_token, None if conv.triage_token in desk.tools else session.last_problem)
+        harness.security_triage.close_batch(conv.triage_token, conv.incident)
+        # Parked rather than left idle: a message here resumes it, and the slot is free until then.
+        session.release_after_turn = True
+        left = [issue.ref for issue in batch.issues if issue.ref not in done] if batch else []
+        if left:
+            await self.say(session.place, f"No triage comment was left on: {', '.join(left)}")
+        if not conv.incident:
+            conv.ended = True
+            self.save()
+            await self.announce(
+                f"Security triage of {conv.project} ended without opening its incident; "
+                "a message in its thread resumes it."
+            )
+        if notice:
+            await self.announce(notice)
+
+    def note_tool(self, session: Session) -> None:
+        """An urgent triage's agent called a tool: it has read its batch."""
+        if self.desk is not None and session.conv.triage_token in self.desk.running:
+            self.desk.tools.add(session.conv.triage_token)
+
+    async def _run_quiet(self, batch: Batch) -> None:
+        desk = self.desk
+        assert desk is not None  # noqa: S101
+        error: str | None = None
+        try:
+            error = await self.quiet.turn(batch)
+        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
+            log.exception("quiet security triage failed")
+            error = type(exc).__name__
+            self.quiet.vitals.note_turn(error)
+        finally:
+            done = harness.security_triage.submitted(batch.token)
+            harness.security_triage.remove_batch(batch.token)
+            desk.running.discard(batch.token)
+        notice = self._settle(batch.token, error)
+        await self.quiet.report(batch, done, error)
+        if notice:
+            await self.announce(notice)
+
+    def _settle(self, token: str, error: str | None) -> str | None:
+        """After a session's first turn: one that never read its batch gives it back and pauses; any other counts.
+
+        Reading is calling a tool: the agent starts with one. The pause notice, if any, is returned.
+        """
+        desk = self.desk
+        assert desk is not None  # noqa: S101
+        read = token in desk.tools
+        desk.tools.discard(token)
+        if token not in desk.spent:  # a drill uses no attempt, so it neither gives one back nor pauses the source
+            return None
+        if read:
+            desk.read_batch(token)
+            return None
+        if error:
+            desk.refund(token)
+            return desk.pause(error)
+        desk.spent.pop(token, None)
+        return None
