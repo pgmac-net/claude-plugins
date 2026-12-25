@@ -1,4 +1,4 @@
-# sre-harness 0.55.4: a responder can stop a working agent
+# sre-harness 0.55.14: a responder can stop a working agent
 
 - Ticket: pgmac-net/homelabia#721
 - Date: 2026-12-25
