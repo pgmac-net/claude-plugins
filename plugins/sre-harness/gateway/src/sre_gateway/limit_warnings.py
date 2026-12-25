@@ -21,7 +21,7 @@ from sre_gateway.chat import Place, Posted
 from sre_gateway.models import Limit, ModelChoice, reset_text
 
 if TYPE_CHECKING:
-    from sre_gateway.gateway import Session, Settings
+    from sre_gateway.session import Session
 
 log = logging.getLogger(__name__)
 
@@ -115,46 +115,48 @@ class LimitWarnings:
             log.warning("could not save which limit warnings were sent: %s", type(exc).__name__)
 
 
-class LimitWarningsMixin:
-    """Mixed into Gateway, which owns the chat, the sessions and what a turn reported of the limits."""
+@dataclass
+class LimitWatch:
+    """Checks the accounts' limits beside the agents' work, and posts each warning that is due."""
 
-    settings: Settings
-    chat: Any
-    # BackupMixin's: each agent's models, and what its turns reported of its limits.
+    warnings: LimitWarnings
+    # The gateway's own agent and its main channel.
+    agent: str
+    hub: str
+    # Each agent's models, and what its turns reported of its limits.
     choice_of: Callable[[str], ModelChoice | None]
     limits_of: Callable[[str], dict[str, Limit]]
-    limit_warnings: LimitWarnings
-    _stopping: bool
-    _limit_task: asyncio.Task | None = None
+    # Posts, and gives None where it could not.
+    say: Callable[[Place, str], Awaitable[Posted | None]]
+    stopping: Callable[[], bool]
+    task: asyncio.Task | None = None
     # Who asked for the next check: a conversation, or None for work that has none.
-    _limit_checks: list[Session | None]
-    # Gateway's: posts, and gives None where it could not.
-    _say: Callable[[Place, str], Awaitable[Posted | None]]
+    _asked: list[Session | None] = field(default_factory=list)
 
-    def check_limits(self, session: Session | None = None) -> None:
+    def check(self, session: Session | None = None) -> None:
         """Check the account's limits beside the work. A check asked for during another runs after it."""
-        if self._stopping:
+        if self.stopping():
             return
-        self._limit_checks.append(session)
-        if self._limit_task is None or self._limit_task.done():
-            self._limit_task = asyncio.create_task(self._run_limit_checks())
+        self._asked.append(session)
+        if self.task is None or self.task.done():
+            self.task = asyncio.create_task(self._run())
 
-    async def _run_limit_checks(self) -> None:
-        while self._limit_checks:
+    async def _run(self) -> None:
+        while self._asked:
             # Each agent has its own account; work with no conversation is the gateway's own agent's.
             by_agent: dict[str, list[Session]] = {}
-            for session in self._limit_checks:
-                found = by_agent.setdefault((session.driver_agent if session else "") or self.settings.agent, [])
+            for session in self._asked:
+                found = by_agent.setdefault((session.driver_agent if session else "") or self.agent, [])
                 if session is not None:
                     found.append(session)
-            self._limit_checks.clear()
+            self._asked.clear()
             for agent, sessions in by_agent.items():
                 try:
-                    await self._warn_of_limits(agent, sessions)
+                    await self._warn(agent, sessions)
                 except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
                     log.warning("could not check the account's limits: %s", type(exc).__name__)
 
-    async def _warn_of_limits(self, agent: str, sessions: list[Session]) -> None:
+    async def _warn(self, agent: str, sessions: list[Session]) -> None:
         choice = self.choice_of(agent)
         if choice is not None and choice.reads_limits:
             limits = await choice.limits()
@@ -162,17 +164,17 @@ class LimitWarningsMixin:
                 return  # logged where it was read
         else:
             limits = list(self.limits_of(agent).values())
-        before = json.dumps(self.limit_warnings.sent, sort_keys=True)
-        for limit in self.limit_warnings.due(agent, limits, time.time()):
+        before = json.dumps(self.warnings.sent, sort_keys=True)
+        for limit in self.warnings.due(agent, limits, time.time()):
             text = warning_text(agent, limit)
-            places = [Place(self.settings.hub), *self._incident_places(sessions)]
-            posted = [await self._say(place, text) for place in places]
+            places = [Place(self.hub), *self._incident_places(sessions)]
+            posted = [await self.say(place, text) for place in places]
             if any(posted):  # else it is still due at the next check
-                self.limit_warnings.mark(agent, limit)
-        if json.dumps(self.limit_warnings.sent, sort_keys=True) != before:
-            self.limit_warnings.save()
+                self.warnings.mark(agent, limit)
+        if json.dumps(self.warnings.sent, sort_keys=True) != before:
+            self.warnings.save()
 
     def _incident_places(self, sessions: list[Session]) -> list[Place]:
         """Where these conversations are, if outside the main channel and still open."""
         found = (s.place for s in sessions if not s.conv.archived and not s.conv.ended)
-        return list(dict.fromkeys(place for place in found if place.channel != self.settings.hub))
+        return list(dict.fromkeys(place for place in found if place.channel != self.hub))

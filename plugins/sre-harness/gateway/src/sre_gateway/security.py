@@ -618,7 +618,7 @@ class SecurityMixin:
             driver = self._driver_factory(refuse, None, security=batch.token)
             async with asyncio.timeout(QUIET_LIMIT_SECONDS):
                 await driver.start(None)
-                self.check_limits()
+                self.limit_watch.check()
                 async for event in driver.turn(prompts.security_message(batch)):
                     # The agent's words are not posted: the hub line is built from what submit recorded.
                     if isinstance(event, ToolCall):
@@ -640,7 +640,7 @@ class SecurityMixin:
                     await driver.stop()
             self._live -= 1
             self._slots.release()
-            self.check_limits()
+            self.limit_watch.check()
             with contextlib.suppress(OSError):
                 qlog.ended(error or "finished")
         return error

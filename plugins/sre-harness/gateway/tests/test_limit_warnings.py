@@ -227,7 +227,7 @@ async def test_a_closed_incident_is_not_told(state):
     provider = Provider(0.1)
     gateway, chat, session = await opened(state, provider)
     provider.used, session.conv.ended = 0.9, True
-    gateway.check_limits(session)
+    gateway.limit_watch.check(session)
     await settle()
     assert warned(chat) == [HUB]
     await gateway.shutdown()
@@ -275,7 +275,7 @@ async def test_a_warning_nobody_got_is_tried_again(state):
     gateway, chat, session = await opened(state, provider)
     provider.used, chat.refuses = 0.9, frozenset({HUB, session.conv.channel})
     await say(gateway, session, "9.1")
-    assert not gateway.limit_warnings.sent
+    assert not gateway.limit_watch.warnings.sent
     chat.refuses = frozenset({HUB})  # one place is enough
     await say(gateway, session, "9.2")
     chat.refuses = frozenset()
@@ -335,6 +335,6 @@ async def test_nothing_is_checked_once_the_gateway_is_stopping(state):
     gateway, _chat, session = await opened(state, provider)
     await gateway.shutdown()
     asked = provider.asked
-    gateway.check_limits(session)
+    gateway.limit_watch.check(session)
     await settle()
     assert provider.asked == asked
