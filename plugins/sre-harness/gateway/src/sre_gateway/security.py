@@ -419,13 +419,13 @@ class SecurityMixin:
 
     async def _security_block(self) -> str | None:
         """Why a security session may not start now, or None: one running, an outage, or no slot left after it."""
-        await self._expire_stalled()
+        await self.stalled.expire()
         if self.security is not None and (until := self.security.paused_text()):
             return f"paused until {until}, after an error before it read its issues"
         busy = self._security_busy()
         if busy is not None:
             reason, outage = busy
-            return f"{reason}{await self._conversation_link(outage)}" if outage else reason
+            return f"{reason}{await self.stalled.thread_link(outage)}" if outage else reason
         if self._question_room() and self._slots.locked():
             await self._reclaim(for_question=True)
         if not self._question_room() or self._slots.locked():

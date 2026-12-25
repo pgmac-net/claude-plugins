@@ -62,7 +62,7 @@ from sre_gateway.notices import (
 from sre_gateway.runner import Alert, Runner
 from sre_gateway.security import NO_CONVERSATION, SECURITY, SecurityDesk, SecurityMixin
 from sre_gateway.session import QUESTION, Session, Settings
-from sre_gateway.stalled import StalledMixin
+from sre_gateway.stalled import StalledTriage
 from sre_gateway.store import Conversation, Store
 from sre_gateway.tracker import Tracker
 
@@ -90,7 +90,6 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     BackupMixin,
     limit_warnings.LimitWarningsMixin,
     SecurityMixin,
-    StalledMixin,
     MovedScriptsMixin,  # ahead of AutoApproveMixin, which calls it
     AutoApproveMixin,
 ):  # pylint: disable=too-many-instance-attributes
@@ -182,6 +181,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             linked=self.charts_view.update,
             evidence_dir=settings.evidence_dir,
         )
+        self.stalled = StalledTriage(self.chat, self.sessions, runner, self._save, self._announce)
 
     # --- lifecycle -------------------------------------------------------------
 
@@ -495,7 +495,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             session = open_now[-1]
             await self._say(session.place, "New alerts while this incident is open:\n" + "\n".join(lines))
             await session.queue.put(prompts.alert_in_incident(lines))
-            self._remember_alerts(session.conv, alerts)
+            self.stalled.remember_alerts(session.conv, alerts)
         else:
             # Only one unattended triage is ever being worked: while one is open, alerts join it (above).
             # Drills and incidents already closed or dismissed take no part in that choice.
@@ -505,7 +505,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     async def _start_triage(self, alerts: list[Alert], drill: bool) -> None:
         lines = [alert.line() for alert in alerts]
         kind = "Drill: unattended triage" if drill else "Unattended triage"
-        note = await self._retry_note(alerts)
+        note = await self.stalled.retry_note(alerts)
         posted = await self.chat.post(
             Place(self.settings.hub), self._scrub(f"{kind}{note} started for:\n" + "\n".join(lines))
         )
@@ -547,7 +547,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
                     PolicyChange(conv.incident, conv.session_id, TRIAGE, CHAT, f"{name} ({message.user})", link)
                 )
         conv.policy = CHAT
-        self._cancel_retries(conv)
+        self.stalled.cancel_retries(conv)
         self._save()
         # The running agent was started with the triage-only rules; the next turn starts it again with the chat rules.
         if session.busy:
@@ -568,7 +568,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
 
     async def poll_once(self) -> None:
         assert self.runner is not None  # noqa: S101 - called only with a runner
-        await self._expire_stalled()
+        await self.stalled.expire()
         try:
             selection = await self.runner.poll(starting=not self._open_sessions(drill=False))
         except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught

@@ -633,7 +633,7 @@ async def test_the_clock_survives_a_restart(state):
     await gateway.shutdown()
     second, chat, *_ = make(state, [], {}, [])
     second.load()
-    await second._expire_stalled()  # pylint: disable=protected-access
+    await second.stalled.expire()
     assert any("opened no record" in text for text in chat.texts())
     await second.shutdown()
 
@@ -661,7 +661,7 @@ async def test_only_an_unworked_unattended_triage_expires(state, change):
         session.conv.policy = "chat"
     else:
         session.busy = True
-    await gateway._expire_stalled()  # pylint: disable=protected-access
+    await gateway.stalled.expire()
     assert not session.conv.ended and not any("opened no record" in text for text in chat.texts())
     session.busy = False
     await gateway.shutdown()

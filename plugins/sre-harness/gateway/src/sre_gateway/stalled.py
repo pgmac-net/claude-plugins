@@ -10,6 +10,8 @@ counting as open.
 from __future__ import annotations
 
 import time
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from sre_gateway.carry_on import link_to
@@ -17,8 +19,10 @@ from sre_gateway.chat import Posted
 from sre_gateway.runner import MAX_RETRIES
 
 if TYPE_CHECKING:
-    from sre_gateway.gateway import Session
+    from sre_gateway.chat import ChatAdapter
+    from sre_gateway.indicator import IndicatedChat
     from sre_gateway.runner import Release, Runner
+    from sre_gateway.session import Session
     from sre_gateway.store import Conversation
 
 STALLED_MINUTES = 60
@@ -46,22 +50,27 @@ def retry_sentence(release: Release, now: float) -> str:
     return text
 
 
-class StalledMixin:
-    """Mixed into Gateway, which owns the sessions and the hub."""
+@dataclass
+class StalledTriage:
+    """Ends an unattended triage that stopped, and has its alerts triaged again."""
 
+    chat: ChatAdapter | IndicatedChat
+    sessions: Mapping[str, Session]
     runner: Runner | None
+    save: Callable[[], None]
+    announce: Callable[[str], Awaitable[None]]
 
-    def _remember_alerts(self, conv: Conversation, alerts: list) -> None:
+    def remember_alerts(self, conv: Conversation, alerts: list) -> None:
         """Keep the alerts given to an unattended triage that has no record yet, to retry them if it dies."""
         if conv.auto and not conv.drill and not conv.incident:
             conv.alerts += [alert.key for alert in alerts]
 
-    def _cancel_retries(self, conv: Conversation) -> None:
+    def cancel_retries(self, conv: Conversation) -> None:
         """A responder has joined: the alerts this triage held are theirs now, so none is retried."""
         if self.runner is not None and conv.alerts:
             self.runner.cancel(conv.alerts)
 
-    async def _retry_note(self, alerts: list) -> str:
+    async def retry_note(self, alerts: list) -> str:
         """' (retry 2 of 3; earlier attempt: <link>)' for a triage that retries alerts, or nothing."""
         found = [info for alert in alerts if self.runner and (info := self.runner.retry_of(alert.key))]
         if not found:
@@ -81,20 +90,21 @@ class StalledMixin:
         thread = f"{conv.channel}:{conv.thread}" if conv.thread else ""
         return retry_sentence(self.runner.release(conv.alerts, thread), self.runner.now())
 
-    async def _expire_stalled(self) -> None:
+    async def expire(self) -> None:
+        """Stop counting each stalled triage as open, and say so in the hub."""
         for session in list(self.sessions.values()):
             if not is_stalled(session, time.time()):
                 continue
             session.conv.ended = True
-            self._save()
-            link = await self._conversation_link(session)
-            await self._announce(
+            self.save()
+            link = await self.thread_link(session)
+            await self.announce(
                 f"An unattended triage has done nothing for {STALLED_MINUTES} minutes and opened no record{link}. "
                 "It no longer holds back new triage. Its problem has not been looked at: "
                 f"a message in its thread resumes it.{self._release_alerts(session.conv)}"
             )
 
-    async def _conversation_link(self, session: Session) -> str:
+    async def thread_link(self, session: Session) -> str:
         """' ([thread](url))' for a conversation still in its hub thread, or nothing."""
         conv, link = session.conv, None
         if conv.thread:
