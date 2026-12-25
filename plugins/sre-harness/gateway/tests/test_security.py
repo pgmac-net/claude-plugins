@@ -21,6 +21,7 @@ from sre_gateway.store import Store
 from sre_gateway.tracker import GhTracker, PublicRecord
 from test_gateway import HUB, OWNER, TOKEN, start_incident, write_incident  # pylint: disable=wrong-import-order
 from test_gateway import make as make_gateway  # pylint: disable=wrong-import-order
+from test_images import share_events, spool  # pylint: disable=wrong-import-order
 from test_runner import FakeFeed as AlertFeed  # pylint: disable=wrong-import-order
 from test_runner import alert, only, opened_auto  # pylint: disable=wrong-import-order
 
@@ -354,6 +355,21 @@ async def test_messages_and_images_are_not_copied_to_a_public_record(state):
     assert any("could not be copied" in text for text in chat.texts())
     with pytest.raises(PublicRecord):
         await gateway._tracker_for(session).comment(incident["id"], "image")  # pylint: disable=protected-access
+    await gateway.shutdown()
+
+
+async def test_a_shared_image_is_not_described_on_a_public_record(state):
+    incident = write_incident(state, number=12)
+    script = [opened_auto(incident), share_events(spool(state))]
+    gateway, chat, _desk, _clock, tracker, _records = make(state, script, {}, [issue(priority="urgent")])
+    await poll(gateway)
+    session = only(gateway.sessions.values())
+    tracker.public.add(incident["id"])
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "show me the load", "8.0"))
+    await settle(60)
+    assert len(chat.uploads) == 1, "it is still posted in the private channel"
+    assert tracker.comments == []
+    assert "PublicRecord" in session.last_problem
     await gateway.shutdown()
 
 
