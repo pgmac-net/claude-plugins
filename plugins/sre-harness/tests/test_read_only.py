@@ -843,6 +843,12 @@ def links(home):
         # Links inside a tree.
         "diff {home}/tree {home}/empty",
         "diff -r {home}/tree {home}/empty",
+        "diff {home}/tre? {home}/empt?",
+        "diff {home}/tree {home}/empt?",
+        # A search by glob asks if the folder it is in holds something protected.
+        "grep x {home}/leaky/read*",
+        "du {home}/leaky/read*",
+        "cat {home}/site/catalog/services/**.yaml",
         "diff {home}/tree/keys {home}/empty",
         "diff --from-file={home}/tree {home}/empty",
         "diff --to-file={home}/tree {home}/empty",

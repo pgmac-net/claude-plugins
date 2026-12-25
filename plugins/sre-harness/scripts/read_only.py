@@ -527,9 +527,9 @@ PROGRAMS: dict[str, Spec] = {
     "echo": Spec(paths=False),
     "printf": Spec(_printf, paths=False),
 }
-# The programs whose operands are files, so that a glob may stand for some of them.
+# The programs whose operands are files, so that a glob may stand for some of them. Not diff: one could be a directory.
 GLOB_PROGRAMS = frozenset(
-    {"cat", "nl", "cut", "column", "stat", "head", "tail", "grep", "ls", "wc", "diff", "file", "sort", "du"}
+    {"cat", "nl", "cut", "column", "stat", "head", "tail", "grep", "ls", "wc", "file", "sort", "du"}
 )
 
 
@@ -632,7 +632,7 @@ def _glob_shape(name: str, words: list[Word]) -> str | None:
         if not word.glob:
             continue
         head, _, last = word.text.rpartition("/")
-        if place not in places or "[" in word.text or any(char in GLOB for char in head):
+        if place not in places or "[" in word.text or "**" in word.text or any(char in GLOB for char in head):
             return "a glob may only be * or ?, in the last part of a file's path"
         if not head and last[0] in "*?-":
             return "a glob needs a name or a path before it, such as ./*"
@@ -646,7 +646,7 @@ def _check_glob(policy: tool_policy.Policy, raw: str, base: Path, recursive: boo
         return f"{raw}: the glob could match a file that is denied"
     matches = glob.glob(pattern if os.path.isabs(pattern) else str(base / pattern), include_hidden=True)
     for path in [str(head), *matches]:
-        problem = _check_path(policy, path, base, recursive and path != str(head))
+        problem = _check_path(policy, path, base, recursive)
         if problem:
             return problem
     return None
