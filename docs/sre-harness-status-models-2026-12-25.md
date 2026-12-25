@@ -1,4 +1,4 @@
-# sre-harness 0.55.5: /sre status shows models and provider usage
+# sre-harness 0.55.13: /sre status shows models and provider usage
 
 Ticket: pgmac-net/homelabia#724 · Branch: `724-status-models`
 
