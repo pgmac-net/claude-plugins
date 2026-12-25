@@ -61,6 +61,7 @@ __all__ = [
     "validate_site",
 ]
 
+SCRIPT_CALL = re.compile(r"\s*(?:uv run|python3?)\s+(/[^\s'\"]*)/(\w+\.py)(?=\s|$)")
 INCIDENT_CALL = re.compile(r"(?:^|\s)\S*/scripts/incident\.py\s+(open|attach|close|promote|dismiss)\b")
 PHASE_CALL = re.compile(r"(?:^|\s)\S*/scripts/incident\.py\s[^\n]*\bset\b[^\n]*\s--phase(?:[\s=]|$)")
 MILESTONE_CALL = re.compile(r"(?:^|\s)\S*/scripts/timeline\.py\s[^\n]*\badd\b[^\n]*\s--type[\s=]+milestone\b")
@@ -80,6 +81,15 @@ def plugin_version() -> str:
         return str(json.loads(path.read_text(encoding="utf-8"))["version"])
     except (OSError, ValueError, KeyError):
         return "unknown"
+
+
+def moved_script(command: str) -> str | None:
+    """The harness script a command runs by a full path where there is no file, or None."""
+    match = SCRIPT_CALL.match(command)
+    if not match:
+        return None
+    directory, name = match.groups()
+    return name if (SCRIPTS / name).is_file() and not os.path.exists(os.path.join(directory, name)) else None
 
 
 def incident_call(command: str) -> str | None:

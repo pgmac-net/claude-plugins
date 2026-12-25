@@ -226,7 +226,7 @@ async def test_an_update_after_joining_asks_an_approver(state):
     incident = write_incident(state, number=12)
     log = {}
     call = {
-        "command": "uv run /s/security_triage.py update --issue example/tracker#1 --urgency accept",
+        "command": f"uv run {harness.SCRIPTS}/security_triage.py update --issue example/tracker#1 --urgency accept",
         "description": "test: why it runs here",
     }
     script = [opened_auto(incident), [ToolCall("t", "Bash", call), ("ask", "Bash", call, "t")]]
