@@ -38,7 +38,7 @@ from sre_gateway.agent import (
     ToolOutput,
     TurnEnd,
 )
-from sre_gateway.agent_backup import Backup, BackupMixin
+from sre_gateway.agent_backup import Agents, Backup, Takeover
 from sre_gateway.approvals import ApprovalBroker, Recorder
 from sre_gateway.auto_approve import AutoApprove
 from sre_gateway.carry_on import link_to, logged, name_of, noted
@@ -84,7 +84,6 @@ PolicyRecorder = Callable[[PolicyChange], None]
 class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     CommandsMixin,
     ModelMixin,
-    BackupMixin,
     SecurityMixin,
 ):  # pylint: disable=too-many-instance-attributes
     def __init__(  # noqa: PLR0913  # pylint: disable=too-many-arguments,too-many-locals
@@ -112,13 +111,10 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         self.tracker = tracker
         self.runner = runner
         self.security = security
-        self._driver_factory = driver_factory
+        # The gateway's agent, and the one a conversation can be moved to (homelabia#657, homelabia#668).
+        self.agents = Agents(settings.agent, driver_factory, models, backup)
         self._record_policy = record_policy
-        # Each conversation's model (homelabia#657): the choice, the audit of changes, the account's limits.
-        self.models = models
         self._record_model = record_model
-        self.backup = backup  # the agent a conversation can be moved to (homelabia#668)
-        self.limits: dict[str, Limit] = {}
         self._scrub = scrub
         self._pollers: list[asyncio.Task] = []
         self._source_failing = False
@@ -129,8 +125,8 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             limit_warnings.LimitWarnings.load(settings.state_dir / limit_warnings.FILE),
             agent=settings.agent,
             hub=settings.hub,
-            choice_of=self.choice_of,
-            limits_of=self.limits_of,
+            choice_of=self.agents.choice_of,
+            limits_of=self.agents.limits_of,
             say=self._say,
             stopping=lambda: self._stopping,
         )
@@ -181,6 +177,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             linked=self.charts_view.update,
             evidence_dir=settings.evidence_dir,
         )
+        self.takeover = Takeover(self.chat, self.agents, scrub, self._save, self._say)
         self.stalled = StalledTriage(self.chat, self.sessions, runner, self._save, self._announce)
         self.moved_scripts = MovedScripts(record, self._log_question)
         self.auto_approve = AutoApprove(settings.read_only, record, self._log_question, self._say)
@@ -711,11 +708,11 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         finally:
             self._waiting -= 1
             session.waiting = False
-        self.start_afresh(session)
+        self.takeover.start_afresh(session)
         self.moved_scripts.note(session)
         triage = session.conv.triage_token if session.conv.policy == TRIAGE else None
         model = await self.model_for_start(session)
-        agent, factory = self.agent_of(session), self.factory_for(session)
+        agent, factory = self.agents.agent_of(session), self.agents.factory_for(session)
         driver = factory(
             lambda tool, data, call_id: self.permissions.answer(session, tool, data, call_id),
             triage,

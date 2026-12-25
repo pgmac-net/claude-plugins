@@ -203,7 +203,7 @@ async def test_a_pick_is_checked_again(state):
 async def test_a_stale_choice_falls_back_to_the_default_with_a_notice(state):
     gateway, chat, log, session, _r = await opened(state, [[Text("ok")]])
     await Asker(gateway)("model b", channel=session.conv.channel)
-    gateway.models = choice(allowed=("a", "c"))
+    gateway.agents.models = choice(allowed=("a", "c"))
     await say(gateway, session, "carry on")
     assert log["models"][-1] is None and session.conv.model is None
     assert any("(b) is no longer allowed here" in text for text in chat.texts())

@@ -332,8 +332,8 @@ class CommandsMixin:
         sources["Cluster"] = reach
         # Read from the minter's token.json, never the token and never GitHub (ADR 0038).
         sources["GitHub"] = github_token.state(now=time.time())
-        if self.backup is not None:
-            sources["Backup agent"] = self.backup.state()
+        if self.agents.backup is not None:
+            sources["Backup agent"] = self.agents.backup.state()
         return Health(
             version=harness.plugin_version(),
             uptime=time.time() - self.vitals.started,

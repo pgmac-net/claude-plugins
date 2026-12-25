@@ -615,7 +615,7 @@ class SecurityMixin:
         self._live += 1
         driver: AgentDriver | None = None
         try:
-            driver = self._driver_factory(refuse, None, security=batch.token)
+            driver = self.agents.driver_factory(refuse, None, security=batch.token)
             async with asyncio.timeout(QUIET_LIMIT_SECONDS):
                 await driver.start(None)
                 self.limit_watch.check()

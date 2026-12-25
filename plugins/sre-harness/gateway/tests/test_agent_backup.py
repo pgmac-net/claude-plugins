@@ -107,7 +107,7 @@ async def test_a_provider_failure_offers_the_backup_and_moves_nothing(state):
     assert menu.button.value == SONNET and menu.button.label == "Continue on Claude Code (sonnet)"
     assert [c.value for c in menu.choices] == [SONNET, OPUS, "claude-code/haiku"]
     assert session.held == ["[chat] name-" + OWNER + ": check the disk"]
-    assert gateway.agent_of(session) == "opencode-go" and not claude_log
+    assert gateway.agents.agent_of(session) == "opencode-go" and not claude_log
     await gateway.shutdown()
 
 
@@ -281,10 +281,10 @@ async def test_on_the_backup_a_bare_name_is_its_own_and_moves_need_the_agents_na
     gateway, _chat, _log, session = await opened(state, [], backup)
     ask, channel = Asker(gateway), session.conv.channel
     await ask("model sonnet", channel=channel)  # not one of OpenCode Go's: the menu, not a move
-    assert "`sonnet` is not one of" in ask.menus[-1].text and gateway.agent_of(session) == "opencode-go"
+    assert "`sonnet` is not one of" in ask.menus[-1].text and gateway.agents.agent_of(session) == "opencode-go"
     await ask(f"model {SONNET}", channel=channel)
     assert "now runs on `claude-code/opus`" in await ask("model opus", channel=channel)
-    assert gateway.agent_of(session) == "claude-code"
+    assert gateway.agents.agent_of(session) == "claude-code"
     await ask("model b", channel=channel)
     assert "`b` is not one of" in ask.menus[-1].text
     assert "now runs on `opencode-go/b`" in await ask("model opencode-go/b", channel=channel)
@@ -326,7 +326,7 @@ async def test_a_closed_incident_cannot_be_moved(state):
     gateway, _chat, _log, session = await opened(state, [], backup)
     session.conv.ended = True
     assert "is closed" in await Asker(gateway)(f"model {SONNET}", channel=session.conv.channel)
-    assert gateway.agent_of(session) == "opencode-go"
+    assert gateway.agents.agent_of(session) == "opencode-go"
     await gateway.shutdown()
 
 
@@ -420,7 +420,7 @@ async def test_usage_and_limits_are_each_agents_own(state):
     said = await ask("usage", channel=session.conv.channel)
     assert "`claude-code/sonnet`: 10 in / 2 out tokens, $0.5000" in said and "five hour: 40% used" in said
     assert "not billed" in said
-    assert backup.limits and not gateway.limits
+    assert backup.limits and not gateway.agents.limits
     await gateway.shutdown()
 
 
@@ -443,7 +443,7 @@ async def test_status_says_whether_the_backup_is_ready(state):
     assert "Backup agent: claude-code/sonnet, unavailable: no Claude credential" in await ask("status", name="sre")
     await ask("model", channel=session.conv.channel)
     assert "is unavailable: no Claude credential" in ask.menus[-1].text and len(ask.menus[-1].choices) == 3
-    gateway.backup = None
+    gateway.agents.backup = None
     assert "Backup agent" not in await ask("status", name="sre")
     await gateway.shutdown()
 
