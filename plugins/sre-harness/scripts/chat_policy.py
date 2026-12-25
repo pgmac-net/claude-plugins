@@ -37,6 +37,7 @@ HARNESS_CALLS = (
     "incident.py open",
     "incident.py attach",
     "incident.py status",
+    "incident.py show",
     "incident.py set",
     "incident.py close",
     "incident.py promote",
@@ -63,6 +64,27 @@ HARNESS_CALLS = (
     # The timeline graphic (homelabia#450, ADR 0030): reads the record and its timeline, writes a PNG as chart.py
     # does. Its 'draw' subcommand is the gateway's and is not allowed.
     "timeline_graphic.py render",
+    # Reads (homelabia#730). The other subcommands and modes of these scripts write files or history.
+    "alerts.py check",
+    "autonomy.py list",
+    "budget.py nagios",
+    "catalog_sync.py --check",
+    "catalog_sync.py --check-live",
+    "stpa.py check",
+    "stpa.py findings",
+    "trends.py",
+    # argparse prints the help and exits at the first --help, whatever follows it.
+    "alerts.py --help",
+    "audit.py --help",
+    "autonomy.py --help",
+    "budget.py --help",
+    "catalog_sync.py --help",
+    "incident.py --help",
+    "report.py --help",
+    "slo.py --help",
+    "srectl.py --help",
+    "stpa.py --help",
+    "timeline_graphic.py --help",
 )
 
 # Options of allow-listed harness calls that no chat session may use: skipping the
@@ -77,6 +99,8 @@ HARNESS_DENIED_OPTIONS = (
     ("incident.py gc", "--ig"),
     # Dropping a post-commit spool is a person's decision (homelabia#281); the script refuses it from chat too.
     ("incident.py gc", "--di"),
+    # Its --pirs names any directory, a protected one too.
+    ("trends.py", "--p"),
 )
 
 # Read-only commands beyond Claude Code's built-in set. Only commands whose
@@ -261,7 +285,8 @@ def default_deny(scripts_dir: Path = SCRIPTS) -> list[str]:
     found = list(DENY_TOOLS)
     for call, option in HARNESS_DENIED_OPTIONS:
         script, _, rest = call.partition(" ")
-        found.append(f"Bash(uv run {scripts_dir / script} {rest} *{option}*)")
+        prefix = f"uv run {scripts_dir / script}" + (f" {rest}" if rest else "")
+        found.append(f"Bash({prefix} *{option}*)")
     for path in (*DENY_PATHS, *_secrets_dir_paths()):
         found += [f"Read({path})", f"Edit({path})"]
     found += [f"Bash({cmd} *)" for cmd in DENY_BASH]

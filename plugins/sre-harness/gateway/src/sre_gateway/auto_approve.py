@@ -1,5 +1,7 @@
 """The gateway runs a read-only shell command without asking (homelabia#656, ADR 0040).
 
+So does a line of reads that holds a harness script the session may run alone (homelabia#730).
+
 When the agent's own permission rules would ask about a call, the gateway first asks read_only.judge whether
 the command only reads. If it does, and the session is an incident, an unattended triage or a question (never
 a security triage), the call runs at once. It is never silent:
@@ -16,8 +18,8 @@ A site turns this off with `chat.auto_approve_reads: false`.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -25,7 +27,7 @@ from sre_gateway import harness
 from sre_gateway.agent import PermissionAnswer
 from sre_gateway.approvals import Decision, Recorder
 from sre_gateway.carry_on import noted
-from sre_gateway.session import SECURITY
+from sre_gateway.session import SECURITY, TRIAGE
 
 if TYPE_CHECKING:
     from sre_gateway.chat import Place, Posted
@@ -43,6 +45,13 @@ class ReadOnlyRules:
 
     policy: Any  # harness.tool_policy.Policy
     cwd: Path
+    # The rules each kind of session runs under, by name: chat, triage and question. Empty: only reads may run.
+    sessions: Mapping[str, Any] = field(default_factory=dict)
+
+    def of(self, session: Session) -> Any | None:
+        """The rules this session runs under now."""
+        kind = "question" if session.question else "triage" if session.conv.policy == TRIAGE else "chat"
+        return self.sessions.get(kind)
 
 
 def ran_line(command: str, rule: str) -> str:
@@ -55,7 +64,7 @@ def ran_line(command: str, rule: str) -> str:
 
 @dataclass
 class AutoApprove:
-    """Allows a call that only reads, once the decision is recorded, and says so in the conversation."""
+    """Allows a call the judge lets run, once the decision is recorded, and says so in the conversation."""
 
     # None when the site has switched this off.
     rules: ReadOnlyRules | None
@@ -66,16 +75,16 @@ class AutoApprove:
     async def answer(
         self, session: Session, tool: str, tool_input: dict[str, Any], tool_use_id: str
     ) -> PermissionAnswer | None:
-        """An answer allowing the call if it only reads and is recorded; None to decide it the usual way."""
+        """An answer allowing the call if the judge lets it run and it is recorded; None to decide it the usual way."""
         command = tool_input.get("command")
         if self.rules is None or tool != "Bash" or not isinstance(command, str) or session.conv.origin == SECURITY:
             return None
         # This call's own report may have come first; it has not run yet, so it has moved nothing.
         session.shell_moves.discard(tool_use_id)
-        verdict = harness.read_only.judge(command, self.rules.policy, session.shell_dir)
+        verdict = harness.read_only.judge(command, self.rules.policy, session.shell_dir, self.rules.of(session))
         # Until it is refused, the call may run and move the shell: from here on its directory is not known.
         self.note_shell_move(session, tool, tool_input, tool_use_id)
-        if not verdict.read_only:
+        if not verdict.runs:
             return None
         if not self._recorded(session, tool, tool_input, tool_use_id, verdict.reason):
             return None

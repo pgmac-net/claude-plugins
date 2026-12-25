@@ -122,7 +122,9 @@ def test_question_rules_withhold_and_deny_every_writer():
         rule = f"Bash(uv run /p/{call})"
         assert rule not in rules["allow"], rule
         assert rule in rules["deny"], rule
-    assert not any("incident.py" in rule or "timeline.py" in rule for rule in rules["allow"] if "status" not in rule)
+    reads = ("incident.py status *", "incident.py show *", "incident.py --help *")
+    kept = [rule for rule in rules["allow"] if "incident.py" in rule or "timeline.py" in rule]
+    assert sorted(kept) == sorted(f"Bash(uv run /p/{call})" for call in reads)
 
 
 def test_question_rules_keep_the_reads_and_the_deny_list():

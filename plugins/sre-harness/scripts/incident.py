@@ -724,7 +724,7 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915  pylint: disable
     attach.add_argument("--reopen", action="store_true", help="reopen it if it is resolved (recorded in the timeline)")
     attach.set_defaults(run=cmd_attach)
 
-    status = sub.add_parser("status", help="show an incident's local state")
+    status = sub.add_parser("status", aliases=["show"], help="show an incident's local state")
     status.add_argument("--incident")
     status.set_defaults(run=cmd_status)
 

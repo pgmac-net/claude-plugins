@@ -103,7 +103,7 @@ def test_groups_complete_by_prefix_and_include_completion():
 
 def test_a_script_group_completes_its_subcommands():
     assert values(srectl.complete(["slo", ""])) == ["check", "generate", "dashboard", "status"]
-    assert values(srectl.complete(["incident", "s"])) == ["status", "set"]
+    assert values(srectl.complete(["incident", "s"])) == ["status", "show", "set"]
 
 
 def test_a_multi_script_group_completes_its_verbs():

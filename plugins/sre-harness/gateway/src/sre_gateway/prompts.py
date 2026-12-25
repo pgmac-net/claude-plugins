@@ -30,8 +30,9 @@ the command, as in `date -d @1; date -d @2`. Each is posted to the channel and r
 as before.
 - Run the harness scripts by their full path, one script per command, exactly as `uv run {scripts}/<script>.py \
 <arguments>`: no shell variables, no `cd`, no `&&` or `;` chains. Written that way they run without \
-approval. Only kube_read.py, slo.py status, incident.py status, audit.py show and verify may also be joined or \
-piped (`2>&1 | head`); any other form stops at an approval request, and none can be given before the record exists.
+approval. One may also be piped into a plain read (`2>&1 | head`) or joined with others by `;`, except share.py, \
+autonomy.py run and incident.py open, attach, promote, close and dismiss, which need a call of their own; any \
+other form stops at an approval request, and none can be given before the record exists. Never pipe into python3 or jq.
 - Once the record exists, name it in every harness call with `--incident <id>` after the subcommand \
 (`timeline.py add --incident <id> ...`, `incident.py set --incident <id> ...`, `audit.py commit --incident <id>`). \
 Other sessions share this machine, so a call without it is refused rather than guessed.
@@ -197,8 +198,8 @@ the command, as in `date -d @1; date -d @2`. Each is posted to the channel and r
 as before.
 - Run the harness scripts by their full path, one script per command, exactly as `uv run {scripts}/<script>.py \
 <arguments>`: no shell variables, no `cd`, no `&&` or `;` chains. For SLOs and error budgets use \
-`uv run {scripts}/slo.py status`, which may be piped (`2>&1 | head`), as \
-kube_read.py may. Read the cluster with `uv run {scripts}/kube_read.py <verb> <arguments>` \
+`uv run {scripts}/slo.py status`. A harness script may be piped into a plain read (`2>&1 | head`), never into \
+python3 or jq. Read the cluster with `uv run {scripts}/kube_read.py <verb> <arguments>` \
 (get, describe, logs, top, events), short options written alone (`-n web`, not `-nweb`). \
 If kube_read.py cannot connect (refused, no route, unauthorised), say the cluster API is unreachable, \
 do not retry it, and carry on with the monitoring tools and metrics. If it times out, the API is slow to \
