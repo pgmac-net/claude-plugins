@@ -629,7 +629,8 @@ SHELL_SAFE = frozenset(PROGRAMS) | frozenset(
 
 def changes_directory(command: str) -> bool:
     """Whether running command may leave the shell in another directory for the next call. Fails closed: a line
-    the scanner cannot split, or one with any command word it does not know to be a separate program, may."""
+    the scanner cannot split, or one with any command word it does not know to be a separate program, may. A word
+    with '=' is an assignment, whatever its value looks like: the command it goes before is not judged here."""
     try:
         segments = split(command)
     except Refused:
@@ -638,7 +639,7 @@ def changes_directory(command: str) -> bool:
         name = words[0]
         if name.quoted or name.glob:
             return True
-        if name.text not in SHELL_SAFE and "/" not in name.text:
+        if "=" in name.text or (name.text not in SHELL_SAFE and "/" not in name.text):
             return True
     return False
 
