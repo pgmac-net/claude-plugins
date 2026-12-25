@@ -82,7 +82,6 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     limit_warnings.LimitWarningsMixin,
     SecurityMixin,
     StalledMixin,
-    images.SharingMixin,
     BusyMixin,
     MovedScriptsMixin,  # ahead of AutoApproveMixin, which calls it
     AutoApproveMixin,
@@ -157,6 +156,15 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             drawer=draw_timeline or timeline_image.draw_with_script,
             holds=self.charts_view.shows_timeline,
             redrawn=self.charts_view.update,
+        )
+        self.image_sharing = images.ImageSharing(
+            chat=self.chat,
+            scrub=scrub,
+            save=self._save,
+            say=self._say,
+            tracker_for=self._tracker_for,
+            linked=self.charts_view.update,
+            evidence_dir=settings.evidence_dir,
         )
 
     # --- lifecycle -------------------------------------------------------------
@@ -761,7 +769,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         elif isinstance(event, ToolOutput):
             if session.indicator is not None:
                 session.indicator.set_activity(THINKING)
-            await self._on_share(session, event)
+            await self.image_sharing.on_output(session, event)
             if session.question:
                 # A question has no record to follow: its output is only logged, never read for incident calls.
                 session.calls.pop(event.tool_use_id, None)
@@ -805,8 +813,6 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             self.timeline_graphic.redraw(session)
         if kind in ("open", "attach", "promote", "close") or harness.changes_charts_view(command):
             self.charts_view.update(session)
-
-    # --- shared images (ADR 0027) -------------------------------------------------
 
     def _end(self, session: Session) -> None:
         """The incident is resolved or dismissed: it takes no more alerts and no triage slot."""
