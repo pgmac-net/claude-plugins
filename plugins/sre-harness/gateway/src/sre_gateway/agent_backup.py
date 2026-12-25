@@ -9,6 +9,7 @@ says so and points at the incident's record. A question always runs on the gatew
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -18,7 +19,7 @@ from sre_gateway.agent import DriverFactory, Limit, TurnEnd
 from sre_gateway.carry_on import logged
 from sre_gateway.chat import Choice, Menu, Place, Posted
 from sre_gateway.limit_warnings import AGENT_NAMES
-from sre_gateway.models import CLAUDE_ALIASES, MAX_OPTIONS, ModelChoice
+from sre_gateway.models import CLAUDE_ALIASES, MAX_OPTIONS, ModelChoice, reset_text
 from sre_gateway.status import code
 
 if TYPE_CHECKING:
@@ -39,6 +40,8 @@ RECORD = (
     "--incident {id}`, then `uv run {scripts}/timeline.py list --incident {id}`, then "
     "`uv run {scripts}/audit.py show --incident {id}` and the audit log it names."
 )
+# Agents that cannot be asked for their account's limits but report them during a turn.
+REPORTS_IN_TURNS = frozenset({"claude-code"})
 NO_RECORD = " No incident record was opened yet, so ask in the conversation for anything you are missing."
 
 
@@ -95,6 +98,32 @@ class Agents:
     def limits_of(self, agent: str) -> dict[str, Limit]:
         """What this agent's turns reported of its account's limits."""
         return self.backup.limits if self.backup is not None and agent == self.backup.agent else self.limits
+
+    async def remaining_text(self, agent: str, whose: str = "the account") -> str:
+        """The limits of an agent's account: asked for now where that is possible, else as last heard in a turn."""
+        choice, heard, subject = self.choice_of(agent), self.limits_of(agent), f"What remains of {whose}'s usage"
+        if choice is not None and choice.reads_limits:
+            asked = await choice.limits()
+            if asked is None:
+                return f"{subject}: the limits could not be read just now."
+            limits, now = asked, None
+            lines = [f"{subject}:"]
+        elif heard:
+            limits, now = [limit for _kind, limit in sorted(heard.items())], time.time()
+            lines = [f"{subject}, as the provider last reported it:"]
+        elif agent in REPORTS_IN_TURNS:
+            return f"{subject}: not reported since the gateway started."
+        else:
+            return f"{subject}: the provider does not report it."
+        for limit in limits:
+            kind = limit.kind.replace("_", " ")
+            if now is not None and limit.resets_at and limit.resets_at <= now:
+                lines.append(f"- {kind}: has reset since it was last reported")
+                continue
+            used = "" if limit.utilization is None else f"{limit.utilization:.0%} used, "
+            resets = f", resets {reset_text(limit.resets_at)}" if limit.resets_at else ""
+            lines.append(f"- {kind}: {used}{limit.status}{resets}")
+        return "\n".join(lines)
 
     def factory_for(self, session: Session) -> DriverFactory:
         if self.backup is not None and self.agent_of(session) == self.backup.agent:

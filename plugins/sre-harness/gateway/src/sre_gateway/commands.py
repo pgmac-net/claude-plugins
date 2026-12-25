@@ -19,12 +19,26 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TypeVar
 
 from sre_gateway import cluster, github_token, harness
+from sre_gateway.agent_backup import agent_name
 from sre_gateway.carry_on import logged
 from sre_gateway.chat import Command, Place
 from sre_gateway.naming import chunks
 from sre_gateway.notices import QUESTION_TURNS
 from sre_gateway.session import SECURITY, open_sessions
-from sre_gateway.status import AgentLine, Alerts, Facts, Health, Incidents, Security, code, duration, render
+from sre_gateway.status import (
+    AgentLine,
+    Alerts,
+    Facts,
+    Health,
+    Incidents,
+    ModelLine,
+    Models,
+    Security,
+    code,
+    duration,
+    render,
+    running_on,
+)
 
 if TYPE_CHECKING:
     from sre_gateway.agent_backup import Agents
@@ -90,7 +104,8 @@ def sre_help(settings: Settings) -> str:
             "**/sre**: ask the agent, or the gateway itself",
             f"- `/sre <question>`: a read-only question, answered in a hub thread. Ends after {QUESTION_TURNS} turns "
             f"or {minutes} minutes with no message. Needs an agent session to spare.",
-            "- `/sre status`: alerts, incidents, agents and health. No agent needed; only you see it.",
+            "- `/sre status`: alerts, incidents, agents, models, provider usage and health. "
+            "No agent needed; only you see it.",
             "- `/sre status share`: the same, posted in the hub.",
             "- `/sre release <id>`: free an idle agent, by the id `/sre status` shows. Changes no incident.",
             "- `/sre help`: this.",
@@ -197,15 +212,17 @@ class GatewayStatus:  # pylint: disable=too-many-instance-attributes
             f"Approval requests open: {self.broker.open_requests}",
             f"Agent sessions in use: {self.slots.live} of {self.slots.size}",
         ]
-        model = self.chosen.shown(session)
+        model, following = self._models_of(session)
         if model:
-            lines.insert(3, f"Model: {model}")
+            lines.insert(3, f"Model: {running_on(model, following) if following else model}")
         if session.last_problem:
             lines.append(f"Last problem: {session.last_problem}")
         return "\n".join(lines)
 
     async def facts(self) -> Facts:
-        (alerts, incidents, reach) = await asyncio.gather(self._alert_facts(), self._incident_facts(), cluster.state())
+        (alerts, incidents, reach, usage) = await asyncio.gather(
+            self._alert_facts(), self._incident_facts(), cluster.state(), self._usage_texts()
+        )
         agents = [
             self._agent_line(s) for s in self.sessions.values() if s.driver is not None or s.indicator is not None
         ]
@@ -221,7 +238,47 @@ class GatewayStatus:  # pylint: disable=too-many-instance-attributes
             security=self.security_facts(),
             question_block=None if self.slots.question_room() else NO_ROOM,
             health=self._health_facts(reach),
+            models=self._model_facts(),
+            usage=usage,
         )
+
+    def _models_of(self, session: Session) -> tuple[str, str]:
+        """(the model a conversation is on, the one it moves to when the turn under way ends, if another)."""
+        chosen = self.chosen.shown(session)
+        if session.driver is None or not session.busy:
+            return chosen, ""
+        choice = self.agents.choice_of(session.driver_agent)
+        running = choice.shown(session.driver_model) if choice is not None else chosen
+        return running, chosen if chosen != running else ""
+
+    def _model_facts(self) -> Models | None:
+        """The default model and the open conversations on another, stopped ones too: their next message uses it."""
+        choice = self.agents.models
+        if choice is None:
+            return None
+        others = []
+        for session in self.sessions.values():
+            stopped = session.driver is None and session.indicator is None and not session.waiting
+            if session.question or session.conv.archived or (stopped and session.conv.ended):
+                continue
+            model, following = self._models_of(session)
+            if following or model != choice.shown(None):
+                state = "stopped" if stopped else self._state(session)[0]
+                others.append(ModelLine(session.conv.incident or session.sid, model, state, following))
+        return Models(
+            agent=agent_name(self.agents.main),
+            default=choice.shown(None) if choice.default else "",
+            fallbacks=[choice.shown(model) for model in choice.fallbacks],
+            others=others,
+        )
+
+    async def _usage_texts(self) -> list[str]:
+        """What remains of each account's usage. Each read has its own time limit and never raises."""
+        agents, backup = self.agents, self.agents.backup
+        if agents.models is None:
+            return []
+        names = [agents.main] + ([backup.agent] if backup is not None and not backup.problem else [])
+        return list(await asyncio.gather(*(agents.remaining_text(name, agent_name(name)) for name in names)))
 
     async def _alert_facts(self) -> Alerts | None:
         if self.runner is None:
@@ -273,6 +330,7 @@ class GatewayStatus:  # pylint: disable=too-many-instance-attributes
         if state == "idle" and seconds is not None:
             limit = self.settings.question_idle_seconds if session.question else self.settings.idle_seconds
             parks = datetime.fromtimestamp(time.time() + max(0, limit - seconds), UTC)
+        model, following = self._models_of(session)
         return AgentLine(
             id=session.conv.incident or session.sid,
             what=self._what(session),
@@ -281,7 +339,8 @@ class GatewayStatus:  # pylint: disable=too-many-instance-attributes
             parks_at=parks,
             releasable=self.release_problem(session) is None,
             reclaimable=session in self.slots.reclaimable(for_question=False),
-            model=self.chosen.shown(session),
+            model=model,
+            next_model=following,
         )
 
     def _quiet_projects(self) -> list[str]:
@@ -296,7 +355,11 @@ class GatewayStatus:  # pylint: disable=too-many-instance-attributes
         return found
 
     def _quiet_lines(self) -> list[AgentLine]:
-        return [AgentLine("", f"security triage of {project}", "working") for project in self._quiet_projects()]
+        # They always run on the gateway's own agent and its default model.
+        model = self.agents.models.shown(None) if self.agents.models is not None else ""
+        return [
+            AgentLine("", f"security triage of {project}", "working", model=model) for project in self._quiet_projects()
+        ]
 
     def security_facts(self) -> Security | None:
         desk = self.security
@@ -405,7 +468,7 @@ class Commands:
         return incident_help(self.status.runner is not None, self.status.security is not None)
 
     async def _status_command(self, command: Command, share: bool) -> None:
-        text = render(await self.status.facts())
+        text = render(await self.status.facts(), shared=share)
         if not share:
             await self.answer(command, text)
             return

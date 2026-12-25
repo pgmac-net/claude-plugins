@@ -7,6 +7,7 @@ flattened to one line and loses the characters that could format or link.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -20,6 +21,7 @@ Summary = harness.incident_summary.Summary
 
 ALERT_LINES = 10
 INCIDENT_LINES = 15
+MODEL_LINES = 15
 ERROR_LIMIT = 200
 KINDS = {
     "incident": "Incident",
@@ -69,6 +71,27 @@ class AgentLine:
     releasable: bool = False
     reclaimable: bool = False
     model: str = ""  # the model it runs on (homelabia#657); empty when not known
+    next_model: str = ""  # the model it moves to when its turn ends, if another was chosen meanwhile
+
+
+@dataclass
+class ModelLine:
+    """An open conversation that is not simply on the gateway's default model (homelabia#724)."""
+
+    id: str
+    model: str
+    state: str  # as an agent's, or stopped: its next message starts it on this model
+    next_model: str = ""
+
+
+@dataclass
+class Models:
+    """The gateway's default model, empty for its agent's own; its fallbacks; who runs on another."""
+
+    agent: str
+    default: str
+    fallbacks: list[str] = field(default_factory=list)
+    others: list[ModelLine] = field(default_factory=list)
 
 
 @dataclass
@@ -105,6 +128,9 @@ class Facts:  # pylint: disable=too-many-instance-attributes
     security: Security | None
     question_block: str | None
     health: Health
+    models: Models | None = None
+    # What remains of each account's usage, one text for each agent.
+    usage: list[str] = field(default_factory=list)
 
 
 def duration(seconds: float) -> str:
@@ -128,6 +154,11 @@ def plain(text: str) -> str:
 def code(text: str) -> str:
     """Text from elsewhere in a code span it cannot leave."""
     return f"`{' '.join(text.replace('`', chr(39)).split())}`"
+
+
+def running_on(model: str, next_model: str) -> str:
+    """The model something runs on, and the one it moves to if another was chosen during its turn."""
+    return f"{code(model)} now, {code(next_model)} from its next turn" if next_model else code(model)
 
 
 def count(number: int, word: str) -> str:
@@ -281,7 +312,7 @@ class _Writer:
     def _agent(line: AgentLine) -> str:
         name = f"{code(line.id)} {plain(line.what)}" if line.id else plain(line.what)
         spent = "" if line.seconds is None else f" for {duration(line.seconds)}"
-        model = f", on {code(line.model)}" if line.model else ""
+        model = f", on {running_on(line.model, line.next_model)}" if line.model else ""
         return f"- {name}: {AGENT_WORDS.get(line.state, line.state)}{spent}{model}"
 
     def _hints(self, line: AgentLine) -> str | None:
@@ -319,6 +350,35 @@ class _Writer:
                 lines += ["To free an agent:", *(f"- {hint}" for hint in hints)]
         return lines
 
+    def models(self, shown: str | None) -> list[str]:
+        """The models in use. 'shown' is the rest of a shared page: a conversation it does not name is only counted."""
+        section = self.facts.models
+        if section is None:
+            return []
+        default = f"{code(section.default)} ({section.agent})" if section.default else f"{section.agent}'s own"
+        others = section.others
+        rest = " and every conversation not listed here" if others else " and every conversation"
+        lines = ["### Models", f"Default: {default}, for questions, security triages{rest}"]
+        if section.fallbacks:
+            lines.append(f"Failover order: {', '.join(code(model) for model in section.fallbacks)}")
+        if not others:
+            return lines
+        named = others if shown is None else [line for line in others if _names(shown, line.id)]
+        lines.append("Not on the default:")
+        for line in named[:MODEL_LINES]:
+            state = AGENT_WORDS.get(line.state, line.state)
+            lines.append(f"- {code(line.id)}: {running_on(line.model, line.next_model)}, {state}")
+        if len(named) > MODEL_LINES:
+            lines.append(f"- +{len(named) - MODEL_LINES} more")
+        if len(named) < len(others):
+            hidden = count(len(others) - len(named), "conversation")
+            lines.append(f"- {hidden} not named in a shared status")
+        return lines
+
+    def usage(self) -> list[str]:
+        texts = self.facts.usage
+        return ["### Provider usage", *(line for text in texts for line in text.splitlines())] if texts else []
+
     def health(self) -> list[str]:
         health, none = self.facts.health, "none since restart"
         lines = ["### Health", f"Gateway {health.version}, up {duration(health.uptime)}"]
@@ -333,9 +393,15 @@ class _Writer:
         return lines
 
 
-def render(facts: Facts) -> str:
-    """The whole status as Markdown, headline first."""
+def _names(text: str, wanted: str) -> bool:
+    return re.search(rf"(?<![\w-]){re.escape(wanted)}(?![\w-])", text) is not None
+
+
+def render(facts: Facts, shared: bool = False) -> str:
+    """The whole status as Markdown, headline first. A shared one is read by the whole hub."""
     writer = _Writer(facts)
     parts = [[writer.headline()], writer.alerts(), writer.incidents(), writer.security()]
     parts += [writer.agents(), writer.health()]
+    elsewhere = "\n".join(line for part in parts for line in part) if shared else None
+    parts[-1:-1] = [writer.models(elsewhere), writer.usage()]
     return "\n\n".join(_joined(part) for part in parts if part)
