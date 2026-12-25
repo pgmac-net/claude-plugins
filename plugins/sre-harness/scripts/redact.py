@@ -13,6 +13,7 @@ import re
 from collections import Counter
 from typing import Any
 
+LOGIN = "user:password argument"
 # Every pattern is linear: bounded repeats, no nested or lazy quantifiers over long spans.
 # A pattern with a group redacts only the group, so the shape of the command survives.
 SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -48,9 +49,11 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     (
-        "user:password argument",
+        LOGIN,
         re.compile(
             r"(?<![A-Za-z0-9-])(?:-u|--user)\s{1,4}"
+            # Not a date format (homelabia#719): in "date -u '+%H:%M'" it starts with "+" and has a "%" before the ":".
+            r"(?![\"']?\+[^:\"']{0,64}%[A-Za-z])"
             r"(?:'[^:']{1,255}:([^']{1,4096})'|\"[^:\"]{1,255}:([^\"]{1,4096})\"|[^\s:\"']{1,255}:([^\s\"']{1,4096}))"
         ),
     ),
@@ -62,6 +65,12 @@ MIN_ENV_SECRET_LENGTH = 8
 MAX_STRING = 2000
 _MARK = "\x00"
 _PARKED = re.compile("\x00(\\d+)\x00")
+# A replacement as redact_text writes it: one of its own labels, or an environment variable's name.
+_REPLACED = re.compile(
+    r"\[REDACTED:(?:env [A-Za-z_][A-Za-z0-9_]{0,255}|"
+    + "|".join(re.escape(label) for label, _ in SECRET_PATTERNS)
+    + r")\]"
+)
 # Nothing longer than this is ever scanned: the rest is dropped before any pattern runs.
 MAX_SCAN = 8000
 # Fields that hold file content or free text. They are recorded as size and hash, never as text.
@@ -164,5 +173,20 @@ def redact(node: Any, env_values: dict[str, str] | None = None) -> Any:
 
 
 def find_secrets_in_text(text: str) -> list[str]:
-    """Labels of every secret shape still present in a string. Used as a last check before a log is published."""
-    return [label for label, pattern in SECRET_PATTERNS if pattern.search(text[: MAX_SCAN * 8])]
+    """Labels of every secret shape still present in a string. Used as a last check before a log is published.
+
+    A login whose whole password is a replacement is not one; anything left beside the replacement still counts.
+    """
+    text = text[: MAX_SCAN * 8]
+    marked = _REPLACED.sub(_MARK, text)
+    # For the other patterns the space ends the match, so a replacement never looks like a value.
+    plain = text.replace("[REDACTED:", "[R ")
+    found = []
+    for label, pattern in SECRET_PATTERNS:
+        if label == LOGIN:
+            matches = pattern.finditer(marked)
+            if any(next(filter(None, match.groups())) != _MARK for match in matches):
+                found.append(label)
+        elif pattern.search(plain):
+            found.append(label)
+    return found

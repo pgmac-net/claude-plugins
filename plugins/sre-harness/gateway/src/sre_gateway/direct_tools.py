@@ -50,8 +50,15 @@ def builtin_specs(plugin_root: Path) -> list[dict[str, Any]]:
             "Run one bash command in the site working directory.",
             {
                 "type": "object",
-                "properties": {"command": {"type": "string", "description": "The command to run."}},
-                "required": ["command"],
+                "properties": {
+                    "command": {"type": "string", "description": "The command to run."},
+                    # The approval broker refuses a command that comes without one (homelabia#719).
+                    "description": {
+                        "type": "string",
+                        "description": "One sentence for the approver: what this command is for and what it changes.",
+                    },
+                },
+                "required": ["command", "description"],
                 "additionalProperties": False,
             },
         ),
