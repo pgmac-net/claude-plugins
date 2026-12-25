@@ -12,6 +12,7 @@ from fakes import FakeChat, settle
 from sre_gateway import harness, timeline_image
 from sre_gateway.agent import ToolCall, ToolOutput
 from sre_gateway.chat import Incoming
+from sre_gateway.session import Session
 from sre_gateway.store import Conversation
 from test_gateway import OWNER, make, open_events, start_incident, write_incident  # pylint: disable=wrong-import-order
 
@@ -218,6 +219,27 @@ def test_which_commands_redraw():
     assert not redraw("uv run /p/scripts/incident.py set --severity P1")
     assert not redraw("uv run /p/scripts/timeline.py add --type update --text 'milestone soon'")
     assert not redraw("echo incident.py set --phase Diagnosing")
+
+
+async def test_a_redraw_reports_its_problem_and_always_hands_on_to_the_canvas(state, entries):
+    del entries
+    incident_file(state)
+
+    async def broken(_model):
+        raise timeline_image.DrawFailed("drawing exited 2")
+
+    handed_on = []
+    view = graphic(FakeChat(), Drawn(), redrawn=handed_on.append)
+    session = Session(conv())
+    view.redraw(session)
+    await asyncio.gather(*list(view.tasks))
+    assert session.last_problem is None and handed_on == [session]
+    view.drawer = broken
+    view.redraw(session)
+    await asyncio.gather(*list(view.tasks))
+    assert "DrawFailed" in session.last_problem and handed_on == [session, session]
+    view.redraw(Session(conv(archived=True)))
+    assert not view.tasks and len(handed_on) == 2, "nothing is drawn where the graphic does not apply"
 
 
 # --- the gateway's triggers ------------------------------------------------------------------------
