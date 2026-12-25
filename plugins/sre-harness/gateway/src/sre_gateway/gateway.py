@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import re
 import secrets
@@ -43,7 +44,7 @@ from sre_gateway.approvals import ApprovalBroker, Recorder
 from sre_gateway.auto_approve import AutoApprove
 from sre_gateway.carry_on import link_to, logged, name_of, noted
 from sre_gateway.chat import ChatAdapter, Click, Command, Incoming, NameTaken, Pick, Place, Posted
-from sre_gateway.commands import CommandsMixin, Vitals
+from sre_gateway.commands import Commands, GatewayStatus, Vitals, answer_command
 from sre_gateway.indicator import THINKING, IndicatedChat, activity_for
 from sre_gateway.model_choice import ChosenModels, Failover, ModelCommands, ModelRecorder
 from sre_gateway.models import ModelChoice
@@ -60,6 +61,7 @@ from sre_gateway.permissions import Permissions
 from sre_gateway.runner import Alert, Runner
 from sre_gateway.security import NO_CONVERSATION, SECURITY, SecurityDesk, SecurityMixin
 from sre_gateway.session import CHAT, QUESTION, TRIAGE, Session, Settings
+from sre_gateway.slots import Slots
 from sre_gateway.stalled import StalledTriage
 from sre_gateway.store import Conversation, Store
 from sre_gateway.tracker import Tracker
@@ -82,7 +84,6 @@ PolicyRecorder = Callable[[PolicyChange], None]
 
 
 class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
-    CommandsMixin,
     SecurityMixin,
 ):  # pylint: disable=too-many-instance-attributes
     def __init__(  # noqa: PLR0913  # pylint: disable=too-many-arguments,too-many-locals
@@ -115,8 +116,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         self._record_policy = record_policy
         self._scrub = scrub
         self._pollers: list[asyncio.Task] = []
-        self._source_failing = False
-        self.vitals = Vitals.new()
+        self.vitals = Vitals(time.time(), scrub)
         self.sessions: dict[str, Session] = {}
         self._stopping = False
         self.limit_watch = limit_warnings.LimitWatch(
@@ -144,12 +144,10 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             changed=self.busy_file.publish,
         )
         self.store = Store(settings.state_dir / "conversations.json")
-        self._slots = asyncio.Semaphore(settings.max_sessions)
-        self._live = 0
+        self.slots = Slots(settings.max_sessions, self.sessions)
         self._archiver: asyncio.Task | None = None
         self._busy_task: asyncio.Task | None = None
-        # Sessions waiting for a free agent slot, and the threads of questions that have ended.
-        self._waiting = 0
+        # The threads of questions that have ended.
         self._ended_questions: dict[str, None] = {}
         self._env_values = env_values or {}
         self.charts_view = charts_view.ChartsView(
@@ -188,6 +186,8 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             run_turn=self._turn,
             start=self._start_with_retries,
         )
+        # Answers a command so that only the asker sees it.
+        answer = functools.partial(answer_command, self.chat, scrub)
         self.model_commands = ModelCommands(
             self.chat,
             self.sessions,
@@ -198,7 +198,31 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             scrub=scrub,
             say=self._say,
             name=self._name,
-            answer=self._answer,
+            answer=answer,
+        )
+        self.status = GatewayStatus(
+            settings,
+            self.sessions,
+            self.slots,
+            self.vitals,
+            self.broker,
+            self.agents,
+            self.chosen_models,
+            tracker,
+            runner,
+            security,
+            open_sessions=self._open_sessions,
+            security_busy=self._security_busy,
+        )
+        self.commands = Commands(
+            settings,
+            self.sessions,
+            self.status,
+            self.model_commands,
+            answer=answer,
+            name=self._name,
+            say=self._say,
+            release=self._release,
         )
         self.auto_approve = AutoApprove(settings.read_only, record, self._log_question, self._say)
         self.permissions = Permissions(
@@ -256,7 +280,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
     # --- chat events -------------------------------------------------------------
 
     async def on_command(self, command: Command) -> None:
-        if await self.own_command(command):
+        if await self.commands.own(command):
             return
         if command.name == "sre":
             await self._start_question(command)
@@ -373,7 +397,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         reads = reads or []
         text = message.text.strip()
         if not reads and text.lower() in STATUS_WORDS:
-            await self.chat.post(session.place, self.status(session))
+            await self.chat.post(session.place, self.status.of(session))
             return
         name = await self._name(message.user)
         if session.conv.incident:
@@ -399,7 +423,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             await self.chat.tell(where, command.user, "Only listed responders can ask the agent.")
             return
         text = command.text.strip()
-        if not self._question_room():
+        if not self.slots.question_room():
             await self.chat.tell(where, command.user, QUESTION_BUSY)
             return
         qlog = questions.QuestionLog(self.settings.state_dir / "questions", questions.new_id(), self._env_values)
@@ -424,30 +448,9 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         session.qlog = qlog
         await session.queue.put(prompts.question_message(name, text))
 
-    def _question_room(self) -> bool:
-        """Whether a question may take an agent session: only if one is still left for incident work.
-
-        An ended incident's idle agent does not count: a question may reclaim it.
-        """
-        busy = self._live - len(self._reclaimable(for_question=True))
-        return busy + self._waiting + 1 < self.settings.max_sessions
-
-    def _reclaimable(self, for_question: bool) -> list[Session]:
-        """Idle agents that hold a slot without doing work, in the order they are reclaimed.
-
-        Ended incidents first (their work is done), then, unless a question is asking, idle
-        security triages (they can wait) and idle questions (a person may still be asking);
-        the longest idle first within each.
-        """
-        idle = [s for s in self.sessions.values() if s.driver is not None and not s.busy]
-        ended = [s for s in idle if s.conv.ended and not s.question]
-        asked = [] if for_question else [s for s in idle if s.question]
-        security = [] if for_question else [s for s in idle if s.conv.origin == SECURITY and not s.conv.ended]
-        return [s for group in (ended, security, asked) for s in sorted(group, key=lambda s: s.idle_since)]
-
     async def _reclaim(self, for_question: bool) -> bool:
         """Stop one reclaimable agent so other work can take its slot. False if there was none."""
-        found = self._reclaimable(for_question)
+        found = self.slots.reclaimable(for_question)
         if not found:
             return False
         await self._release(found[0])
@@ -598,12 +601,12 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             selection = await self.runner.poll(starting=not self._open_sessions(drill=False))
         except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
             log.exception("polling the alert source failed")
-            if not self._source_failing:
-                self._source_failing = True
+            if not self.vitals.source_failing:
+                self.vitals.source_failing = True
                 await self._announce(f"The alert source could not be read ({type(exc).__name__}); triage is paused.")
             return
-        if self._source_failing:
-            self._source_failing = False
+        if self.vitals.source_failing:
+            self.vitals.source_failing = False
             await self._announce("The alert source is readable again; triage resumes.")
         await self.on_alerts(selection.start)
 
@@ -667,7 +670,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             if session.question:
                 await self._after_question_turn(session)
             await self._after_security_turn(session)
-            if self._waiting and session.driver is not None and (session.question or session.conv.ended):
+            if self.slots.waiting and session.driver is not None and (session.question or session.conv.ended):
                 # Work is waiting for a slot this session holds without needing it.
                 await self._release(session)
             if session.release_after_turn:
@@ -712,24 +715,24 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             return False
         if session.question:
             # A question never waits: a slot left free, or one an ended incident holds idle, or none.
-            if self._question_room() and self._slots.locked():
+            if self.slots.question_room() and self.slots.full:
                 await self._reclaim(for_question=True)
-            if not self._question_room() or self._slots.locked():
+            if not self.slots.question_room() or self.slots.full:
                 await self.chat.post(session.place, QUESTION_BUSY)
                 return False
-        elif self._slots.locked():
+        elif self.slots.full:
             # Incident work never waits behind an agent that is only sitting idle.
             await self._reclaim(for_question=False)
-            if self._slots.locked():
+            if self.slots.full:
                 await self.chat.post(
                     session.place, "All agent sessions are in use; this one starts as soon as one is free."
                 )
-        self._waiting += 1
+        self.slots.waiting += 1
         session.waiting = True
         try:
-            await self._slots.acquire()
+            await self.slots.take()
         finally:
-            self._waiting -= 1
+            self.slots.waiting -= 1
             session.waiting = False
         self.takeover.start_afresh(session)
         self.moved_scripts.note(session)
@@ -748,9 +751,9 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             await driver.start(session.conv.session_id)
         except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
             log.exception("the agent did not start")
-            self._slots.release()
+            self.slots.give_back()
             session.last_problem = f"the agent did not start: {type(exc).__name__}"
-            self.note_turn(session.last_problem)
+            self.vitals.note_turn(session.last_problem)
             await self.chat.post(session.place, self._scrub(f"The agent did not start: {type(exc).__name__}: {exc}"))
             return False
         session.driver, session.driver_model, session.driver_agent = driver, model, agent
@@ -761,7 +764,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         session.conv.remember_session(driver.session_id, session.driver_agent)
         self._save()
         session.idle_since = time.monotonic()
-        self._live += 1
+        self.slots.started()
         self.limit_watch.check(session)
         return True
 
@@ -771,8 +774,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             return
         session.conv.remember_session(driver.session_id, session.driver_agent)
         await driver.stop()
-        self._live -= 1
-        self._slots.release()
+        self.slots.stopped()
         self._save()
 
     async def _turn(self, session: Session, message: str) -> None:
@@ -795,7 +797,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
             session.last_text = await self._say(session.place, event.text)
         elif isinstance(event, Notice):
             session.last_problem, session.noticed = event.text, True
-            self.note_turn(event.text)
+            self.vitals.note_turn(event.text)
             await self._say(session.place, event.text)
         elif isinstance(event, ToolCall):
             self._note_security_tool(session)
@@ -822,7 +824,7 @@ class Gateway(  # pylint: disable=too-many-ancestors  # one mixin per concern
         elif isinstance(event, TurnEnd):
             session.conv.remember_session(event.session_id, session.driver_agent)
             self.chosen_models.note_usage(session, event)
-            self.note_end(session, event.error)
+            self.vitals.note_end(session, event.error)
             if event.error:
                 session.last_problem = event.error
                 await self._say(session.place, f"The agent stopped: {event.error}")

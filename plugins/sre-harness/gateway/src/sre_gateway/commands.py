@@ -13,10 +13,10 @@ import contextlib
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 from sre_gateway import cluster, github_token, harness
 from sre_gateway.carry_on import logged
@@ -27,7 +27,16 @@ from sre_gateway.security import SECURITY
 from sre_gateway.status import AgentLine, Alerts, Facts, Health, Incidents, Security, code, duration, render
 
 if TYPE_CHECKING:
-    from sre_gateway.gateway import Session, Settings
+    from sre_gateway.agent_backup import Agents
+    from sre_gateway.approvals import ApprovalBroker
+    from sre_gateway.chat import ChatAdapter, Posted
+    from sre_gateway.indicator import IndicatedChat
+    from sre_gateway.model_choice import ChosenModels, ModelCommands
+    from sre_gateway.runner import Runner
+    from sre_gateway.security import SecurityDesk
+    from sre_gateway.session import Session, Settings
+    from sre_gateway.slots import Slots
+    from sre_gateway.tracker import Tracker
 
 log = logging.getLogger(__name__)
 
@@ -45,21 +54,31 @@ ANSWER_CHUNK, ANSWER_PARTS = 10_000, 4
 
 @dataclass
 class Vitals:
-    """What the gateway has seen of its agents since it started."""
+    """What the gateway has seen of its agents and its alert source since it started."""
 
     started: float
+    scrub: Callable[[str], str]
     last_ok: float | None = None
     last_error: tuple[float, str] | None = None
     issued: int = 0
-
-    @classmethod
-    def new(cls) -> Vitals:
-        return cls(time.time())
+    source_failing: bool = False
 
     def next_id(self) -> str:
         """A short id for a conversation, never given to another one while the gateway runs."""
         self.issued += 1
         return f"a{self.issued}"
+
+    def note_turn(self, error: str | None) -> None:
+        """Remember how an agent's latest turn went, for status: finished, or the error that stopped it."""
+        if error is None:
+            self.last_ok = time.time()
+        else:
+            self.last_error = (time.time(), self.scrub(error))
+
+    def note_end(self, session: Session, error: str | None) -> None:
+        """A turn ended. One whose agent reported a problem did not finish, even if it ended without an error."""
+        if error or not session.noticed:
+            self.note_turn(error)
 
 
 def sre_help(settings: Settings) -> str:
@@ -114,56 +133,50 @@ async def _attempt(name: str, work: Awaitable[T]) -> tuple[T | None, str | None]
         return None, type(exc).__name__
 
 
-class CommandsMixin:
-    """Mixed into Gateway, which owns the chat, the slots and the sessions."""
+async def answer_command(
+    chat: ChatAdapter | IndicatedChat, scrub: Callable[[str], str], command: Command, text: str
+) -> None:
+    """Say something only the asker sees: through the command itself where the platform can, else in the channel.
+
+    Only the command's own response reaches a channel the gateway is not in.
+    """
+    for part in chunks(scrub(text), ANSWER_CHUNK)[:ANSWER_PARTS]:
+        if command.answer is not None:
+            with logged(log, "could not answer a command directly", logging.WARNING):
+                await command.answer(part)
+                continue
+        with contextlib.suppress(Exception):
+            await chat.tell(Place(command.channel), command.user, part)
+
+
+def _readable(enabled: bool, failing: bool, last_read: float | None) -> str:
+    if not enabled:
+        return "not polled (disabled)"
+    if failing:
+        return "could not be read at the last poll"
+    return "readable at the last poll" if last_read else "not polled yet"
+
+
+@dataclass(frozen=True)
+class GatewayStatus:  # pylint: disable=too-many-instance-attributes
+    """What the gateway knows of itself: its agents, alerts, incidents and sources."""
 
     settings: Settings
-    sessions: dict[str, Session]
+    sessions: Mapping[str, Session]
+    slots: Slots
     vitals: Vitals
-    _live: int
-    _waiting: int
+    broker: ApprovalBroker
+    agents: Agents
+    chosen: ChosenModels
+    tracker: Tracker
+    runner: Runner | None
+    security: SecurityDesk | None
+    # Conversations whose incident is still being worked, real or drill.
+    open_sessions: Callable[..., list[Session]]
+    # What holds a security triage back now, and the outage if that is what it is.
+    security_busy: Callable[[], tuple[str, Session | None] | None]
 
-    async def own_command(self, command: Command) -> bool:
-        """Whether this command is the gateway's own to answer, and if so, answer it."""
-        if command.name not in ("sre", "incident"):
-            return False
-        text = " ".join(command.text.split())
-        if text.lower() in ("", "help"):
-            await self._answer(command, self._help(command.name))
-            return True
-        if await self.model_commands.command(command, text):
-            return True
-        status = STATUS.fullmatch(text)
-        release = RELEASE.fullmatch(text) if command.name == "sre" else None
-        if not status and not release:
-            return False
-        if command.user not in self.settings.responders:
-            await self._answer(command, RESPONDERS_ONLY)
-        elif release:
-            await self._answer(command, await self._release_by_id(command.user, release.group(1)))
-        else:
-            await self._status_command(command, share=bool(status and status.group(1)))
-        return True
-
-    async def _answer(self, command: Command, text: str) -> None:
-        """Say something only the asker sees: through the command itself where the platform can, else in the channel.
-
-        Only the command's own response reaches a channel the gateway is not in.
-        """
-        for part in chunks(self._scrub(text), ANSWER_CHUNK)[:ANSWER_PARTS]:
-            if command.answer is not None:
-                with logged(log, "could not answer a command directly", logging.WARNING):
-                    await command.answer(part)
-                    continue
-            with contextlib.suppress(Exception):
-                await self.chat.tell(Place(command.channel), command.user, part)
-
-    def _help(self, name: str) -> str:
-        if name == "sre":
-            return sre_help(self.settings)
-        return incident_help(self.runner is not None, self.security is not None)
-
-    def status(self, session: Session) -> str:
+    def of(self, session: Session) -> str:
         conv = session.conv
         if session.busy:
             agent = "working"
@@ -181,27 +194,16 @@ class CommandsMixin:
             f"Started by: {'the alert source' if conv.auto else 'a responder'}; policy: {conv.policy}",
             f"Agent: {agent}; messages queued: {session.queue.qsize()}",
             f"Approval requests open: {self.broker.open_requests}",
-            f"Agent sessions in use: {self._live} of {self.settings.max_sessions}",
+            f"Agent sessions in use: {self.slots.live} of {self.slots.size}",
         ]
-        model = self.chosen_models.shown(session)
+        model = self.chosen.shown(session)
         if model:
             lines.insert(3, f"Model: {model}")
         if session.last_problem:
             lines.append(f"Last problem: {session.last_problem}")
         return "\n".join(lines)
 
-    # --- status ------------------------------------------------------------------------
-
-    async def _status_command(self, command: Command, share: bool) -> None:
-        text = render(await self._facts())
-        if not share:
-            await self._answer(command, text)
-            return
-        name = await self._name(command.user)
-        posted = await self._say(Place(self.settings.hub), f"{name} shared the status.\n\n{text}")
-        await self._answer(command, "Shared in the hub." if posted else "The status could not be posted in the hub.")
-
-    async def _facts(self) -> Facts:
+    async def facts(self) -> Facts:
         (alerts, incidents, reach) = await asyncio.gather(self._alert_facts(), self._incident_facts(), cluster.state())
         agents = [
             self._agent_line(s) for s in self.sessions.values() if s.driver is not None or s.indicator is not None
@@ -209,14 +211,14 @@ class CommandsMixin:
         return Facts(
             now=datetime.now(UTC),
             timezone=self.settings.timezone,
-            max_sessions=self.settings.max_sessions,
-            live=self._live,
-            waiting=self._waiting,
+            max_sessions=self.slots.size,
+            live=self.slots.live,
+            waiting=self.slots.waiting,
             agents=agents + self._quiet_lines(),
             alerts=alerts,
             incidents=incidents,
-            security=self._security_facts(),
-            question_block=None if self._question_room() else NO_ROOM,
+            security=self.security_facts(),
+            question_block=None if self.slots.question_room() else NO_ROOM,
             health=self._health_facts(reach),
         )
 
@@ -224,7 +226,7 @@ class CommandsMixin:
         if self.runner is None:
             return None
         last_read = self.runner.last_read
-        work = self.runner.overview(starting=not self._open_sessions(drill=False))
+        work = self.runner.overview(starting=not self.open_sessions(drill=False))
         found, error = await _attempt("alert source", work)
         if found is None:
             return Alerts(None, {}, error, last_read)
@@ -277,8 +279,8 @@ class CommandsMixin:
             seconds=seconds,
             parks_at=parks,
             releasable=self.release_problem(session) is None,
-            reclaimable=session in self._reclaimable(for_question=False),
-            model=self.chosen_models.shown(session),
+            reclaimable=session in self.slots.reclaimable(for_question=False),
+            model=self.chosen.shown(session),
         )
 
     def _quiet_projects(self) -> list[str]:
@@ -295,14 +297,14 @@ class CommandsMixin:
     def _quiet_lines(self) -> list[AgentLine]:
         return [AgentLine("", f"security triage of {project}", "working") for project in self._quiet_projects()]
 
-    def _security_facts(self) -> Security | None:
+    def security_facts(self) -> Security | None:
         desk = self.security
         if desk is None:
             return None
         running = [s.conv.project for s in self.sessions.values() if s.conv.triage_token in desk.running]
-        busy = self._security_busy()
+        busy = self.security_busy()
         paused = desk.paused_text()
-        room = None if self._question_room() else NO_ROOM
+        room = None if self.slots.question_room() else NO_ROOM
         return Security(
             enabled=bool(desk.config["enabled"]),
             cap=int(desk.config["daily_sessions"]),
@@ -324,7 +326,7 @@ class CommandsMixin:
         sources = {}
         if self.runner is not None:
             enabled = self.runner.settings.enabled
-            sources["Alert source"] = _readable(enabled, self._source_failing, self.runner.last_read)
+            sources["Alert source"] = _readable(enabled, self.vitals.source_failing, self.runner.last_read)
         if self.security is not None:
             enabled = bool(self.security.config["enabled"])
             sources["Security source"] = _readable(enabled, self.security.failing, self.security.last_read)
@@ -342,20 +344,6 @@ class CommandsMixin:
             last_error=self.vitals.last_error,
         )
 
-    def note_turn(self, error: str | None) -> None:
-        """Remember how an agent's latest turn went, for status: finished, or the error that stopped it."""
-        if error is None:
-            self.vitals.last_ok = time.time()
-        else:
-            self.vitals.last_error = (time.time(), self._scrub(error))
-
-    def note_end(self, session: Session, error: str | None) -> None:
-        """A turn ended. One whose agent reported a problem did not finish, even if it ended without an error."""
-        if error or not session.noticed:
-            self.note_turn(error)
-
-    # --- release -------------------------------------------------------------------------
-
     def release_problem(self, session: Session) -> str | None:
         """Why this session's agent may not be released now, or None. Only an agent doing nothing may be."""
         if session.driver is None and session.indicator is None:
@@ -371,9 +359,61 @@ class CommandsMixin:
             return "a message is waiting for its agent"
         return None
 
+
+@dataclass(frozen=True)
+class Commands:
+    """Answers the commands that need no agent."""
+
+    settings: Settings
+    sessions: Mapping[str, Session]
+    status: GatewayStatus
+    model_commands: ModelCommands
+    answer: Callable[[Command, str], Awaitable[None]]
+    # A person's name in the chat.
+    name: Callable[[str], Awaitable[str]]
+    say: Callable[[Place, str], Awaitable[Posted | None]]
+    # Frees a session's slot: a question ends, an incident's agent is parked.
+    release: Callable[[Session, str, str], Awaitable[None]]
+
+    async def own(self, command: Command) -> bool:
+        """Whether this command is the gateway's own to answer, and if so, answer it."""
+        if command.name not in ("sre", "incident"):
+            return False
+        text = " ".join(command.text.split())
+        if text.lower() in ("", "help"):
+            await self.answer(command, self._help(command.name))
+            return True
+        if await self.model_commands.command(command, text):
+            return True
+        status = STATUS.fullmatch(text)
+        release = RELEASE.fullmatch(text) if command.name == "sre" else None
+        if not status and not release:
+            return False
+        if command.user not in self.settings.responders:
+            await self.answer(command, RESPONDERS_ONLY)
+        elif release:
+            await self.answer(command, await self._release_by_id(command.user, release.group(1)))
+        else:
+            await self._status_command(command, share=bool(status and status.group(1)))
+        return True
+
+    def _help(self, name: str) -> str:
+        if name == "sre":
+            return sre_help(self.settings)
+        return incident_help(self.status.runner is not None, self.status.security is not None)
+
+    async def _status_command(self, command: Command, share: bool) -> None:
+        text = render(await self.status.facts())
+        if not share:
+            await self.answer(command, text)
+            return
+        name = await self.name(command.user)
+        posted = await self.say(Place(self.settings.hub), f"{name} shared the status.\n\n{text}")
+        await self.answer(command, "Shared in the hub." if posted else "The status could not be posted in the hub.")
+
     async def _release_by_id(self, user: str, wanted: str) -> str:
         """Free one idle agent's slot. Its conversation keeps its session; a question ends."""
-        name = await self._name(user)
+        name = await self.name(user)
         # No await from here until the release itself: what is checked is what is released.
         matches = [
             s for s in self.sessions.values() if wanted.lower() in (s.sid.lower(), (s.conv.incident or "").lower())
@@ -384,38 +424,9 @@ class CommandsMixin:
             return f"No conversation has the id {code(wanted[:80])}. Agents in use: {known}"
         session = next((s for s in matches if s.driver is not None), matches[0])
         label = code(session.conv.incident or session.sid)
-        problem = self.release_problem(session)
+        problem = self.status.release_problem(session)
         if problem is not None:
             return f"{label} was not released: {problem}."
         log.info("agent of %s released by %s", session.conv.incident or session.sid, user)
-        await self._release(
-            session, (QUESTION_RELEASED if session.question else RELEASED).format(name=name), "released"
-        )
-        return f"{label} released: {self._live} of {self.settings.max_sessions} agents in use."
-
-    if TYPE_CHECKING:
-        # Provided by Gateway and its other mixins.
-        _scrub: Callable[[str], str]
-        chat: Any
-        tracker: Any
-        runner: Any
-        security: Any
-        broker: Any
-        _source_failing: bool
-        _name: Callable[[str], Awaitable[str]]
-        _say: Callable[[Place, str], Awaitable[Any]]
-        _release: Callable[..., Awaitable[None]]
-        _question_room: Callable[[], bool]
-        _open_sessions: Callable[..., list[Session]]
-        _reclaimable: Callable[..., list[Session]]
-        _security_busy: Callable[[], Any]
-        model_command: Callable[[Command, str], Awaitable[bool]]
-        model_shown: Callable[[Session], str]
-
-
-def _readable(enabled: bool, failing: bool, last_read: float | None) -> str:
-    if not enabled:
-        return "not polled (disabled)"
-    if failing:
-        return "could not be read at the last poll"
-    return "readable at the last poll" if last_read else "not polled yet"
+        await self.release(session, (QUESTION_RELEASED if session.question else RELEASED).format(name=name), "released")
+        return f"{label} released: {self.status.slots.live} of {self.status.slots.size} agents in use."

@@ -29,6 +29,7 @@ from sre_gateway.tracker import PrivateOnly, Tracker
 
 if TYPE_CHECKING:
     from sre_gateway.gateway import Session
+    from sre_gateway.slots import Slots
 
 log = logging.getLogger(__name__)
 
@@ -324,8 +325,7 @@ class SecurityMixin:
 
     security: SecurityDesk | None
     tracker: Tracker
-    # Agent sessions in use; Gateway owns the count.
-    _live: int = 0
+    slots: Slots
 
     async def _security_loop(self) -> None:
         assert self.security is not None  # noqa: S101 - started only with a security source
@@ -426,10 +426,10 @@ class SecurityMixin:
         if busy is not None:
             reason, outage = busy
             return f"{reason}{await self.stalled.thread_link(outage)}" if outage else reason
-        if self._question_room() and self._slots.locked():
+        if self.slots.question_room() and self.slots.full:
             await self._reclaim(for_question=True)
-        if not self._question_room() or self._slots.locked():
-            return f"no agent session would be left free ({self._live} of {self.settings.max_sessions} in use)"
+        if not self.slots.question_room() or self.slots.full:
+            return f"no agent session would be left free ({self.slots.live} of {self.settings.max_sessions} in use)"
         return None
 
     async def _security_drill(self, channel: str, user: str, ref: str) -> None:
@@ -569,7 +569,7 @@ class SecurityMixin:
         except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
             log.exception("quiet security triage failed")
             error = type(exc).__name__
-            self.note_turn(error)
+            self.vitals.note_turn(error)
         finally:
             done = harness.security_triage.submitted(batch.token)
             harness.security_triage.remove_batch(batch.token)
@@ -611,8 +611,8 @@ class SecurityMixin:
             return PermissionAnswer(False, SECURITY_REFUSAL)
 
         error: str | None = None
-        await self._slots.acquire()
-        self._live += 1
+        await self.slots.take()
+        self.slots.started()
         driver: AgentDriver | None = None
         try:
             driver = self.agents.driver_factory(refuse, None, security=batch.token)
@@ -630,16 +630,15 @@ class SecurityMixin:
                         self.chosen_models.note_limit(event)
                     elif isinstance(event, TurnEnd):
                         error = event.error
-                        self.note_turn(error)
+                        self.vitals.note_turn(error)
         except TimeoutError:
             error = f"stopped after {QUIET_LIMIT_SECONDS // 60} minutes"
-            self.note_turn(error)
+            self.vitals.note_turn(error)
         finally:
             if driver is not None:
                 with contextlib.suppress(Exception):
                     await driver.stop()
-            self._live -= 1
-            self._slots.release()
+            self.slots.stopped()
             self.limit_watch.check()
             with contextlib.suppress(OSError):
                 qlog.ended(error or "finished")

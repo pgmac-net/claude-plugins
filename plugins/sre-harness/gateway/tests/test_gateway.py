@@ -277,7 +277,7 @@ async def test_turn_errors_and_notices_are_posted(state):
     await settle()
     assert any("usage limit" in text for text in chat.texts())
     assert any("The agent stopped: error_during_execution" in text for text in chat.texts())
-    assert "usage limit" in gateway.status(session) or "error" in gateway.status(session)
+    assert "usage limit" in gateway.status.of(session) or "error" in gateway.status.of(session)
     await gateway.shutdown()
 
 
@@ -460,7 +460,7 @@ async def test_a_failed_start_releases_its_session_slot(state):
     session = next(iter(gateway.sessions.values()))
     assert session.driver is None
     assert log["stops"] == 1
-    assert gateway.status(session).endswith("Last problem: API error 401")
+    assert gateway.status.of(session).endswith("Last problem: API error 401")
     await gateway.shutdown()
 
 
