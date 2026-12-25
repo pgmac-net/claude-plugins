@@ -23,7 +23,7 @@ With no token file the shim uses `GH_TOKEN` if one is set, so a site without the
 - `audit.py commit` stages the log, images and charts page in its worktree, as before. When `origin` is on GitHub, it creates the branch with the REST API and makes one `createCommitOnBranch` holding every staged file, with `expectedHeadOid` set to the worktree's head. When `origin` is anywhere else, it still commits and pushes.
 - The create-pir skill's Ship step uses `scripts/gh_commit.py`. It commits named files from the working tree onto a branch other than the default, creating the branch from the base when needed. It refuses paths outside the checkout, links, read-only sessions, unattended triage, and, in a security conversation, any repository not listed as private. The classifier counts it as a mutation, so it needs an approval, as `git push` does.
 
-The 2026-12-21 spike (`scripts/spike_app_commits.py`) showed:
+The 2026-12-21 spike (`scripts/spike_app_commits.py`, removed once it had answered; it is in the history at `3577dcf`) showed:
 - API commits are Verified as `sre-harness-writer[bot]`, with a 1.33 MB request in 5 s, and so is the amend;
 - a stale head is refused;
 - the Git Data API (blobs, trees, commits, refs) is Verified too, so it is the fallback for a commit too large for one GraphQL request;

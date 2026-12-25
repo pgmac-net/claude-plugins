@@ -13,7 +13,6 @@ import srectl
 SCRIPTS = Path(srectl.__file__).resolve().parent
 # Scripts that are plumbing, not commands a person runs: srectl does not list them.
 # share.py only means something under the chat gateway; chart.py is the agent's graph tool (ADR 0027).
-# spike_app_commits.py is the one-off writer App spike a person runs with the App's key (homelabia#623).
 HIDDEN = {
     "audit_hook.py",
     "kube_read.py",
@@ -21,7 +20,6 @@ HIDDEN = {
     "share.py",
     "chart.py",
     "timeline_graphic.py",
-    "spike_app_commits.py",
     # The agent's API commit, for create-pir's Ship step (homelabia#623, ADR 0038): not a person's command.
     "gh_commit.py",
 }

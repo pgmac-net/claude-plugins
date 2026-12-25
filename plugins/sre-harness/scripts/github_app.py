@@ -119,10 +119,6 @@ class App:
             raise GitHubAppError(f"cannot sign the App JWT with {self.key_file}") from exc
         return f"{header}.{claims}.{b64url(signed)}"
 
-    def installation_id(self, owner: str, repo: str, now: float) -> int:
-        """The App's installation that covers owner/repo."""
-        return int(request("GET", f"{self.api}/repos/{owner}/{repo}/installation", self.jwt(now))["id"])
-
     def token(
         self,
         installation: int,
@@ -175,50 +171,4 @@ class Change:
             "message": message,
             "expectedHeadOid": head,
             "fileChanges": changes,
-        }
-
-
-@dataclass(frozen=True)
-class Repo:
-    """One repository, reached with one token."""
-
-    owner: str
-    name: str
-    token: str = field(repr=False)
-    api: str = API
-
-    def call(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
-        """A REST request under /repos/<owner>/<name>."""
-        return request(method, f"{self.api}/repos/{self.owner}/{self.name}{path}", self.token, body)
-
-    def default_branch(self) -> str:
-        return str(self.call("GET", "")["default_branch"])
-
-    def branch_head(self, branch: str) -> str:
-        return str(self.call("GET", f"/git/ref/heads/{branch}")["object"]["sha"])
-
-    def create_branch(self, branch: str, sha: str) -> None:
-        self.call("POST", "/git/refs", {"ref": f"refs/heads/{branch}", "sha": sha})
-
-    def delete_branch(self, branch: str) -> None:
-        self.call("DELETE", f"/git/refs/heads/{branch}")
-
-    def commit(self, branch: str, head: str, change: Change) -> dict[str, str]:
-        """Make the commit; returns {'oid', 'url'}. GitHub refuses it if the branch is no longer at head."""
-        variables = {"input": change.commit_input(f"{self.owner}/{self.name}", branch, head)}
-        body = request("POST", f"{self.api}/graphql", self.token, {"query": COMMIT_ON_BRANCH, "variables": variables})
-        if body.get("errors"):
-            messages = "; ".join(str(e.get("message", "")) for e in body["errors"])
-            raise GitHubAppError(f"createCommitOnBranch: {messages}")
-        return body["data"]["createCommitOnBranch"]["commit"]
-
-    def verification(self, sha: str) -> dict[str, Any]:
-        """Whether GitHub shows the commit Verified, why, and who it names as author and committer."""
-        body = self.call("GET", f"/commits/{sha}")
-        commit = body["commit"]
-        return {
-            "verified": bool(commit["verification"]["verified"]),
-            "reason": commit["verification"]["reason"],
-            "author": (body.get("author") or {}).get("login") or commit["author"]["name"],
-            "committer": (body.get("committer") or {}).get("login") or commit["committer"]["name"],
         }
