@@ -15,11 +15,15 @@ becomes an approval request as before:
   later relative paths resolve from it. Redirects: only `2>&1`, and `>`, `1>` or `2>` to /dev/null.
 - Every simple command must start with a program in PROGRAMS, by its bare name, and pass that program's
   option rules. A program not listed is not read-only. A site cannot add to the list.
+- Options are read as the program itself reads them, from its entry in GETOPT (read_options.py). An option
+  that is not listed there asks, and so does an abbreviated one. The options that name a
+  file are marked, and that file is checked.
 - Every argument that is not an option, and the value of an option (`--file=X`, `-fX`), is taken as a path,
   made absolute, resolved through symlinks and checked against the Read deny rules (tool_policy.read_problem).
   A program that reads a tree (`grep -r`, `ls -R`, `du`, `git`) is checked recursively.
-- An unquoted glob may sit only in the last part of a path. It is expanded when the command is judged, and
-  every match is checked.
+- An unquoted glob may stand only for files: `*` or `?`, never `[`, in the last part of an operand the table says is
+  a file, after a character that cannot begin an option. It asks if a name it could match, now or later, is denied,
+  and what it matches now is resolved and checked too.
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import tool_policy
+from read_options import GETOPT, Call, Refused, getopt
 
 # Characters refused anywhere in the line, quoted or not: expansion and line structure.
 ANYWHERE = re.compile(r"[$`\n\r\x00]")
@@ -52,10 +57,6 @@ class Word:
     text: str = ""
     glob: bool = False  # an unquoted *, ? or [ is in it
     quoted: bool = False  # some part of it was quoted
-
-
-class Refused(ValueError):
-    """The line cannot be shown to be read-only; the message says why."""
 
 
 # --- scanning -----------------------------------------------------------------
@@ -280,6 +281,31 @@ def _hostname(args: list[str]) -> str | None:
     return None if all(arg in HOSTNAME_OPTIONS for arg in args) else "hostname with an argument sets the name"
 
 
+def _date(args: list[str]) -> str | None:
+    """An operand that is not a +format sets the clock, as -s does."""
+    problem = _refusing("s", ("set",), "date -s sets the clock")(args)
+    if problem or all(operand.startswith("+") for operand in getopt("date", args).operands):
+        return problem
+    return "date with an operand that is not a +format sets the clock"
+
+
+# Text, %% and conversions that only print. Any other can do more: one of them assigns to a variable of the shell.
+_FLAGS = r"[-+ #0]*[0-9]*(?:\.[0-9]*)?"
+PRINTF_FORMAT = re.compile(rf"(?:[^%]|%%|%{_FLAGS}[sdiuxXofFeEgGcbq])*")
+PRINTF_TEXT = re.compile(rf"(?:[^%]|%%|%{_FLAGS}[scbq])*")
+NUMBER = re.compile(r"[-+]?[0-9]*(?:\.[0-9]+)?")
+
+
+def _printf(args: list[str]) -> str | None:
+    """printf is the shell's own, and can set a variable, HOME among them, that later commands would read."""
+    if not args or args[0].startswith("-") or not PRINTF_FORMAT.fullmatch(args[0]):
+        return "printf may only take a format of plain text and conversions that print"
+    if not PRINTF_TEXT.fullmatch(args[0]) and not all(NUMBER.fullmatch(arg) for arg in args[1:]):
+        # Some shells work out a number's argument as an expression, which can assign.
+        return "printf with a number conversion may only take plain numbers"
+    return None
+
+
 PS_VALUE_LETTERS = frozenset("oOpqUuGgCtk")
 PS_VALUE_LONG = frozenset({"--sort", "--pid", "--format", "--user", "--group", "--ppid", "--tty"})
 PS_BSD = re.compile(r"^[auxwflhrjsv]+$|^[0-9,]+$")
@@ -306,6 +332,8 @@ def _ps(args: list[str]) -> str | None:
     A dash option whose last letter takes a value ('-o', '-eo') takes the next word, which is a format or a
     list and is not read as BSD options.
     """
+    if any("environ" in arg.lower() for arg in args):
+        return "ps can print a process's environment"
     skip = False
     for arg in args:
         if skip:
@@ -318,22 +346,14 @@ def _ps(args: list[str]) -> str | None:
     return None
 
 
-UNIQ_VALUE_OPTIONS = frozenset({"-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"})
+UNIQ_CLUSTER = re.compile(r"-[A-Za-z]+[fsw]")
 
 
 def _uniq(args: list[str]) -> str | None:
     """A second file argument is where uniq writes."""
-    files, skip, ended = 0, False, False
-    for arg in args:
-        if skip:
-            skip = False
-        elif not ended and arg == "--":
-            ended = True
-        elif not ended and arg in UNIQ_VALUE_OPTIONS:
-            skip = True
-        elif ended or not arg.startswith("-") or arg == "-":
-            files += 1
-    return "uniq with two files writes the second" if files > 1 else None
+    if any(UNIQ_CLUSTER.fullmatch(arg) for arg in args):
+        return "uniq's -f, -s and -w need a dash of their own"
+    return "uniq with two files writes the second" if len(getopt("uniq", args).operands) > 1 else None
 
 
 SED_OPTION_LETTERS = frozenset("nErsuz")
@@ -425,6 +445,24 @@ def _systemctl(args: list[str]) -> str | None:
 
 GIT_VERBS = frozenset({"log", "show", "status", "diff", "rev-parse"})
 GIT_REFUSED = ("--output", "--no-index", "--ext-diff", "--exec-path", "--git-dir", "--work-tree", "--upload-pack")
+# The options that only read. Any other asks.
+GIT_SHORT = re.compile(r"-(?:[0-9]+|[abiEFpqRrstuwz]+|n[0-9]*|U[0-9]+|[SG].*|[MC][0-9]*%?)")
+GIT_LONG = frozenset(
+    (
+        "abbrev abbrev-commit abbrev-ref after ahead-behind all all-match ancestry-path author before boundary branch "
+        "branches cached check cherry cherry-mark cherry-pick color color-words committer compact-summary count "
+        "cumulative date date-order decorate diff-algorithm diff-filter dirstat exclude exit-code extended-regexp "
+        "find-copies find-renames first-parent fixed-strings follow format full-history full-index function-context "
+        "glob graph grep histogram ignore-all-space ignore-blank-lines ignore-space-at-eol ignore-space-change "
+        "ignore-submodules ignored invert-grep is-bare-repository is-inside-work-tree left-only left-right long "
+        "max-count max-parents merge-base merges min-parents minimal name-only name-status no-abbrev no-abbrev-commit "
+        "no-color no-decorate no-ext-diff no-merges no-patch no-prefix no-renames no-textconv no-walk not numstat "
+        "oneline patch patch-with-stat patience pickaxe-all pickaxe-regex porcelain pretty quiet raw "
+        "regexp-ignore-case relative-date remotes reverse right-only short shortstat show-current show-prefix "
+        "show-stash show-toplevel simplify-by-decoration simplify-merges since skip source staged stat submodule "
+        "summary symbolic-full-name tags text topo-order unified until untracked-files verify walk-reflogs word-diff"
+    ).split()
+)
 
 
 def git_parts(args: list[str]) -> tuple[str | None, list[str], str | None]:
@@ -445,6 +483,8 @@ def git_parts(args: list[str]) -> tuple[str | None, list[str], str | None]:
         abbreviated = name.startswith("--") and len(name) > 2 and any(_abbreviates(name, r) for r in GIT_REFUSED)
         if arg.startswith(GIT_REFUSED) or abbreviated or arg == "-c":
             return None, [], f"git {name} needs approval"
+        if arg.startswith("-") and arg != "--" and name[2:] not in GIT_LONG and not GIT_SHORT.fullmatch(arg):
+            return None, [], f"git {name} needs approval: not on the list of options that only read"
         if ":" in arg and not arg.startswith("-"):
             return None, [], "git <revision>:<path> reads a file from history, which no path check sees; needs approval"
     return directory, rest, None
@@ -464,13 +504,13 @@ PROGRAMS: dict[str, Spec] = {
     "tail": Spec(_refusing("fF", ("follow", "retry", "pid"), "tail -f never ends; read a fixed number of lines")),
     # grep -d recurse, --directories=recurse and every abbreviation of --recursive read a tree, so it always counts.
     "grep": Spec(recursive=_always),
-    "ls": Spec(recursive=_has("R", ("recursive",))),
+    "ls": Spec(recursive=lambda args: _recurses("ls", args)),
     # --files0-from reads the names to read from a file, or from a pipe, where no path check sees them.
     "du": Spec(_refusing("", ("files0-from",), FILES_FROM), recursive=_always),
     "wc": Spec(_refusing("", ("files0-from",), FILES_FROM)),
     "diff": Spec(recursive=_always),
     "file": Spec(_refusing("Cf", ("compile", "files-from"), "file -C writes a magic file; -f reads names from a file")),
-    "date": Spec(_refusing("s", ("set",), "date -s sets the clock")),
+    "date": Spec(_date),
     "hostname": Spec(_hostname),
     "ps": Spec(_ps, paths=False),
     "sort": Spec(
@@ -485,78 +525,39 @@ PROGRAMS: dict[str, Spec] = {
     "systemctl": Spec(_systemctl, paths=False),
     "git": Spec(_git, recursive=_always),
     "echo": Spec(paths=False),
-    "printf": Spec(paths=False),
+    "printf": Spec(_printf, paths=False),
 }
+# The programs whose operands are files, so that a glob may stand for some of them. Not diff: one could be a directory.
+GLOB_PROGRAMS = frozenset(
+    {"cat", "nl", "cut", "column", "stat", "head", "tail", "grep", "ls", "wc", "file", "sort", "du"}
+)
 
 
 # --- operands -----------------------------------------------------------------
 
-# The options that take a value, for the programs that read the directory they run in when given no operand.
-# Complete for GNU grep, du and ls; an option missing here would make its value look like an operand. A long
-# option given with '=' carries its own value.
-OPTION_VALUES: dict[str, tuple[str, tuple[str, ...]]] = {
-    "grep": (
-        "ABCDdefm",
-        (
-            "after-context", "before-context", "context", "devices", "directories", "exclude", "exclude-dir",
-            "exclude-from", "file", "group-separator", "include", "label", "max-count", "regexp", "binary-files",
-        ),
-    ),
-    "du": ("BdtX", ("block-size", "exclude", "exclude-from", "files0-from", "max-depth", "threshold", "time-style")),
-    "ls": (
-        "ITw",
-        (
-            "block-size", "format", "hide", "ignore", "indicator-style", "quoting-style", "sort", "tabsize", "time",
-            "time-style", "width",
-        ),
-    ),
-}  # fmt: skip
-GREP_PATTERN_OPTIONS = ("regexp", "file")
-
-
-def _long_takes_value(name: str, values: tuple[str, ...]) -> bool:
-    return any(_abbreviates(name, full) for full in values)
-
-
-def _short_cluster(cluster: str, letters: str) -> tuple[bool, bool]:
-    """(whether the next word is the cluster's value, whether it gave grep's pattern with -e or -f)."""
-    for index, letter in enumerate(cluster):
-        if letter in letters:
-            return index == len(cluster) - 1, letter in "ef"
-    return False, False
-
 
 def operands(program: str, args: list[str]) -> list[str]:
-    """The file operands of a grep, du or ls call: what is left once options, their values and grep's pattern go."""
-    letters, longs = OPTION_VALUES[program]
-    found, pattern_given, skip, ended = [], False, False, False
-    for arg in args:
-        if skip:
-            skip = False
-        elif ended or not arg.startswith("-") or arg == "-":
-            found.append(arg)
-        elif arg == "--":
-            ended = True
-        elif arg.startswith("--"):
-            name, eq, _value = arg[2:].partition("=")
-            pattern_given |= program == "grep" and any(_abbreviates(name, full) for full in GREP_PATTERN_OPTIONS)
-            skip = not eq and _long_takes_value(name, longs)
-        elif not arg[1:].isdigit():
-            skip, gave = _short_cluster(arg[1:], letters)
-            # Only the first value letter counts, as getopt reads it: in '-A1e' the 'e' is -A's value, not -e.
-            pattern_given |= program == "grep" and gave
-    if program == "grep" and not pattern_given:
-        found = found[1:]
-    return found
+    """The file operands of a call: what is left once options, their values and grep's pattern go."""
+    return getopt(program, args).operands
 
 
-# Whether a call with no operand reads the tree it runs in: grep searches it when recursing (-r, -R, -d recurse,
-# --directories=recurse), du always sizes it, ls -R lists it.
-READS_OWN_DIRECTORY: dict[str, Callable[[list[str]], bool]] = {
-    "grep": _has("rRd", ("recursive", "dereference-recursive", "directories")),
-    "du": _always,
-    "ls": _has("R", ("recursive",)),
+# The options that make a program read a tree: grep's -r, -R, -d recurse and --directories=recurse, and ls -R.
+RECURSING: dict[str, tuple[str, tuple[str, ...]]] = {
+    "grep": ("rRd", ("recursive", "dereference-recursive", "directories")),
+    "ls": ("R", ("recursive",)),
 }
+
+
+# The programs that read the directory they run in when they are given no file.
+OWN_DIRECTORY = frozenset({"grep", "du", "ls"})
+
+
+def _recurses(program: str, args: list[str]) -> bool:
+    """Whether a call reads a tree. du always does. An option counts wherever it seems to be one."""
+    if program not in RECURSING:
+        return program == "du"
+    letters, longs = RECURSING[program]
+    return _has(letters, longs)(args) or bool(getopt(program, args).options & {*letters, *longs})
 
 
 # --- paths --------------------------------------------------------------------
@@ -583,34 +584,113 @@ def _resolve(raw: str, base: Path, home: Path) -> Path:
     return Path(os.path.realpath(path if path.is_absolute() else base / path))
 
 
-def _check_path(policy: tool_policy.Policy, raw: str, globbed: bool, base: Path, recursive: bool) -> str | None:
-    if globbed:
-        head = os.path.dirname(raw)
-        if any(char in GLOB for char in head):
-            return "a glob is allowed only in the last part of a path"
-        pattern = _home(raw, policy.home)
-        matches = glob.glob(pattern if os.path.isabs(pattern) else str(base / pattern), include_hidden=True)
-        targets = [_resolve(match, base, policy.home) for match in matches] + [_resolve(head or ".", base, policy.home)]
-    else:
-        targets = [_resolve(raw, base, policy.home)]
-    for target in targets:
-        # A device can stall the turn for good (/dev/zero, /dev/tty), as tail -f would.
-        if target.parts[:2] == ("/", "dev") and str(target) != DEV_NULL:
-            return f"{target}: reading a device needs approval"
-        problem = tool_policy.read_problem(policy, target, recursive)
-        if problem:
-            return f"{target}: {problem}"
+def _overlap(one: str, other: str) -> bool:
+    """Whether some name matches both patterns, where '*' is any text, '?' any character and the rest is literal."""
+    row = [True] + [False] * len(other)
+    for index, char in enumerate(other, start=1):
+        row[index] = row[index - 1] and char == "*"
+    for mine in one:
+        above, row = row, [row[0] and mine == "*"]
+        for index, char in enumerate(other, start=1):
+            if "*" in (mine, char):
+                row.append(above[index] or row[index - 1])
+            else:
+                row.append(above[index - 1] and ("?" in (mine, char) or mine == char))
+    return row[-1]
+
+
+def _could_be_denied(policy: tool_policy.Policy, head: Path, name: str) -> bool:
+    """Whether a name the glob could match in head, there now or not, is denied or leads to something that is."""
+    for rule in policy.deny:
+        if rule.tool != "Read" or rule.content is None:
+            continue
+        pattern = _home(rule.content, policy.home).casefold()
+        parts = [part for part in pattern.split("/") if part]
+        if not pattern.startswith("/"):
+            # '**/*.env' may sit in any directory.
+            if any(part != "**" and _overlap(part, name.casefold()) for part in parts):
+                return True
+            continue
+        for index, part in enumerate([*head.parts[1:], name]):
+            if index >= len(parts) or not _overlap(parts[index], part.casefold()):
+                break
+            if parts[index] == "**":
+                return True
+        else:
+            return True
+    return False
+
+
+def _glob_shape(name: str, words: list[Word]) -> str | None:
+    """Why the globs in a call may not stand there, or None. A shell expands one before the program sees it."""
+    if not any(word.glob for word in words):
+        return None
+    if name not in GLOB_PROGRAMS:
+        return f"{name} needs its arguments written out: no glob"
+    places = getopt(name, [word.text for word in words]).places
+    for place, word in enumerate(words):
+        if not word.glob:
+            continue
+        head, _, last = word.text.rpartition("/")
+        if place not in places or "[" in word.text or "**" in word.text or any(char in GLOB for char in head):
+            return "a glob may only be * or ?, in the last part of a file's path"
+        if not head and last[0] in "*?-":
+            return "a glob needs a name or a path before it, such as ./*"
     return None
 
 
+def _check_glob(policy: tool_policy.Policy, raw: str, base: Path, recursive: bool) -> str | None:
+    pattern = _home(raw, policy.home)
+    head = _resolve(os.path.dirname(raw) or ".", base, policy.home)
+    if _could_be_denied(policy, head, os.path.basename(raw)):
+        return f"{raw}: the glob could match a file that is denied"
+    matches = glob.glob(pattern if os.path.isabs(pattern) else str(base / pattern), include_hidden=True)
+    for path in [str(head), *matches]:
+        problem = _check_path(policy, path, base, recursive)
+        if problem:
+            return problem
+    return None
+
+
+def _check_path(policy: tool_policy.Policy, raw: str, base: Path, recursive: bool) -> str | None:
+    target = _resolve(raw, base, policy.home)
+    # A device can stall the turn for good (/dev/zero, /dev/tty), as tail -f would.
+    if target.parts[:2] == ("/", "dev") and str(target) != DEV_NULL:
+        return f"{target}: reading a device needs approval"
+    problem = tool_policy.read_problem(policy, target, recursive)
+    return f"{target}: {problem}" if problem else None
+
+
+def _check_call(policy: tool_policy.Policy, words: list[Word], call: Call, base: Path, recursive: bool) -> str | None:
+    """Why a file a GETOPT program is given may not be read, or None. Every value is taken as a path, a pattern too."""
+    plain = [word.text for word in words if not word.text.startswith("-") and not word.glob]
+    named = [words[place].text for place in call.places if not words[place].glob]
+    for raw in dict.fromkeys(call.files + plain + named + call.values + call.joined):
+        problem = _check_path(policy, raw, base, recursive) if raw not in ("", "-") else None
+        if problem:
+            return problem
+    for word in words:
+        problem = _check_glob(policy, word.text, base, recursive) if word.glob else None
+        if problem:
+            return problem
+    return None
+
+
+def _diff_problem(call: Call, base: Path, home: Path) -> str | None:
+    """diff follows the links inside a directory, to files no path check sees."""
+    named = call.files + call.operands
+    return "diff of directories needs approval" if any(_resolve(raw, base, home).is_dir() for raw in named) else None
+
+
 def _check_words(policy: tool_policy.Policy, words: list[Word], base: Path, recursive: bool) -> str | None:
+    """The same for git and sed, whose options are limited by their own rules."""
     ended = False
     for word in words:
         if not ended and word.text == "--":
             ended = True
             continue
         for raw in _candidates(word, ended):
-            problem = _check_path(policy, raw, word.glob, base, recursive)
+            problem = _check_path(policy, raw, base, recursive)
             if problem:
                 return problem
     return None
@@ -629,7 +709,8 @@ SHELL_SAFE = frozenset(PROGRAMS) | frozenset(
 
 def changes_directory(command: str) -> bool:
     """Whether running command may leave the shell in another directory for the next call. Fails closed: a line
-    the scanner cannot split, or one with any command word it does not know to be a separate program, may."""
+    the scanner cannot split, or one with any command word it does not know to be a separate program, may. A word
+    with '=' is an assignment, whatever its value looks like: the command it goes before is not judged here."""
     try:
         segments = split(command)
     except Refused:
@@ -638,7 +719,7 @@ def changes_directory(command: str) -> bool:
         name = words[0]
         if name.quoted or name.glob:
             return True
-        if name.text not in SHELL_SAFE and "/" not in name.text:
+        if "=" in name.text or (name.text not in SHELL_SAFE and "/" not in name.text):
             return True
     return False
 
@@ -651,52 +732,52 @@ UNKNOWN_CWD = (
 )
 # Where a word that is not a file (grep's pattern) resolves when the directory is unknown: nowhere that exists.
 NOWHERE = Path("/nonexistent")
-# Programs none of whose short options names a file (sort -o and -T are refused already), so '-rn' is no path.
+# Programs none of whose short options takes a file when joined to it. For the others a cluster asks.
 PLAIN_OPTIONS = frozenset({"cat", "nl", "cut", "column", "head", "tail", "wc", "sort", "uniq", "stat"})
-# The options by which a program with an OPTION_VALUES entry reads a file that operands() does not return.
-_NAMES_A_FILE = {
+# A wide net for anything that looks like an option naming a file. It can only add a request.
+_SEEMS_TO_NAME_A_FILE = {
     "grep": _refusing("f", ("file", "exclude-from"), UNKNOWN_CWD),
     "du": _refusing("X", ("exclude-from",), UNKNOWN_CWD),
-    "ls": _refusing(),
 }
 
 
-def _files_named(name: str, args: list[str]) -> list[str]:
-    """Every word of a call that may name a file. Errs towards naming too many: each must then be a full path."""
-    if name == "tr":
-        return []  # its operands are sets of characters; it reads only its input
-    if name == "sed":
-        return sed_scripts(args)[1]
-    if name in OPTION_VALUES:
-        return operands(name, args)
-    found: list[str] = []
-    previous, ended = "", False
-    for arg in args:
-        count = name in ("head", "tail") and previous in ("-n", "-c") and arg.isdigit()
-        if ended or arg == "-" or not arg.startswith("-"):
-            if not count and not (name == "date" and arg.startswith("+")):
-                found.append(arg)
-        elif arg == "--":
-            ended = True
-        elif arg.startswith("--") or name not in PLAIN_OPTIONS:
-            found += _candidates(Word(arg), False)
-        previous = "" if count or ended else arg
-    return found
-
-
 def _needs_directory(name: str, args: list[str], home: Path) -> str | None:
-    """Why what a call reads depends on the directory it runs in, or None: every file it names is a full path."""
-    if name in OPTION_VALUES:
-        problem = _NAMES_A_FILE[name](args)
-        if problem:
-            return problem
-        if not operands(name, args) and (name != "grep" or READS_OWN_DIRECTORY[name](args)):
+    """Why what a call reads depends on the directory it runs in, or None: every file it names is a full path.
+
+    Errs towards asking: an option that names a file asks, and so does any other value that is not a full path.
+    """
+    if name == "sed":
+        named = sed_scripts(args)[1]
+    elif name not in GETOPT:
+        return None  # hostname takes no file, and git has been given its directory
+    else:
+        call = getopt(name, args)
+        clustered = any(arg[:1] == "-" and arg[1:2] != "-" and len(arg) > 2 for arg in args)
+        reads_here = name in OWN_DIRECTORY and not call.operands and (name != "grep" or _recurses(name, args))
+        seems = name in _SEEMS_TO_NAME_A_FILE and _SEEMS_TO_NAME_A_FILE[name](args)
+        if seems or call.files or reads_here or (clustered and name not in PLAIN_OPTIONS | OWN_DIRECTORY | {"tr"}):
             return UNKNOWN_CWD
-    named = [word for word in _files_named(name, args) if word != "-"]
-    return None if all(os.path.isabs(_home(word, home)) for word in named) else UNKNOWN_CWD
+        named = [] if name in ("tr", "date") else list(call.operands)
+        if name not in OWN_DIRECTORY | {"tr"}:
+            counts = {b for a, b in zip(args, args[1:], strict=False) if a in ("-n", "-c") and b.isdigit()}
+            named += [value for value in call.values if not (name in ("head", "tail") and value in counts)]
+    return None if all(os.path.isabs(_home(word, home)) for word in named if word != "-") else UNKNOWN_CWD
 
 
 # --- the judge ----------------------------------------------------------------
+
+
+def _shape_problem(name: str, words: list[Word], args: list[str]) -> str | None:
+    """Why a program's arguments are not a read whatever files they name, or None."""
+    try:
+        if name in GETOPT:
+            getopt(name, args)
+        problem = _glob_shape(name, words[1:])
+        if problem:
+            return problem
+        return PROGRAMS[name].check(args)
+    except Refused as why:
+        return str(why)
 
 
 def _segment(policy: tool_policy.Policy, words: list[Word], base: Path | None) -> str | None:  # noqa: PLR0911  pylint: disable=too-many-return-statements
@@ -706,7 +787,7 @@ def _segment(policy: tool_policy.Policy, words: list[Word], base: Path | None) -
         return f"'{name.text}' is not on the read-only list"
     spec = PROGRAMS[name.text]
     args = [word.text for word in words[1:]]
-    problem = spec.check(args)
+    problem = _shape_problem(name.text, words, args)
     if problem:
         return problem
     rest = words[1:]
@@ -718,9 +799,11 @@ def _segment(policy: tool_policy.Policy, words: list[Word], base: Path | None) -
                 return UNKNOWN_CWD
             base = NOWHERE
         target = base if directory is None else _resolve(directory, base, policy.home)
-        problem = tool_policy.read_problem(policy, target, recursive=True)
+        # git finds its repository from there upwards, and then reads the whole of it.
+        top = next((folder for folder in (target, *target.parents) if (folder / ".git").exists()), target)
+        problem = tool_policy.read_problem(policy, top, recursive=True)
         if problem:
-            return f"{target}: {problem}"
+            return f"{top}: {problem}"
         base, rest = target, rest[len(rest) - len(after) :]
     if not spec.paths:
         return None
@@ -730,10 +813,14 @@ def _segment(policy: tool_policy.Policy, words: list[Word], base: Path | None) -
             return problem
         base = NOWHERE
     recursive = spec.recursive(args)
-    if name.text in READS_OWN_DIRECTORY and READS_OWN_DIRECTORY[name.text](args) and not operands(name.text, args):
+    if name.text in OWN_DIRECTORY and _recurses(name.text, args) and not operands(name.text, args):
         problem = tool_policy.read_problem(policy, base, recursive=True)
         if problem:
             return f"{base}: {problem}"
+    if name.text in GETOPT:
+        call = getopt(name.text, args)
+        problem = _diff_problem(call, base, policy.home) if name.text == "diff" else None
+        return problem or _check_call(policy, rest, call, base, recursive)
     return _check_words(policy, rest, base, recursive)
 
 
@@ -750,15 +837,20 @@ def judge(command: str, policy: tool_policy.Policy, cwd: Path | None) -> Verdict
     base = Path(os.path.realpath(cwd)) if cwd is not None else None
     names = []
     for position, words in enumerate(segments):
+        if any("~" in word.text and (word.quoted or word.text.startswith("-")) for word in words):
+            return Verdict(False, "'~' stands for the home directory only at the start of a word without quotes")
         if words[0].text == "cd" and not words[0].quoted:
             if position != 0 or len(words) != 2 or words[1].glob or words[1].text == "-":
                 return Verdict(False, "cd is allowed only first, with one directory")
+            if ".." in words[1].text.split("/"):
+                # After a link, a shell and the kernel disagree about what '..' is.
+                return Verdict(False, "cd needs a directory without '..'")
             raw = _home(words[1].text, policy.home)
             if base is None and not os.path.isabs(raw):
                 return Verdict(False, UNKNOWN_CWD)
             target = _resolve(raw, base or Path("/"), policy.home)
             # A cd that fails leaves the shell where it was, and the paths after it would be judged from the wrong one.
-            if not target.is_dir():
+            if not target.is_dir() or not os.access(target, os.X_OK):
                 return Verdict(False, f"{target}: cd needs an existing directory")
             problem = tool_policy.read_problem(policy, target)
             if problem:
