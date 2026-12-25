@@ -347,6 +347,31 @@ Switch on with `SRE_GATEWAY_AGENT=opencode-go`, `SRE_GATEWAY_MODEL=opencode-go/<
 
 ## Development
 
+### How the code is organised
+
+`Gateway` (`gateway.py`) keeps the session loop: it routes chat, takes a slot, starts the agent and runs one turn at a time. Everything else is a **feature**, an object the gateway holds ([ADR 0044](../docs/adr/0044-the-gateway-is-built-from-features-it-holds-not-mixins-it-inherits.md)). A feature is given what it needs when it is made (the chat, the scrub, settings, a few callables) and never the gateway itself. `Gateway.__init__` does all the wiring, so read it first.
+
+| To change | Look in |
+|---|---|
+| What an incident does: opening, its channel, copying messages to the issue, closing, archiving | `incidents.py` |
+| Alert polling and unattended triage; `/incident drill alert` | `unattended.py`, `stalled.py`, `runner.py` |
+| Security triage | `security.py` |
+| Questions (`/sre <question>`) and their log | `asking.py`, `questions.py` |
+| `help`, `status` and `release` | `commands.py`, `status.py` |
+| How a permission request is decided, in order | `permissions.py`, then `moved_scripts.py`, `auto_approve.py`, `approvals.py` |
+| The model of an incident, failover, the backup agent, usage warnings | `model_choice.py`, `models.py`, `agent_backup.py`, `limit_warnings.py` |
+| How many agents run at once, and which can be taken back | `slots.py` |
+| Images, the timeline graphic, the charts view | `images.py`, `timeline_image.py`, `charts_view.py` |
+| Whether a deploy must wait | `busy.py` |
+| What a session holds; what survives a restart | `session.py`, `store.py` |
+| What the agent is told; what people are told | `prompts.py`, `notices.py` |
+| A chat platform | `chat.py` (the interface), `slack.py`, `slack_menu.py`, `indicator.py` |
+| An agent | `agent.py` (the interface, and Claude Code), `pi.py`, `opencode.py` with `direct_tools.py` |
+
+A new feature gets a module and a class of its own, not another block in `gateway.py`. pylint fails a module over 1,000 lines: move something out, do not turn the check off.
+
+### Checks
+
 ```bash
 cd plugins/sre-harness/gateway
 uv sync --group dev
