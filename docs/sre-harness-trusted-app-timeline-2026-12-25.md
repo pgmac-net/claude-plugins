@@ -1,6 +1,6 @@
 # sre-harness: the gateway's App is a trusted timeline author
 
-Date: 2026-12-25. Ticket: pgmac-net/homelabia#718. Versions: sre-harness 0.55.1, gateway 0.39.22.
+Date: 2026-12-25. Ticket: pgmac-net/homelabia#718. Versions: sre-harness 0.55.11, gateway 0.39.34.
 
 An incident's timeline is the comments on its tracking issue. A comment counts as a typed entry only when its author is trusted, because anyone can comment on a public tracker. Since ADR 0038 the gateway comments as a GitHub App. GitHub gives an App's comments the association `NONE`, and the site schema did not allow an App's login in `incident.responders`. So every entry the gateway wrote was read as a plain note:
 
@@ -20,7 +20,7 @@ incident:
 
 An older harness rejects this value as an invalid site, so follow this order:
 
-1. Deploy a gateway with sre-harness 0.55.1 or later, and update the plugin wherever else it runs, including any workflow that validates the site.
+1. Deploy a gateway with sre-harness 0.55.11 or later, and update the plugin wherever else it runs, including any workflow that validates the site.
 2. Merge the site change and update the site checkout.
 3. Restart the gateway. It reads the list when it starts.
 
