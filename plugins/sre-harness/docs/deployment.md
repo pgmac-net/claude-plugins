@@ -7,8 +7,8 @@ How the harness's long-running parts run on a site's hosts, what each reaches an
 | Component | What it is | Runs as (0.45.0) | Target |
 |---|---|---|---|
 | Probe stack | Alloy and the probes below, shipping `probe_*` series to the metrics backend | **containers** under the service identity (`probes/compose.yaml`) | done |
-| Chat gateway | `gateway/`: chat, agent sessions, unattended triage, the runner | **a container** under the service identity (`gateway/container/compose.yaml`); a user service still works | done; interim credentials until homelabia#623 to #625 |
-| Budget check | `scripts/budget.py` under the monitoring agent (NRPE), as the monitoring user | the monitoring user, from a copy of the gateway's checkout | copy from a pinned release, not the gateway's checkout (child issue) |
+| Chat gateway | `gateway/`: chat, agent sessions, unattended triage, the runner | **a container** under the service identity (`gateway/container/compose.yaml`) | done; interim credentials until homelabia#623 to #625 |
+| Budget check | `scripts/budget.py` under the monitoring agent (NRPE), as the monitoring user | the monitoring user, from a copy of a plugin checkout | copy from a pinned release, not a checkout (child issue) |
 
 ### The probe stack
 

@@ -252,16 +252,11 @@ Needs `uv`, the `gh` CLI signed in, `kubectl` if the agent should read a cluster
    uv run --frozen --no-dev sre-gateway --check
    ```
 
-6. **Run it as a user service.** Copy [`systemd/sre-gateway.service`](systemd/sre-gateway.service) to `~/.config/systemd/user/`, replace `@PLUGIN@`, and run:
+6. **Run it.** The same command without `--check` runs it in the foreground, which suits a trial, or Pi. To keep it running, use the container below.
 
-   ```bash
-   loginctl enable-linger "$USER"
-   systemctl --user daemon-reload && systemctl --user enable --now sre-gateway
-   ```
+Upgrade by moving the plugin checkout to a new tag or commit, running `uv sync --frozen --no-dev`, and restarting it.
 
-Upgrade by moving the plugin checkout to a new tag or commit, running `uv sync --frozen --no-dev`, and restarting the service.
-
-### Or run it as a container
+### Run it as a container
 
 The `sre-gateway` image (ADR 0036) carries the gateway and the whole plugin, and runs under the service identity with no dependency on a person's login: an unattended reboot brings it back. It runs `claude-code` or `opencode-go`; it refuses Pi. Files are in [`container/`](container/), and `docs/deployment.md` lists what it reaches with which secret.
 
@@ -320,7 +315,7 @@ Switch on with `SRE_GATEWAY_AGENT=opencode-go`, `SRE_GATEWAY_MODEL=opencode-go/<
 
 ## Operating it
 
-- **Logs:** `journalctl --user -u sre-gateway` (in a container: `docker logs`, or the journal with the container's name as its tag); add `-v` to `ExecStart` for healthy agent stderr at debug. When Pi fails to start, its captured stderr tail is logged at warning and included in the error.
+- **Logs:** `docker logs`, or the journal with the container's name as its tag (without a container: the terminal it runs in); run `sre-gateway -v` for healthy agent stderr at debug. When Pi fails to start, its captured stderr tail is logged at warning and included in the error.
 - **Check config without connecting:** `sre-gateway --check`.
 - **Changing approvers:** edit `chat.approvers` by pull request, then restart. The list is read at start.
 - **Renewing the Claude token:** replace `CLAUDE_CODE_OAUTH_TOKEN` and restart. Sign-in failures are posted in the channel.
