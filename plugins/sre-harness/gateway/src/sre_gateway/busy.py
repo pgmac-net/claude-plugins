@@ -4,7 +4,7 @@ Recreating the gateway container kills every running agent turn and drops every 
 the approval's future lives in memory, so its buttons go nowhere. Idle incidents are fine, since a
 conversation is saved with its session ID and resumes on the next message. So a deploy needs one
 fact the chat cannot give it: is anything *busy* (a turn running, an approval waiting, a question
-open)?
+open, a security triage running)?
 
 The gateway writes that to `busy.json` in its state directory whenever it changes and on every
 heartbeat. `sre-gateway --busy` reads it. The file holds incident ids and counts, never message or
@@ -42,15 +42,17 @@ LISTED = 5
 
 @dataclass(frozen=True)
 class Snapshot:
-    """What is in flight: the conversations with a turn running, approvals pending, questions open."""
+    """What is in flight: turns running (by conversation), approvals, questions and quiet triages."""
 
     turns: tuple[str, ...] = ()
     approvals: int = 0
     questions: int = 0
+    # Security triages with no conversation (homelabia#725). One with a conversation is among the turns.
+    triages: int = 0
 
     @property
     def busy(self) -> bool:
-        return bool(self.turns or self.approvals or self.questions)
+        return bool(self.turns or self.approvals or self.questions or self.triages)
 
 
 def clean(name: object) -> str:
@@ -65,6 +67,7 @@ def write(path: Path, now: float, snapshot: Snapshot) -> None:
         "turns": [clean(turn) for turn in snapshot.turns],
         "approvals": int(snapshot.approvals),
         "questions": int(snapshot.questions),
+        "triages": int(snapshot.triages),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.tmp")
@@ -79,11 +82,12 @@ def read(path: Path, now: float, stale: float = heartbeat.STALE_SECONDS) -> Snap
         written = float(body["written"])
         turns = tuple(clean(turn) for turn in body["turns"])
         approvals, questions = int(body["approvals"]), int(body["questions"])
+        triages = int(body.get("triages", 0))  # missing from a file written before 0.55.3
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    if now - written > stale or approvals < 0 or questions < 0:
+    if now - written > stale or min(approvals, questions, triages) < 0:
         return None
-    return Snapshot(turns, approvals, questions)
+    return Snapshot(turns, approvals, questions, triages)
 
 
 def summary(snapshot: Snapshot) -> str:
@@ -99,6 +103,8 @@ def summary(snapshot: Snapshot) -> str:
         parts.append(f"{snapshot.approvals} approval{'s' if snapshot.approvals != 1 else ''} pending")
     if snapshot.questions:
         parts.append(f"{snapshot.questions} question{'s' if snapshot.questions != 1 else ''} open")
+    if snapshot.triages:
+        parts.append(f"{snapshot.triages} security triage{'s' if snapshot.triages != 1 else ''} running")
     return "busy: " + ", ".join(parts)
 
 
@@ -125,15 +131,18 @@ class BusyFile:
     path: Path
     sessions: Mapping[str, Session]
     open_requests: Callable[[], int]
+    # Security triages running with no conversation.
+    quiet_triages: Callable[[], int]
     stopping: Callable[[], bool]
 
     def in_flight(self) -> Snapshot:
-        """Turns running, approvals waiting and questions open: the work a restart would lose."""
+        """Turns running, approvals waiting, questions open and quiet triages: the work a restart would lose."""
         sessions = list(self.sessions.values())
         return Snapshot(
             turns=tuple(s.conv.incident or s.sid for s in sessions if s.busy),
             approvals=self.open_requests(),
             questions=sum(1 for s in sessions if s.question),
+            triages=self.quiet_triages(),
         )
 
     def publish(self) -> None:
