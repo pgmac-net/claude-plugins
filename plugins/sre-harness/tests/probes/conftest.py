@@ -16,12 +16,17 @@ from __future__ import annotations
 
 import base64
 import json
+import sys
 import threading
 import urllib.parse
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
+
+# The probes import their shared modules from beside them, as they do in the image.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "probes"))
 
 # The probe tests' fixed clock; test_alerting_probe.py and test_nagios_cgi.py use the same value.
 NOW = 1795400000
@@ -103,6 +108,8 @@ def _handler(fake: FakeNagios):
         """statusjson.cgi on GET, cmd.cgi on POST, both behind basic auth."""
 
         def _send(self, code: int, body: str, content_type: str) -> None:
+            # Its own copy on purpose: a fake Nagios must not share the probes' server code.
+            # pylint: disable=duplicate-code
             data = body.encode()
             self.send_response(code)
             self.send_header("Content-Type", content_type)

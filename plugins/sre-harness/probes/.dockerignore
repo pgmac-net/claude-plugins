@@ -5,4 +5,5 @@
 !vm_write_probe.py
 !healthcheck.py
 !nagios_cgi.py
+!probe_server.py
 !send_alerting_canary.py

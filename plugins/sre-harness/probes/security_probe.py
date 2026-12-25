@@ -57,13 +57,11 @@ Credentials, all read from files (mode 600) and never logged:
 # pylint: disable=duplicate-code
 from __future__ import annotations
 
-import argparse
 import base64
 import hashlib
 import json
 import logging
 import re
-import signal
 import subprocess
 import threading
 import time
@@ -73,8 +71,10 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+
+import probe_server
 
 LOG = logging.getLogger("security-probe")
 
@@ -881,7 +881,7 @@ def _escape(value: str) -> str:
 def make_handler(probe: SecurityProbe):
     """Build the /probe?target=<name> request handler for probe."""
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(probe_server.Handler):
         """Serves /probe only."""
 
         def do_GET(self):  # pylint: disable=invalid-name
@@ -889,34 +889,21 @@ def make_handler(probe: SecurityProbe):
             url = urllib.parse.urlsplit(self.path)
             target = urllib.parse.parse_qs(url.query).get("target", [""])[0]
             if url.path != "/probe" or target not in TARGETS:
-                self.send_response(404)
-                self.end_headers()
+                self.send_status(404)
                 return
             body = probe.render(target)
             if body is None:
-                self.send_response(503)
-                self.end_headers()
+                self.send_status(503)
                 return
-            data = body.encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; version=0.0.4")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        def log_message(self, *_args):
-            """Silence per-request logging."""
+            self.send_text(200, body)
 
     return Handler
 
 
 def parse_args(argv=None) -> tuple[Config, bool]:
     """Build a Config from the command line, and whether to run one cycle only."""
-    defaults = Config()
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = probe_server.config_parser(__doc__, Config())
     parser.add_argument("--once", action="store_true", help="run one cycle, print every target, exit")
-    for name, value in vars(defaults).items():
-        parser.add_argument(f"--{name.replace('_', '-')}", type=type(value), default=value)
     args = vars(parser.parse_args(argv))
     once = bool(args.pop("once"))
     missing = [f"--{name.replace('_', '-')}" for name in ("dt_url", "owner") if not args[name]]
@@ -935,23 +922,8 @@ def main(argv=None) -> int:
         for target in TARGETS:
             print(f"# target={target}\n{probe.render(target)}")
         return 0
-    stop = threading.Event()
     server = ThreadingHTTPServer((config.listen, config.port), make_handler(probe))
-
-    def on_signal(_signum, _frame):
-        # server.shutdown() blocks until serve_forever returns, so it cannot run
-        # on the thread that is inside serve_forever (this handler's thread).
-        threading.Thread(target=server.shutdown, daemon=True).start()
-
-    signal.signal(signal.SIGTERM, on_signal)
-    signal.signal(signal.SIGINT, on_signal)
-    threading.Thread(target=probe.loop, args=(stop,), daemon=True).start()
-    LOG.info("serving /probe on %s:%d", config.listen, config.port)
-    try:
-        server.serve_forever()
-    finally:
-        stop.set()
-        LOG.info("stopped")
+    probe_server.serve(server, probe.loop, LOG, "/probe")
     return 0
 
 

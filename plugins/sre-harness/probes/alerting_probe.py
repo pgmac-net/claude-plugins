@@ -29,22 +29,17 @@ If the last finished cycle is older than stale_after seconds, /metrics reports
 0, so a wedged loop reads as failing and never serves a stale 1.
 """
 
-# The /metrics server and argument boilerplate repeat nfs_probe.py on purpose: each probe is
-# one file. The Nagios CGI client is the exception, shared with send_alerting_canary.py so the
-# rules that protect its login (nagios_cgi.py) exist once.
-# pylint: disable=duplicate-code
 from __future__ import annotations
 
-import argparse
 import logging
 import os
-import signal
 import threading
 import time
 from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 
 import nagios_cgi
+import probe_server
 
 LOG = logging.getLogger("alerting-probe")
 
@@ -111,9 +106,7 @@ class AlertingProbe:
     def __init__(self, config: Config, clock=time.time):
         self.config = config
         self.clock = clock
-        self._state_lock = threading.Lock()
-        self._last: CycleResult | None = None
-        self._finished_at = 0.0
+        self._last = probe_server.LastCycle()
 
     def read_http_status(self) -> StatusRead | str:
         """The canary's status from statusjson.cgi, or a failure line."""
@@ -169,27 +162,14 @@ class AlertingProbe:
 
     def record(self, result: CycleResult) -> None:
         """Store a finished cycle and log it if it failed."""
-        with self._state_lock:
-            self._last = result
-            self._finished_at = time.monotonic()
+        self._last.keep(result.ok, result.duration)
         if not result.ok:
             LOG.error("failed: %s", "; ".join(result.failures))
 
     def render(self) -> str | None:
         """Prometheus text for /metrics, or None before the first cycle."""
-        with self._state_lock:
-            last, finished = self._last, self._finished_at
-        if last is None:
-            return None
-        fresh = (time.monotonic() - finished) <= self.config.stale_after
-        success = 1 if (last.ok and fresh) else 0
-        return (
-            "# HELP probe_success Whether the alerting canary passed (0 if the result is stale).\n"
-            "# TYPE probe_success gauge\n"
-            f"probe_success {success}\n"
-            "# HELP probe_duration_seconds Duration of the last finished probe cycle.\n"
-            "# TYPE probe_duration_seconds gauge\n"
-            f"probe_duration_seconds {last.duration:.3f}\n"
+        return self._last.render(
+            "Whether the alerting canary passed (0 if the result is stale).", self.config.stale_after
         )
 
     def loop(self, stop: threading.Event) -> None:
@@ -200,38 +180,9 @@ class AlertingProbe:
             stop.wait(max(0.0, self.config.interval - result.duration))
 
 
-def make_handler(probe: AlertingProbe):
-    """Build the /metrics request handler for probe."""
-
-    class Handler(BaseHTTPRequestHandler):
-        """Serves /metrics only."""
-
-        def do_GET(self):  # pylint: disable=invalid-name
-            """Answer GET /metrics; 503 before the first cycle has finished."""
-            body = probe.render() if self.path == "/metrics" else None
-            if body is None:
-                self.send_response(404 if self.path != "/metrics" else 503)
-                self.end_headers()
-                return
-            data = body.encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; version=0.0.4")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        def log_message(self, *_args):
-            """Silence per-request logging."""
-
-    return Handler
-
-
 def parse_args(argv=None) -> Config:
     """Build a Config from the command line."""
-    defaults = Config()
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    for name, value in vars(defaults).items():
-        parser.add_argument(f"--{name.replace('_', '-')}", type=type(value), default=value)
+    parser = probe_server.config_parser(__doc__, Config())
     config = Config(**vars(parser.parse_args(argv)))
     if not config.nagios_url:
         parser.error("--nagios-url is required")
@@ -246,23 +197,8 @@ def main(argv=None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     config = parse_args(argv)
     probe = AlertingProbe(config)
-    stop = threading.Event()
-    server = ThreadingHTTPServer((config.listen, config.port), make_handler(probe))
-
-    def on_signal(_signum, _frame):
-        # server.shutdown() blocks until serve_forever returns, so it cannot run
-        # on the thread that is inside serve_forever (this handler's thread).
-        threading.Thread(target=server.shutdown, daemon=True).start()
-
-    signal.signal(signal.SIGTERM, on_signal)
-    signal.signal(signal.SIGINT, on_signal)
-    threading.Thread(target=probe.loop, args=(stop,), daemon=True).start()
-    LOG.info("serving /metrics on %s:%d", config.listen, config.port)
-    try:
-        server.serve_forever()
-    finally:
-        stop.set()
-        LOG.info("stopped")
+    server = ThreadingHTTPServer((config.listen, config.port), probe_server.metrics_handler(probe.render))
+    probe_server.serve(server, probe.loop, LOG, "/metrics")
 
 
 if __name__ == "__main__":
