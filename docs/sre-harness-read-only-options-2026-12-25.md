@@ -6,7 +6,7 @@ The gateway runs shell lines that only read without asking a responder. The judg
 
 ## What changed
 
-- **One table, one reading.** `GETOPT` in `scripts/read_only.py` says which options each program takes, which take a value and which name a file. Every rule starts from that reading, so two parts of the judge cannot disagree about what a word is.
+- **One table, one reading.** `GETOPT` in `scripts/read_options.py` says which options each program takes, which take a value and which name a file. Every rule starts from that reading, so two parts of the judge cannot disagree about what a word is.
 - **Files named by options are checked** against the deny rules, however the option is written.
 - **`printf`** takes a literal format of text and conversions that print.
 - **`date`** asks when an operand is not a `+format`.

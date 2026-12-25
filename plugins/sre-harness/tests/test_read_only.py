@@ -7,6 +7,7 @@ from pathlib import Path
 import chat_policy
 import pytest
 import read_only
+import read_options
 import tool_policy
 
 SCRIPTS = Path("/opt/plugin/scripts")
@@ -693,7 +694,7 @@ def test_an_option_that_is_not_listed_asks(policy, home, program):
     letters = read_only.GETOPT[program][0]
     names = {spec.split("=")[0] for spec in read_only.GETOPT[program][1].split()}
     unlisted = [c for c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" if c not in letters]
-    options = [f"-{c}" for c in unlisted if not (c.isdigit() and program in read_only.COUNTS)]
+    options = [f"-{c}" for c in unlisted if not (c.isdigit() and program in read_options.COUNTS)]
     options += [
         "--no-such-option",
         "--no-such-option=x",
@@ -912,8 +913,8 @@ def test_a_glob_for_files_that_cannot_be_protected_runs(policy, home, command):
     ],
 )
 def test_two_patterns_overlap_when_a_name_fits_both(one, other, meet):
-    # pylint: disable-next=protected-access
-    assert read_only._overlap(one, other) is meet and read_only._overlap(other, one) is meet
+    for first, second in ((one, other), (other, one)):
+        assert read_only._overlap(first, second) is meet  # pylint: disable=protected-access
 
 
 @pytest.mark.parametrize("cwd", ["site", None])

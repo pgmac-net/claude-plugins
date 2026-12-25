@@ -250,6 +250,7 @@ Everything after the group (and, for `catalog` and `site`, the verb) goes to the
 | `scripts/assist.py` | Optional advisory second opinions from a judgment model, with masking |
 | `scripts/chat_policy.py` | Tool policy for an agent driven from chat: the read-only allow-list, the deny-list, checks on a site's additions |
 | `scripts/read_only.py` | Judges whether a shell command line only reads, so the chat gateway can run it without asking (ADR 0040) |
+| `scripts/read_options.py` | The options of each program that judge knows, and which of them name a file |
 | `scripts/slo.py` | Journeys and SLOs: `check`, `generate` (recording rules), `dashboard`, `status` (attainment, budget remaining, budget state, freeze) |
 | `scripts/budget.py` | Error-budget enforcement and history: the live Tier 2 gate, the Nagios check, daily snapshots |
 | `scripts/report.py` | The monthly reliability report, from snapshots, the catalog and the incident tracker, ending with the recommendations backlog |
