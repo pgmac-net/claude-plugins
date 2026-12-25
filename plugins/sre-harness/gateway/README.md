@@ -330,6 +330,7 @@ Switch on with `SRE_GATEWAY_AGENT=opencode-go`, `SRE_GATEWAY_MODEL=opencode-go/<
 | An approval reused or replayed | Single-use requests; the audit approval names one `tool_use_id` and its exact input; verify credits only that call | — |
 | Approval with no record | Decision written before the answer; a failed write refuses the call | The log is kept by cooperating software on the same account, not tamper-proof |
 | Messages from outsiders steer the agent | Only listed responders reach it; channels are private | A responder can paste text that tries to instruct the agent. The approval gate and deny-list bound what follows |
+| Chat text forges a timeline entry: the gateway's App is a trusted author (`incident.responders`) | Every comment the gateway copies to the issue has HTML comment openings escaped, so none can hold an entry's marker | The agent writes typed entries itself, with `timeline.py`. A `gh issue comment` it asks for can carry a marker if an approver allows it |
 | The agent reads or leaks a credential | Deny-list; the gateway's Slack tokens are removed from its environment before the agent starts; every post is redacted | The Claude token must stay in the agent's environment. Claude Code's own read-only commands can reach files the deny-list names, on a best-effort basis |
 | An inbound attack surface | Socket Mode: outbound websocket only | — |
 | Shared usage limits | Limit hits are posted; sessions are capped | Incidents compete with interactive use of the same subscription |

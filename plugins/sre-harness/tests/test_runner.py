@@ -434,6 +434,21 @@ class TestPrivateRecord:
         assert after["promoted_to"] == promoted["id"] and after["status"] == "resolved"
         assert incident.main(["promote", "--incident", private["id"], "--by", "Owner"]) == 2
 
+    def test_promote_does_not_yet_carry_entries_the_app_wrote(self, gh, capsys, edit_site):
+        """Pins what is copied to a tracker that may be public. More is for the owner to decide (homelabia#718)."""
+        app = "example-writer[bot]"
+        edit_site(lambda doc: doc["incident"].update({"responders": [app]}))
+        private = open_auto(capsys)
+        state = sre_common.read_incident_state(private["id"])
+        timeline.post(state, "summary", "written by a member", "UTC", None)
+        timeline.post(state, "summary", "written by the app", "UTC", None)
+        gh.comments[-1].update({"author": app, "account": "Bot", "association": "NONE"})
+        assert [e["type"] for e in timeline.fetch(state, [app])] == ["summary", "summary"], "the App is trusted"
+        assert incident.main(["promote", "--by", "Owner"]) == 0
+        posted = [c["body"] for c in gh.comments]
+        assert any("(from triage) written by a member" in body for body in posted)
+        assert not any("(from triage) written by the app" in body for body in posted)
+
     @pytest.mark.usefixtures("gh")
     def test_a_drill_is_never_promoted_and_people_incidents_are_not_dismissed(self, capsys):
         open_auto(capsys, "--drill")

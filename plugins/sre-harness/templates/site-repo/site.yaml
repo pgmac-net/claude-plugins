@@ -111,6 +111,9 @@ incident:
   #   api_key_env: TYPESAFE_API_KEY
   #   mask_file: site-identifiers.txt
   #   model: <pin a model id>
+  # Logins whose timeline entries are trusted, beyond the tracker's owner, members and collaborators.
+  # List the GitHub App the gateway writes as. It gives no say over the agent or approvals (see chat).
+  # responders: ["<app name>[bot]"]
   # Practice incidents are tracked here, never in a public repository.
   drill:
     repo: catalog

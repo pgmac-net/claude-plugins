@@ -41,8 +41,11 @@ from sre_common import SiteError, guarded, iso_utc, load_site, local_clock, pars
 
 TYPES = ("discovery", "milestone", "action", "update", "handover", "summary", "decision")
 STATUS_TYPES = ("update", "handover", "summary")
+# What a marker starts with. The parser's pattern is built from it and defuse() removes it, so nothing that has
+# been defused can be read as a marker, whatever its case, spacing or place in the comment.
+MARKER_OPEN = "<!--"
 MARKER = re.compile(
-    r"^<!-- sre-harness:timeline v1 type=([a-z]+) at=(\S+)(?: audit=([0-9a-f]{64}) n=(\d{1,9}))? -->\s*$"
+    rf"^{MARKER_OPEN} sre-harness:timeline v1 type=([a-z]+) at=(\S+)(?: audit=([0-9a-f]{{64}}) n=(\d{{1,9}}))? -->\s*$"
 )
 VISIBLE = re.compile(r"^\*\*[^*]+\*\* — ?")
 HANDOVER_FIELDS = (
@@ -69,11 +72,36 @@ def render(entry_type: str, text: str, moment, timezone: str, anchor: tuple[int,
     host, so the log cannot later be rewritten below that point unnoticed.
     """
     pin = f" audit={anchor[1]} n={anchor[0]}" if anchor else ""
-    marker = f"<!-- sre-harness:timeline v1 type={entry_type} at={iso_utc(moment)}{pin} -->"
+    marker = f"{MARKER_OPEN} sre-harness:timeline v1 type={entry_type} at={iso_utc(moment)}{pin} -->"
     return f"{marker}\n**{local_clock(moment, timezone)} · {entry_type.capitalize()}** — {text.strip()}\n"
 
 
+def defuse(text: str) -> str:
+    """Text from outside, safe to post as an account whose markers are trusted.
+
+    Every HTML comment opening is escaped, so it shows as typed (in a code block, as the escape). Use it for each
+    comment that is not a timeline entry (homelabia#718).
+    """
+    return text.replace(MARKER_OPEN, "&lt;!--")
+
+
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+APP_SUFFIX = "[bot]"
+
+
+def is_trusted(comment: dict[str, Any], responders: list[str] | None) -> bool:
+    """Whether a comment's author may write typed entries.
+
+    The repository's owner, members and collaborators may, and so may a login the site lists. A GitHub App's
+    login ends in '[bot]', which no person can register, and its account type is 'Bot'. Both must agree, so a
+    person who takes the App's name without the suffix is not the App.
+    """
+    if comment.get("association") in TRUSTED_ASSOCIATIONS:
+        return True
+    login = comment["author"].lower()
+    if login not in {listed.lower() for listed in responders or []}:
+        return False
+    return login.endswith(APP_SUFFIX) == (comment.get("account") == "Bot")
 
 
 def parse(body: str, created_at: str, author: str, trusted: bool = True) -> dict[str, Any]:
@@ -107,7 +135,7 @@ def fetch(state: dict[str, Any], responders: list[str] | None = None) -> list[di
     """Every entry of an incident's timeline, oldest first.
 
     Trusted authors are the repository's owner, members and collaborators, plus
-    any login the site lists under incident.responders.
+    any login the site lists under incident.responders, such as the App the gateway writes as.
     """
     out = sre_common.run_gh(
         [
@@ -115,17 +143,18 @@ def fetch(state: dict[str, Any], responders: list[str] | None = None) -> list[di
             f"repos/{state['repo']}/issues/{state['number']}/comments",
             "--paginate",
             "--jq",
-            ".[] | {body: .body, created_at: .created_at, author: .user.login, association: .author_association}",
+            '.[] | {body: .body, created_at: .created_at, author: (.user.login // "ghost"), '
+            "account: .user.type, association: .author_association}",
         ]
     )
-    allowed = {login.lower() for login in responders or []}
     entries = []
     for line in out.splitlines():
         if not line.strip():
             continue
         comment = json.loads(line)
-        trusted = comment.get("association") in TRUSTED_ASSOCIATIONS or comment["author"].lower() in allowed
-        entries.append(parse(comment["body"], comment["created_at"], comment["author"], trusted))
+        entries.append(
+            parse(comment["body"], comment["created_at"], comment["author"], is_trusted(comment, responders))
+        )
     return sorted(entries, key=lambda entry: entry["at"])
 
 

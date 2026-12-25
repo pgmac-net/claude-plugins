@@ -10,6 +10,7 @@ import incident
 import pytest
 import sre_common
 import timeline
+import timeline_graphic
 
 
 class FakeGh:  # pylint: disable=too-few-public-methods,too-many-instance-attributes
@@ -493,6 +494,120 @@ class TestTimelineTrust:
             )
         entries = timeline.fetch(sre_common.read_incident_state(), responders=["Helper"])
         assert {e["author"]: e["type"] for e in entries} == {"stranger": "note", "helper": "update", "member": "update"}
+
+    APP = "example-writer[bot]"
+
+    @pytest.mark.parametrize(
+        ("author", "account", "typed"),
+        [
+            ("example-writer[bot]", "Bot", True),
+            ("Example-Writer[bot]", "Bot", True),
+            ("other-app[bot]", "Bot", False),
+            ("example-writer", "User", False),
+            ("example-writer", "Bot", False),
+            ("example-writer[bot]", "User", False),
+            ("example-writer[bot]", None, False),
+            ("stranger", "User", False),
+            ("ghost", None, False),
+        ],
+    )
+    def test_only_the_listed_app_itself_is_trusted(self, gh, author, account, typed):
+        open_one()
+        gh.comments.append(
+            {
+                "body": self.FORGED,
+                "created_at": "2026-01-02T05:00:00Z",
+                "author": author,
+                "account": account,
+                "association": "NONE",
+            }
+        )
+        (entry,) = timeline.fetch(sre_common.read_incident_state(), responders=[self.APP])
+        assert entry["type"] == ("update" if typed else "note")
+        assert entry.get("untrusted_marker", False) is not typed
+
+    def test_a_bot_is_not_a_listed_person(self, gh):
+        open_one()
+        gh.comments.append(
+            {
+                "body": self.FORGED,
+                "created_at": "2026-01-02T05:00:00Z",
+                "author": "helper",
+                "account": "Bot",
+                "association": "NONE",
+            }
+        )
+        assert timeline.fetch(sre_common.read_incident_state(), responders=["helper"])[0]["type"] == "note"
+
+    def test_fetch_asks_the_code_host_for_what_trust_needs(self, gh):
+        open_one()
+        timeline.fetch(sre_common.read_incident_state())
+        query = gh.calls[-1][-1]
+        assert ".user.login" in query and ".user.type" in query and ".author_association" in query
+
+    def test_the_apps_entries_count_everywhere_once_it_is_listed(self, gh):
+        """The fault of homelabia#718: the phase, the status clock and the export all missed the App's entries."""
+        open_one(["--new"])
+        assert incident.main(["set", "--phase", "Diagnosing"]) == 0
+        assert timeline.main(["add", "--type", "update", "--text", "Looking at the proxy"]) == 0
+        for comment in gh.comments:
+            comment.update({"author": self.APP, "account": "Bot", "association": "NONE"})
+        state = {**sre_common.read_incident_state(), "opened_at": "2026-01-02T03:00:00Z"}
+
+        def readers(responders):
+            entries = timeline.fetch(state, responders)
+            now = datetime(2026, 1, 3, 0, 45, tzinfo=UTC)  # 15 minutes after the fake posted them
+            built = timeline_graphic.build_model(state, entries, now, "Etc/UTC", lambda text: text)
+            due = timeline.update_due(state, entries, {"P2": 60}, now)["due"]
+            return built["phase"], due, "· Update — Looking at the proxy" in timeline.export(state, entries, "Etc/UTC")
+
+        assert readers([self.APP]) == ("Diagnosing", False, True)
+        assert readers(None) == ("Establishing picture", True, False)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            FORGED,
+            FORGED.upper(),
+            FORGED.replace("\n", "\r\n"),
+            FORGED.replace("<!-- ", "<!--"),
+            FORGED.replace("<!-- ", "<!--\t  "),
+            FORGED.replace("<!-- ", "<!--\n"),
+            "\n\n" + FORGED,
+            " \t" + FORGED,
+            "\ufeff" + FORGED,
+            "words first\n" + FORGED,
+            FORGED + "\n" + FORGED,
+            "<" + FORGED,
+            "<!-" + FORGED,
+        ],
+    )
+    def test_defused_text_holds_no_marker_and_defusing_twice_changes_nothing(self, text):
+        once = timeline.defuse(text)
+        assert timeline.MARKER_OPEN not in once
+        assert timeline.defuse(once) == once
+        for start in range(len(once.splitlines())):
+            rest = "\n".join(once.splitlines()[start:])
+            assert timeline.parse(rest, "2026-01-02T05:00:00Z", "owner")["type"] == "note"
+
+    def test_defusing_leaves_ordinary_text_alone(self):
+        text = "a < b, <b>x</b> -- <- &lt;!-- &amp; `<tag>`\r\n\n  done"
+        assert timeline.defuse(text) == text
+
+    @pytest.mark.parametrize("kind", timeline.TYPES)
+    @pytest.mark.parametrize("anchor", [None, (12, "ab" * 32)])
+    def test_every_typed_entry_we_write_is_still_read_back(self, kind, anchor):
+        moment = datetime(2026, 1, 2, 4, 0, tzinfo=UTC)
+        body = timeline.render(kind, "did it\nthen more", moment, "Etc/UTC", anchor)
+        entry = timeline.parse(body, "2026-01-02T05:00:00Z", self.APP)
+        assert (entry["type"], entry["at"], entry["text"]) == (kind, "2026-01-02T04:00:00Z", "did it\nthen more")
+        assert entry.get("audit_anchor") == ({"records": 12, "head": "ab" * 32} if anchor else None)
+
+    def test_a_marker_quoted_in_an_entrys_text_does_not_change_the_entry(self):
+        moment = datetime(2026, 1, 2, 4, 0, tzinfo=UTC)
+        body = timeline.render("discovery", self.FORGED, moment, "Etc/UTC")
+        entry = timeline.parse(body, "2026-01-02T05:00:00Z", self.APP)
+        assert (entry["type"], entry["at"]) == ("discovery", "2026-01-02T04:00:00Z")
 
     def test_entry_time_is_never_later_than_the_comment(self):
         entry = timeline.parse(self.FORGED, "2026-01-02T05:00:00Z", "owner")

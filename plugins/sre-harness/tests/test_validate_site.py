@@ -37,6 +37,17 @@ def test_reserved_sections_must_stay_empty(edit_site):
     assert any(err.startswith("site.yaml: slo") for err in errors_for(site))
 
 
+@pytest.mark.parametrize("login", ["helper", "Helper-2", "example-writer[bot]"])
+def test_a_person_or_an_app_can_be_a_trusted_timeline_author(edit_site, login):
+    assert errors_for(edit_site(lambda doc: doc["incident"].update({"responders": [login]}))) == []
+
+
+@pytest.mark.parametrize("login", ["[bot]", "x[bot]y", "x[admin]", "x[bot][bot]", "x [bot]", "x[BOT]", "-x[bot]"])
+def test_anything_else_in_brackets_is_not_a_login(edit_site, login):
+    found = errors_for(edit_site(lambda doc: doc["incident"].update({"responders": [login]})))
+    assert any(err.startswith("site.yaml: incident/responders") for err in found)
+
+
 def test_unknown_chat_key_is_rejected(edit_site):
     site = edit_site(lambda doc: doc.update({"chat": {"channel": "ops"}}))
     assert any(err.startswith("site.yaml: chat") for err in errors_for(site))

@@ -725,9 +725,9 @@
           "uniqueItems": true,
           "items": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*$"
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*(\\[bot\\])?$"
           },
-          "description": "Code-host logins whose timeline entries are trusted, beyond the tracker repository's owner, members and collaborators."
+          "description": "Code-host logins whose timeline entries are trusted, beyond the tracker repository's owner, members and collaborators. List the GitHub App the gateway writes as, with its [bot] suffix. This gives no other power: who may talk to the agent or approve is under chat."
         }
       }
     },

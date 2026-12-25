@@ -57,11 +57,12 @@ class GhTracker:
         self._doc = doc
 
     async def comment(self, incident: str, body: str) -> None:
+        """Post a comment that is never a timeline entry: it carries chat text, and our markers are trusted."""
         repo, number = harness.sre_common.split_incident_id(incident, self._doc)
         await asyncio.to_thread(
             harness.sre_common.run_gh,
             ["issue", "comment", str(number), "--repo", repo, "--body-file", "-"],
-            body,
+            harness.timeline.defuse(body),
             60,
         )
 
