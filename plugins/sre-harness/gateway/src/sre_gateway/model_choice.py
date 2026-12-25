@@ -9,8 +9,9 @@ fallback model and the message is sent again. A question always runs on the defa
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any
+from collections.abc import Awaitable, Callable, Collection, Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from sre_gateway import harness
 from sre_gateway.agent import Limit, TurnEnd
@@ -21,8 +22,10 @@ from sre_gateway.models import DEFAULT_WORD, MAX_OPTIONS, ModelChoice, ModelInfo
 from sre_gateway.status import code
 
 if TYPE_CHECKING:
-    from sre_gateway.gateway import Session, Settings
+    from sre_gateway.chat import ChatAdapter, Posted
+    from sre_gateway.indicator import IndicatedChat
     from sre_gateway.moved_scripts import MovedScripts
+    from sre_gateway.session import Session
 
 log = logging.getLogger(__name__)
 
@@ -43,30 +46,30 @@ RETRY_PREFIX = (
 )
 
 
-class ModelMixin:
-    """Mixed into Gateway, which owns the chat, the sessions and the agents."""
+@dataclass(frozen=True)
+class ChosenModels:
+    """The model each conversation runs on, each change to it, and what its turns used."""
 
-    settings: Settings
-    sessions: dict[str, Session]
     agents: Agents
-    takeover: Takeover
-    _record_model: ModelRecorder | None
+    record: ModelRecorder | None
+    save: Callable[[], None]
+    say: Callable[[Place, str], Awaitable[Posted | None]]
+    # Stops a conversation's agent; the next message starts it again.
+    park: Callable[[Session], Awaitable[None]]
 
-    # --- which model a conversation runs on -------------------------------------------------
-
-    def model_of(self, session: Session) -> str | None:
+    def of(self, session: Session) -> str | None:
         """The conversation's chosen model, None for the default. A question never has one."""
         conv = session.conv
         if session.question or not conv.model or conv.model_agent != self.agents.agent_of(session):
             return None
         return conv.model
 
-    def model_shown(self, session: Session) -> str:
+    def shown(self, session: Session) -> str:
         """The model a conversation's agent runs on, or will run on from its next turn, named for people."""
         choice = self.agents.choice_of(self.agents.agent_of(session))
-        return "" if choice is None else choice.shown(self.model_of(session))
+        return "" if choice is None else choice.shown(self.of(session))
 
-    async def model_for_start(self, session: Session) -> str | None:
+    async def for_start(self, session: Session) -> str | None:
         """The model to start this conversation's agent on: its choice, unless that may no longer run."""
         conv = session.conv
         if not conv.model or session.question:
@@ -77,23 +80,23 @@ class ModelMixin:
         if not stale:
             return conv.model
         old = conv.model
-        await self._set_model(session, None, "stale", None, None)
-        await self._say(
+        await self.set(session, None, "stale", None, None)
+        await self.say(
             session.place,
             f"The model chosen for this conversation ({old}) is no longer allowed here; "
-            f"it runs on the default ({self.model_shown(session)}) from now.",
+            f"it runs on the default ({self.shown(session)}) from now.",
         )
-        return self.model_of(session)
+        return self.of(session)
 
-    async def apply_pending_model(self, session: Session) -> None:
+    async def apply_pending(self, session: Session) -> None:
         """Between turns: stop an agent that is not the one, or not on the model, now chosen; the next start is."""
         if session.driver is None or session.busy:
             return
-        if (session.driver_agent, session.driver_model) != (self.agents.agent_of(session), self.model_of(session)):
+        if (session.driver_agent, session.driver_model) != (self.agents.agent_of(session), self.of(session)):
             log.info("conversation %s moves to another model", session.conv.incident or session.sid)
-            await self._park(session)
+            await self.park(session)
 
-    async def _set_model(  # noqa: PLR0913, PLR0917  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    async def set(  # noqa: PLR0913, PLR0917  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,
         session: Session,
         model: str | None,
@@ -108,7 +111,7 @@ class ModelMixin:
         """
         conv, main = session.conv, self.agents.main
         before, agent = conv.agent or main, agent or self.agents.agent_of(session)
-        old = conv.model if before != self.agents.agent_of(session) else self.model_of(session)
+        old = conv.model if before != self.agents.agent_of(session) else self.of(session)
         default = getattr(self.agents.choice_of(agent), "default", None)
         if agent == main:
             new = None if model == default else model
@@ -117,14 +120,37 @@ class ModelMixin:
         conv.model, conv.model_agent = new, (agent if new else None)
         conv.agent = "" if agent == main else agent
         agents = (before, agent) if before != agent else (None, None)
-        self._save()
-        if conv.incident and self._record_model is not None:
+        self.save()
+        if conv.incident and self.record is not None:
             with noted(log, session, "could not record the model change", "recording the model change"):
-                self._record_model(ModelChange(conv.incident, conv.session_id, old, new, cause, by, reason, *agents))
+                self.record(ModelChange(conv.incident, conv.session_id, old, new, cause, by, reason, *agents))
 
-    # --- failover -----------------------------------------------------------------------------
+    def note_usage(self, session: Session, end: TurnEnd) -> None:
+        """Add a turn's tokens and cost to its conversation, under the model it ran on."""
+        session.last_end = end
+        choice = self.agents.choice_of(session.driver_agent)
+        name = choice.shown(session.driver_model) if choice else (session.driver_model or DEFAULT_WORD)
+        add_usage(session.conv.usage, name, end.tokens_in, end.tokens_out, end.cost_usd)
 
-    async def turn_with_failover(self, session: Session, message: str) -> None:
+    def note_limit(self, event: Limit, session: Session | None = None) -> None:
+        """Keep what a turn reported of its account's limits. No session: work of the gateway's own agent."""
+        self.agents.limits_of(session.driver_agent if session else self.agents.main)[event.kind] = event
+
+
+@dataclass(frozen=True)
+class Failover:
+    """Runs a turn, and when its model fails, runs it again on the next one."""
+
+    agents: Agents
+    chosen: ChosenModels
+    takeover: Takeover
+    moved_scripts: MovedScripts
+    say: Callable[[Place, str], Awaitable[Posted | None]]
+    run_turn: Callable[[Session, str], Awaitable[None]]
+    # Starts a conversation's agent; whether it did.
+    start: Callable[[Session], Awaitable[bool]]
+
+    async def turn(self, session: Session, message: str) -> None:
         """Run one turn; when its model failed, move to the next fallback model and send the message again.
 
         With no model left, or when the whole provider failed, the backup agent is offered (ADR 0043).
@@ -133,7 +159,7 @@ class ModelMixin:
         original = message
         while True:
             session.last_end = None
-            await self._turn(session, self.moved_scripts.told(session, self.takeover.briefed(session, message)))
+            await self.run_turn(session, self.moved_scripts.told(session, self.takeover.briefed(session, message)))
             end = session.last_end
             if end is not None and not end.error:
                 await self.takeover.answered(session)
@@ -149,86 +175,45 @@ class ModelMixin:
             if following is None:
                 if not await self.takeover.provider_down(session, end, original) and self.agents.models.fallbacks:
                     session.held.append(original)
-                    await self._say(
+                    await self.say(
                         session.place,
                         "Every fallback model failed too. The message is kept: send any message here and it goes "
                         "to the agent first.",
                     )
                 return
             reason = (end.error or "")[:REASON_CHARS]
-            await self._set_model(session, following, "failover", None, reason)
+            await self.chosen.set(session, following, "failover", None, reason)
             shown = self.agents.models.shown
-            await self._say(
+            await self.say(
                 session.place,
                 f"{shown(failed or None)} failed ({reason}); switched to {shown(following)} "
                 "and sending the message again. `/incident model` switches back.",
             )
-            await self._park(session)
-            if not await self._start_with_retries(session):
+            await self.chosen.park(session)
+            if not await self.start(session):
                 session.held.append(original)
                 return
             message = RETRY_PREFIX + original
 
-    # --- usage --------------------------------------------------------------------------------
 
-    def note_usage(self, session: Session, end: TurnEnd) -> None:
-        """Add a turn's tokens and cost to its conversation, under the model it ran on."""
-        session.last_end = end
-        choice = self.agents.choice_of(session.driver_agent)
-        name = choice.shown(session.driver_model) if choice else (session.driver_model or DEFAULT_WORD)
-        add_usage(session.conv.usage, name, end.tokens_in, end.tokens_out, end.cost_usd)
+@dataclass(frozen=True)
+class ModelCommands:  # pylint: disable=too-many-instance-attributes
+    """'/incident model' and '/incident usage', the menu, and the switch a responder makes with them."""
 
-    def note_limit(self, event: Limit, session: Session | None = None) -> None:
-        """Keep what a turn reported of its account's limits. No session: work of the gateway's own agent."""
-        self.agents.limits_of(session.driver_agent if session else self.agents.main)[event.kind] = event
+    chat: ChatAdapter | IndicatedChat
+    sessions: Mapping[str, Session]
+    responders: Collection[str]
+    agents: Agents
+    chosen: ChosenModels
+    takeover: Takeover
+    scrub: Callable[[str], str]
+    say: Callable[[Place, str], Awaitable[Posted | None]]
+    # A person's name in the chat.
+    name: Callable[[str], Awaitable[str]]
+    # Answers a command so that only the asker sees it.
+    answer: Callable[[Command, str], Awaitable[None]]
 
-    async def usage_text(self, session: Session) -> str:
-        label = session.conv.incident or session.sid
-        lines = [f"**Usage of {label}** (now on {code(self.model_shown(session) or 'the default')})"]
-        usage = session.conv.usage
-        if not usage:
-            lines.append("- nothing reported yet")
-        totals = [0, 0, 0.0]
-        for model, entry in sorted(usage.items()):
-            tokens_in, tokens_out, cost = int(entry.get("in", 0)), int(entry.get("out", 0)), entry.get("cost", 0.0)
-            totals = [totals[0] + tokens_in, totals[1] + tokens_out, totals[2] + float(cost)]
-            lines.append(
-                f"- {code(model)}: {tokens_in:,} in / {tokens_out:,} out tokens, ${float(cost):.4f}, "
-                f"{int(entry.get('turns', 0))} turn(s)"
-            )
-        if len(usage) > 1:
-            lines.append(f"- total: {totals[0]:,} in / {totals[1]:,} out tokens, ${totals[2]:.4f}")
-        if usage and self.agents.models and self.agents.models.agent == "opencode-go":
-            lines.append("- cost is at list price: calls the OpenCode Go subscription covers are not billed")
-        if self.agents.backup and any(name.startswith(self.agents.backup.models.prefix) for name in usage):
-            lines.append("- Claude Code's cost is at API prices: calls a Claude subscription covers are not billed")
-        lines.append("")
-        lines.append(await self._remaining_text(self.agents.agent_of(session)))
-        return "\n".join(lines)
-
-    async def _remaining_text(self, agent: str) -> str:
-        """The limits of an agent's account: asked for now where that is possible, else as last heard in a turn."""
-        choice, heard = self.agents.choice_of(agent), self.agents.limits_of(agent)
-        if choice is not None and choice.reads_limits:
-            asked = await choice.limits()
-            if asked is None:
-                return "What remains of the account's usage: the limits could not be read just now."
-            limits = asked
-            lines = ["What remains of the account's usage:"]
-        elif heard:
-            limits = [limit for _kind, limit in sorted(heard.items())]
-            lines = ["What remains of the account's usage, as the provider last reported it:"]
-        else:
-            return "What remains of the account's usage: the provider does not report it."
-        for limit in limits:
-            used = "" if limit.utilization is None else f"{limit.utilization:.0%} used, "
-            resets = f", resets {reset_text(limit.resets_at)}" if limit.resets_at else ""
-            lines.append(f"- {limit.kind.replace('_', ' ')}: {used}{limit.status}{resets}")
-        return "\n".join(lines)
-
-    # --- the commands ---------------------------------------------------------------------------
-
-    async def model_command(self, command: Command, text: str) -> bool:
+    async def command(self, command: Command, text: str) -> bool:
         """'/incident model …' and '/incident usage …': whether this command was one, and if so, answer it."""
         words = text.split()
         if command.name != "incident" or not words or words[0].lower() not in ("model", "usage"):
@@ -238,16 +223,16 @@ class ModelMixin:
         session, wanted, problem = self._target(verb, rest, here)
         if session is None and problem is None:
             return False  # more words than the command takes: it is an incident's description
-        if command.user not in self.settings.responders:
-            await self._answer(command, RESPONDERS_ONLY)
+        if command.user not in self.responders:
+            await self.answer(command, RESPONDERS_ONLY)
         elif problem is not None:
-            await self._answer(command, problem)
+            await self.answer(command, problem)
         elif verb == "usage":
-            await self._answer(command, await self.usage_text(session))
+            await self.answer(command, await self.usage_text(session))
         elif session.question:
-            await self._answer(command, QUESTION_MODEL)
+            await self.answer(command, QUESTION_MODEL)
         elif self.agents.models is None:
-            await self._answer(command, NO_CHOICE)
+            await self.answer(command, NO_CHOICE)
         elif wanted is None:
             await self._offer(command, session, None)
         else:
@@ -297,7 +282,7 @@ class ModelMixin:
             with logged(log, "could not offer the model menu", logging.WARNING):
                 await command.choose(menu)
                 return
-        await self._answer(command, menu.text)
+        await self.answer(command, menu.text)
 
     async def _menu(self, session: Session, refused: str | None) -> Menu:
         choice = self.agents.choice_of(self.agents.agent_of(session))
@@ -308,7 +293,7 @@ class ModelMixin:
         if refused is not None:
             allowed = "the allow-list" if choice.allowed else "the models the provider offers"
             lines.append(f"{code(refused[:80])} is not one of {allowed}.")
-        lines.append(f"**Model of {session.conv.incident or session.sid}**: {code(self.model_shown(session))}")
+        lines.append(f"**Model of {session.conv.incident or session.sid}**: {code(self.chosen.shown(session))}")
         if session.busy:
             lines.append("Its agent is working: a change applies from its next turn.")
         if choice.fallbacks:
@@ -317,14 +302,14 @@ class ModelMixin:
         lines.append("Choose below, or `/incident model <model>` (`default` goes back to the default):")
         own_lines, own_choices = self._own_options(session, choice, options)
         text = "\n".join([*lines, *own_lines, *other_lines])
-        return Menu(self._scrub(text), "Choose a model", session.conv.key, (*own_choices, *other_choices))
+        return Menu(self.scrub(text), "Choose a model", session.conv.key, (*own_choices, *other_choices))
 
     def _own_options(
         self, session: Session, choice: ModelChoice, options: list[ModelInfo]
     ) -> tuple[list[str], list[Choice]]:
         """The menu's lines and choices for the models of the agent in use."""
         main = self.agents.agent_of(session) == self.agents.main
-        current = self.model_of(session) or choice.default
+        current = self.chosen.of(session) or choice.default
         lines, choices = [], []
         for info in options:
             # On the backup agent every name carries its agent, and 'default' is the gateway's, not this agent's.
@@ -377,9 +362,9 @@ class ModelMixin:
         label, conv = session.conv.incident or session.sid, session.conv
         if conv.ended and agent != self.agents.main:
             return f"{label} is closed, so it stays on {agent_name(self.agents.main)}."
-        old, name = self.model_shown(session), await self._name(user)
-        await self._set_model(session, model, "responder", f"{name} ({user})", None, agent)
-        new = self.model_shown(session)
+        old, name = self.chosen.shown(session), await self.name(user)
+        await self.chosen.set(session, model, "responder", f"{name} ({user})", None, agent)
+        new = self.chosen.shown(session)
         await self.takeover.close_offer(session, f"{name} moved this to {new}.")
         later = " It moves when the agent's turn ends." if session.busy else ""
         if conv.session_agent == agent:
@@ -388,8 +373,8 @@ class ModelMixin:
             start = "The agent starts without the conversation so far and catches up from the incident's record."
         else:
             start = "The agent starts without the conversation so far."
-        await self._say(session.place, f"{name} moved this from {old} to {new}. {start}{later}")
-        await self.apply_pending_model(session)
+        await self.say(session.place, f"{name} moved this from {old} to {new}. {start}{later}")
+        await self.chosen.apply_pending(session)
         kept = " The kept message goes to it now." if self.takeover.send_held(session) else ""
         return f"{label} now runs on {code(new)}. {start}{later}{kept}"
 
@@ -400,16 +385,16 @@ class ModelMixin:
         choice = self.agents.choice_of(agent)
         assert choice is not None  # noqa: S101 - checked by the caller
         shown = choice.shown(model)
-        if model == (self.model_of(session) or choice.default):
+        if model == (self.chosen.of(session) or choice.default):
             return f"{session.conv.incident or session.sid} already runs on {code(shown)}."
-        name = await self._name(user)
-        await self._set_model(session, model, "responder", f"{name} ({user})", None)
+        name = await self.name(user)
+        await self.chosen.set(session, model, "responder", f"{name} ({user})", None)
         later = " It applies from the agent's next turn." if session.busy else ""
-        await self._say(session.place, f"{name} switched the model to {shown}.{later}")
-        await self.apply_pending_model(session)
+        await self.say(session.place, f"{name} switched the model to {shown}.{later}")
+        await self.chosen.apply_pending(session)
         return f"{session.conv.incident or session.sid} now runs on {code(shown)}.{later}"
 
-    async def on_pick(self, pick: Pick) -> None:
+    async def picked(self, pick: Pick) -> None:
         """A model picked from the menu: checked again, since the menu may be old and anyone can click."""
         session = self.sessions.get(pick.target)
 
@@ -418,7 +403,7 @@ class ModelMixin:
                 with logged(log, "could not answer a pick", logging.WARNING):
                     await pick.answer(text)
 
-        if pick.user not in self.settings.responders:
+        if pick.user not in self.responders:
             await reply(RESPONDERS_ONLY)
         elif session is None or session.conv.archived or session.question:
             await reply("That conversation is no longer open.")
@@ -431,15 +416,46 @@ class ModelMixin:
             else:
                 await reply(await self._switch_by(pick.user, session, agent, model))
 
-    if TYPE_CHECKING:
-        # Provided by Gateway and its other mixins.
-        chat: Any
-        moved_scripts: MovedScripts
-        _save: Callable[[], None]
-        _say: Callable[[Place, str], Awaitable[Any]]
-        _name: Callable[[str], Awaitable[str]]
-        _answer: Callable[[Command, str], Awaitable[None]]
-        _scrub: Callable[[str], str]
-        _park: Callable[[Session], Awaitable[None]]
-        _turn: Callable[[Session, str], Awaitable[None]]
-        _start_with_retries: Callable[[Session], Awaitable[bool]]
+    async def usage_text(self, session: Session) -> str:
+        label = session.conv.incident or session.sid
+        lines = [f"**Usage of {label}** (now on {code(self.chosen.shown(session) or 'the default')})"]
+        usage = session.conv.usage
+        if not usage:
+            lines.append("- nothing reported yet")
+        totals = [0, 0, 0.0]
+        for model, entry in sorted(usage.items()):
+            tokens_in, tokens_out, cost = int(entry.get("in", 0)), int(entry.get("out", 0)), entry.get("cost", 0.0)
+            totals = [totals[0] + tokens_in, totals[1] + tokens_out, totals[2] + float(cost)]
+            lines.append(
+                f"- {code(model)}: {tokens_in:,} in / {tokens_out:,} out tokens, ${float(cost):.4f}, "
+                f"{int(entry.get('turns', 0))} turn(s)"
+            )
+        if len(usage) > 1:
+            lines.append(f"- total: {totals[0]:,} in / {totals[1]:,} out tokens, ${totals[2]:.4f}")
+        if usage and self.agents.models and self.agents.models.agent == "opencode-go":
+            lines.append("- cost is at list price: calls the OpenCode Go subscription covers are not billed")
+        if self.agents.backup and any(name.startswith(self.agents.backup.models.prefix) for name in usage):
+            lines.append("- Claude Code's cost is at API prices: calls a Claude subscription covers are not billed")
+        lines.append("")
+        lines.append(await self._remaining_text(self.agents.agent_of(session)))
+        return "\n".join(lines)
+
+    async def _remaining_text(self, agent: str) -> str:
+        """The limits of an agent's account: asked for now where that is possible, else as last heard in a turn."""
+        choice, heard = self.agents.choice_of(agent), self.agents.limits_of(agent)
+        if choice is not None and choice.reads_limits:
+            asked = await choice.limits()
+            if asked is None:
+                return "What remains of the account's usage: the limits could not be read just now."
+            limits = asked
+            lines = ["What remains of the account's usage:"]
+        elif heard:
+            limits = [limit for _kind, limit in sorted(heard.items())]
+            lines = ["What remains of the account's usage, as the provider last reported it:"]
+        else:
+            return "What remains of the account's usage: the provider does not report it."
+        for limit in limits:
+            used = "" if limit.utilization is None else f"{limit.utilization:.0%} used, "
+            resets = f", resets {reset_text(limit.resets_at)}" if limit.resets_at else ""
+            lines.append(f"- {limit.kind.replace('_', ' ')}: {used}{limit.status}{resets}")
+        return "\n".join(lines)

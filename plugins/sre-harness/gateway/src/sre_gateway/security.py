@@ -627,7 +627,7 @@ class SecurityMixin:
                     elif isinstance(event, ToolOutput):
                         qlog.complete(event.tool_use_id, event.text, event.is_error)
                     elif isinstance(event, Limit):
-                        self.note_limit(event)
+                        self.chosen_models.note_limit(event)
                     elif isinstance(event, TurnEnd):
                         error = event.error
                         self.note_turn(error)
