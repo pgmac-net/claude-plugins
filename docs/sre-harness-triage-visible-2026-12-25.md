@@ -1,4 +1,4 @@
-# sre-harness 0.55.3: a running security triage can be seen (homelabia#725)
+# sre-harness 0.55.12: a running security triage can be seen (homelabia#725)
 
 - **Ticket:** pgmac-net/homelabia#725
 - **Decision records:** amendments to ADR 0039 (the busy file) and ADR 0029 (the hub line), in `plugins/sre-harness/docs/adr/`

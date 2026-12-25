@@ -82,7 +82,7 @@ def read(path: Path, now: float, stale: float = heartbeat.STALE_SECONDS) -> Snap
         written = float(body["written"])
         turns = tuple(clean(turn) for turn in body["turns"])
         approvals, questions = int(body["approvals"]), int(body["questions"])
-        triages = int(body.get("triages", 0))  # missing from a file written before 0.55.3
+        triages = int(body.get("triages", 0))  # missing from a file written before 0.55.12
     except (OSError, ValueError, KeyError, TypeError):
         return None
     if now - written > stale or min(approvals, questions, triages) < 0:
