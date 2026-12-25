@@ -108,6 +108,8 @@ def _handler(fake: FakeNagios):
         """statusjson.cgi on GET, cmd.cgi on POST, both behind basic auth."""
 
         def _send(self, code: int, body: str, content_type: str) -> None:
+            # Its own copy on purpose: a fake Nagios must not share the probes' server code.
+            # pylint: disable=duplicate-code
             data = body.encode()
             self.send_response(code)
             self.send_header("Content-Type", content_type)
