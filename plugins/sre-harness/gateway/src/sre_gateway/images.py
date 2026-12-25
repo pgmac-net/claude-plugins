@@ -116,6 +116,7 @@ class SharingMixin:  # pylint: disable=too-few-public-methods
 
     chat: ChatAdapter
     settings: Any
+    charts_view: charts_view.ChartsView
     _scrub: Callable[[str], str]
 
     async def _on_share(self, session: Session, event: ToolOutput) -> None:
@@ -134,4 +135,4 @@ class SharingMixin:  # pylint: disable=too-few-public-methods
                 await self._say(session.place, outcome.say)
         if linked:
             self._save()
-            self._refresh_charts(session)
+            self.charts_view.update(session)

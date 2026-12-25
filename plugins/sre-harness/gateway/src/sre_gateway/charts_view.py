@@ -24,11 +24,12 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from sre_gateway import harness
+from sre_gateway.carry_on import in_background
 from sre_gateway.chat import CanvasGone, CanvasRefused, Place, Posted
 from sre_gateway.store import Conversation
 
 if TYPE_CHECKING:
-    from sre_gateway.gateway import Session
+    from sre_gateway.session import Session
 
 log = logging.getLogger(__name__)
 
@@ -200,11 +201,16 @@ class ChartsView:  # pylint: disable=too-many-instance-attributes
 
     def applies(self, conv: Conversation) -> bool:
         """Only an incident (or drill) in a channel of its own: never a hub thread or a question."""
-        return self.on and bool(conv.incident) and bool(conv.channel) and conv.thread is None and not conv.archived
+        return self.on and conv.own_channel
 
     def shows_timeline(self, conv: Conversation) -> bool:
         """Whether this conversation's canvas shows the timeline graphic (homelabia#483): not the fallback."""
         return self.applies(conv) and not conv.charts_fallback
+
+    def update(self, session: Session) -> None:
+        """Refresh the incident's view in the background, without holding up the agent's turn."""
+        if self.applies(session.conv):
+            in_background(self.tasks, session, self.refresh(session.conv))
 
     async def refresh(self, conv: Conversation) -> str | None:
         """Rewrite the view. Never raises: returns a problem for the gateway's status, or None.
@@ -318,28 +324,3 @@ def remember_link(conv: Conversation, digest: str, link: str | None) -> bool:
     while len(conv.image_links) > MAX_LINKS:
         conv.image_links.pop(next(iter(conv.image_links)))
     return True
-
-
-def for_gateway(chat: Any, scrub: Callable[[str], str], save: Callable[[], None], settings: Any) -> ChartsView:
-    """The gateway's view, from its settings (timezone, charts)."""
-    return ChartsView(chat=chat, scrub=scrub, save=save, timezone=settings.timezone, on=settings.charts)
-
-
-class ChartsMixin:  # pylint: disable=too-few-public-methods
-    """The gateway's side: start a refresh without holding up the agent's turn."""
-
-    charts_view: ChartsView
-
-    def _refresh_charts(self, session: Session) -> None:
-        """Update the incident's live charts view in the background."""
-        if not self.charts_view.applies(session.conv):
-            return
-
-        async def run() -> None:
-            problem = await self.charts_view.refresh(session.conv)
-            if problem:
-                session.last_problem = problem
-
-        task = asyncio.create_task(run())
-        self.charts_view.tasks.add(task)
-        task.add_done_callback(self.charts_view.tasks.discard)

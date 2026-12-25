@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sre_gateway import harness
-from sre_gateway.carry_on import logged
+from sre_gateway.carry_on import in_background, logged
 from sre_gateway.chat import ImageRefused, Place, Posted
 from sre_gateway.store import Conversation
 
@@ -98,22 +98,12 @@ class TimelineGraphic:  # pylint: disable=too-many-instance-attributes
 
     def applies(self, conv: Conversation) -> bool:
         """Only an incident (or drill) in a channel of its own: never a hub thread or a question."""
-        return self.on and bool(conv.incident) and bool(conv.channel) and conv.thread is None and not conv.archived
+        return self.on and conv.own_channel
 
     def redraw(self, session: Session) -> None:
         """Update the incident's graphic in the background, without holding up the agent's turn."""
-        if not self.applies(session.conv):
-            return
-
-        async def run() -> None:
-            problem = await self.refresh(session.conv)
-            if problem:
-                session.last_problem = problem
-            self.redrawn(session)
-
-        task = asyncio.create_task(run())
-        self.tasks.add(task)
-        task.add_done_callback(self.tasks.discard)
+        if self.applies(session.conv):
+            in_background(self.tasks, session, self.refresh(session.conv), lambda: self.redrawn(session))
 
     async def refresh(self, conv: Conversation) -> str | None:
         """Redraw and show the graphic. Never raises: returns a problem for the gateway's status, or None."""
