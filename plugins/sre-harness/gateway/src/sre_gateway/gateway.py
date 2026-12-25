@@ -14,7 +14,6 @@ import contextlib
 import functools
 import logging
 import re
-import secrets
 import time
 from collections.abc import Callable
 from typing import Any
@@ -58,7 +57,7 @@ from sre_gateway.notices import (
     RECLAIMED,
 )
 from sre_gateway.permissions import Permissions
-from sre_gateway.runner import Alert, Runner
+from sre_gateway.runner import Runner
 from sre_gateway.security import (
     NO_CONVERSATION,
     PrivateRecords,
@@ -67,11 +66,12 @@ from sre_gateway.security import (
     SecurityGate,
     SecurityTriage,
 )
-from sre_gateway.session import CHAT, SECURITY, TRIAGE, Session, Settings, open_sessions
+from sre_gateway.session import SECURITY, TRIAGE, Session, Settings
 from sre_gateway.slots import Slots
 from sre_gateway.stalled import StalledTriage
 from sre_gateway.store import Conversation, Store
 from sre_gateway.tracker import Tracker
+from sre_gateway.unattended import AlertTriage, PolicyRecorder, Unattended
 
 log = logging.getLogger(__name__)
 
@@ -81,12 +81,7 @@ START_ATTEMPTS = 3
 START_RETRY_SECONDS = 30
 MAX_TRACKED_CALLS = 200
 STATUS_WORDS = frozenset({"status", "!status"})
-RUNNER_NAME = "the alert source"
-DRILL_ALERT = re.compile(r"^alert\s+(\S+)\s*(.*)$", re.IGNORECASE | re.DOTALL)
 DRILL_SECURITY = re.compile(r"^security\s+(\S+)$", re.IGNORECASE)
-
-PolicyChange = harness.audit.PolicyChange
-PolicyRecorder = Callable[[PolicyChange], None]
 
 
 class Gateway:  # pylint: disable=too-many-instance-attributes
@@ -117,7 +112,6 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         self.security = security
         # The gateway's agent, and the one a conversation can be moved to (homelabia#657, homelabia#668).
         self.agents = Agents(settings.agent, driver_factory, models, backup)
-        self._record_policy = record_policy
         self._scrub = scrub
         self._pollers: list[asyncio.Task] = []
         self.vitals = Vitals(time.time(), scrub)
@@ -190,6 +184,19 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         )
         self.takeover = Takeover(self.chat, self.agents, scrub, self._save, self._say)
         self.stalled = StalledTriage(self.chat, self.sessions, runner, self._save, self._announce)
+        self.unattended = Unattended(self.chat, self.stalled, record_policy, self._add, self._park, self._save)
+        self.alert_triage = AlertTriage(
+            runner,
+            self.unattended,
+            self.stalled,
+            self.sessions,
+            self.vitals,
+            self.chat,
+            settings.hub,
+            scrub,
+            self._say,
+            self._announce,
+        )
         self.moved_scripts = MovedScripts(record, log_question)
         self.chosen_models = ChosenModels(self.agents, record_model, self._save, self._say, self._park)
         self.failover = Failover(
@@ -240,7 +247,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             self._say,
             self._save,
             self._announce,
-            self._unattended,
+            self.unattended.start,
         )
         self.status = GatewayStatus(
             settings,
@@ -283,7 +290,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         self._archiver = asyncio.create_task(self._archive_loop())
         self._busy_task = asyncio.create_task(self.busy_file.beat())
         if self.runner is not None and self.runner.settings.enabled:
-            self._pollers.append(asyncio.create_task(self._poll_loop()))
+            self._pollers.append(asyncio.create_task(self.alert_triage.loop()))
         if self.security is not None and self.security.config["enabled"]:
             self._pollers.append(asyncio.create_task(self.security_triage.loop()))
         try:
@@ -348,15 +355,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         if finding:
             await self.security_triage.drill(command.channel, command.user, finding.group(1))
             return True
-        alert = DRILL_ALERT.match(text)
-        if alert is None:
-            return False
-        if self.runner is None:
-            await self.chat.tell(Place(command.channel), command.user, "This site has no runner configured.")
-        else:
-            # A drill of the alert path: the made-up alert starts a triage-only session, as a real one would.
-            await self._start_triage([self.runner.drill(alert.group(1), alert.group(2).strip())], drill=True)
-        return True
+        return await self.alert_triage.drill(command, text)
 
     async def on_message(self, message: Incoming) -> None:
         if message.user not in self.settings.responders:
@@ -445,7 +444,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             await self._mirror(session, message, name, reads)
         heard = self._with_files(text, reads)
         if session.conv.policy == TRIAGE:
-            await self._end_triage(session, message, name)
+            await self.unattended.joined(session, message, name)
             await session.queue.put(prompts.joined_message(name, heard))
             return
         if session.question:
@@ -472,106 +471,6 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             return
         await self._park(session)
         await self._say(session.place, notice or RECLAIMED)
-
-    # --- unattended triage ---------------------------------------------------------
-
-    async def on_alerts(self, alerts: list[Alert]) -> None:
-        """New qualifying problems from one poll: into an open incident, else one new triage, else a notice."""
-        if not alerts or self.runner is None:
-            return
-        lines = [alert.line() for alert in alerts]
-        open_now = open_sessions(self.sessions, drill=False)
-        if open_now:
-            # The newest open incident hears about them; whether they belong to it is the agent's (and people's) call.
-            session = open_now[-1]
-            await self._say(session.place, "New alerts while this incident is open:\n" + "\n".join(lines))
-            await session.queue.put(prompts.alert_in_incident(lines))
-            self.stalled.remember_alerts(session.conv, alerts)
-        else:
-            # Only one unattended triage is ever being worked: while one is open, alerts join it (above).
-            # Drills and incidents already closed or dismissed take no part in that choice.
-            await self._start_triage(alerts, drill=False)
-        self.runner.mark(alerts)
-
-    async def _start_triage(self, alerts: list[Alert], drill: bool) -> None:
-        lines = [alert.line() for alert in alerts]
-        kind = "Drill: unattended triage" if drill else "Unattended triage"
-        note = await self.stalled.retry_note(alerts)
-        posted = await self.chat.post(
-            Place(self.settings.hub), self._scrub(f"{kind}{note} started for:\n" + "\n".join(lines))
-        )
-        await self._unattended(
-            posted,
-            prompts.alert_message(lines, drill),
-            drill=drill,
-            started_by=RUNNER_NAME,
-            token=secrets.token_hex(16),
-            alerts=[] if drill else [alert.key for alert in alerts],
-        )
-
-    async def _unattended(  # noqa: PLR0913  pylint: disable=too-many-arguments
-        self, posted: Posted, message: str, *, drill: bool, started_by: str, token: str, **fields: Any
-    ) -> None:
-        """A triage-only session in the thread of its hub post."""
-        conv = Conversation(
-            key=f"{posted.channel}:{posted.ts}",
-            channel=posted.channel,
-            thread=posted.ts,
-            drill=drill,
-            started_by=started_by,
-            auto=True,
-            policy=TRIAGE,
-            triage_token=token,
-            **fields,
-        )
-        session = self._add(conv)
-        self._save()
-        await session.queue.put(message)
-
-    async def _end_triage(self, session: Session, message: Incoming, name: str) -> None:
-        """A responder has spoken: the session leaves triage-only, once and for good, on the record."""
-        conv = session.conv
-        link = await link_to(self.chat, Posted(message.channel, message.ts))
-        if conv.incident and self._record_policy is not None:
-            with noted(log, session, "could not record the policy change", "recording the policy change"):
-                self._record_policy(
-                    PolicyChange(conv.incident, conv.session_id, TRIAGE, CHAT, f"{name} ({message.user})", link)
-                )
-        conv.policy = CHAT
-        self.stalled.cancel_retries(conv)
-        self._save()
-        # The running agent was started with the triage-only rules; the next turn starts it again with the chat rules.
-        if session.busy:
-            session.release_after_turn = True
-        else:
-            await self._park(session)
-        await self.chat.post(
-            session.place,
-            f"{name} has joined: this session is no longer triage-only. "
-            "Commands outside the allow-list now raise approval requests.",
-        )
-
-    async def _poll_loop(self) -> None:
-        assert self.runner is not None  # noqa: S101 - started only with a runner
-        while True:
-            await self.poll_once()
-            await asyncio.sleep(self.runner.settings.poll_seconds)
-
-    async def poll_once(self) -> None:
-        assert self.runner is not None  # noqa: S101 - called only with a runner
-        await self.stalled.expire()
-        try:
-            selection = await self.runner.poll(starting=not open_sessions(self.sessions, drill=False))
-        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            log.exception("polling the alert source failed")
-            if not self.vitals.source_failing:
-                self.vitals.source_failing = True
-                await self._announce(f"The alert source could not be read ({type(exc).__name__}); triage is paused.")
-            return
-        if self.vitals.source_failing:
-            self.vitals.source_failing = False
-            await self._announce("The alert source is readable again; triage resumes.")
-        await self.on_alerts(selection.start)
 
     async def _mirror(
         self, session: Session, message: Incoming, name: str, reads: list[attachments.Read] | None = None

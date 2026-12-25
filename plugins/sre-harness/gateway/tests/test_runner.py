@@ -12,7 +12,7 @@ from sre_gateway import harness, prompts
 from sre_gateway.agent import Text, ToolCall, ToolOutput
 from sre_gateway.chat import Command, Incoming
 from sre_gateway.runner import Alert, Runner, RunnerSettings, RunnerState
-from test_gateway import HUB, OWNER, STRANGER, write_incident  # pylint: disable=wrong-import-order
+from test_gateway import HUB, OWNER, STRANGER, TOKEN, write_incident  # pylint: disable=wrong-import-order
 from test_gateway import make as make_gateway  # pylint: disable=wrong-import-order
 
 NOW = 1_800_000_000
@@ -83,7 +83,7 @@ def opened_auto(incident: dict) -> list:
 async def test_a_new_alert_starts_a_triage_only_session(state):
     log: dict = {}
     gateway, chat, _records, _policies = make(state, [[Text("triaging")]], log, FakeFeed([alert()]))
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle()
     assert "Unattended triage started for:" in chat.texts()[0]
     assert "web01/HTTP is CRITICAL [component:shop]" in chat.texts()[0]
@@ -94,13 +94,21 @@ async def test_a_new_alert_starts_a_triage_only_session(state):
     assert log["messages"][0].startswith("[alert]") and "web01/HTTP" in log["messages"][0]
 
 
+async def test_an_alert_is_scrubbed_before_it_reaches_the_hub(state):
+    gateway, chat, _records, _policies = make(state, [[]], {}, FakeFeed([alert(check=f"HTTP {TOKEN}")]))
+    await gateway.alert_triage.poll_once()
+    await settle()
+    assert "web01/HTTP [REDACTED] is CRITICAL" in chat.texts()[0]
+    assert TOKEN not in "".join(chat.texts())
+
+
 async def test_the_same_alert_starts_nothing_twice(state):
     log: dict = {}
     feed = FakeFeed([alert()])
     gateway, _chat, _records, _policies = make(state, [[]], log, feed)
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle()
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle()
     assert len(gateway.sessions) == 1
     assert json.loads((state / "gateway" / "runner.json").read_text())["cooldowns"]["component:shop"] == NOW
@@ -108,7 +116,7 @@ async def test_the_same_alert_starts_nothing_twice(state):
 
 async def test_a_hobby_tier_alert_starts_nothing(state):
     gateway, chat, _records, _policies = make(state, [], {}, FakeFeed([alert("Disk", host="lab01")]))
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle()
     assert gateway.sessions == {} and chat.posts == []
 
@@ -125,7 +133,7 @@ async def test_triage_refuses_without_asking_and_records_it(state):
     ]
     log: dict = {}
     gateway, chat, records, _policies = make(state, script, log, FakeFeed([alert()]))
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle(60)
     assert chat.approvals == []
     answer = only(log["answers"])
@@ -134,13 +142,32 @@ async def test_triage_refuses_without_asking_and_records_it(state):
     assert (decision.incident, decision.outcome, decision.approver) == ("catalog-12", "refused", None)
 
 
+async def test_a_responder_joining_mid_turn_gets_an_agent_with_the_chat_rules_next(state):
+    incident = write_incident(state, number=12)
+    release = asyncio.Event()
+    log: dict = {}
+    gateway, _chat, _records, _policies = make(
+        state, [[*opened_auto(incident), ("wait", release)], [Text("ok")]], log, FakeFeed([alert()])
+    )
+    await gateway.alert_triage.poll_once()
+    await settle(60)
+    session = only(gateway.sessions.values())
+    await gateway.on_message(Incoming(session.conv.channel, OWNER, "looking now", "9.2"))
+    await settle(30)
+    # The turn under way is not cut off, so its agent still has the rules it was started with.
+    assert session.busy and session.conv.policy == "chat" and log["policies"] == ["triage-only"]
+    release.set()
+    await settle(60)
+    assert log["policies"] == ["triage-only", "chat"] and "looking now" in log["messages"][-1]
+
+
 async def test_first_responder_message_ends_triage_only_for_good(state):
     incident = write_incident(state, number=12)
     log: dict = {}
     gateway, chat, _records, policies = make(
         state, [opened_auto(incident), [Text("ok")], [Text("again")]], log, FakeFeed([alert()])
     )
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle(60)
     session = only(gateway.sessions.values())
     channel = session.conv.channel
@@ -165,10 +192,10 @@ async def test_alerts_go_into_an_open_incident_instead_of_a_new_one(state):
     log: dict = {}
     feed = FakeFeed([alert()])
     gateway, chat, _records, _policies = make(state, [[], []], log, feed)
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle()
     feed.result = [alert("Ping", since=NOW - 300)]
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle()
     assert len(gateway.sessions) == 1
     assert any("New alerts while this incident is open" in text for text in chat.texts())
@@ -180,7 +207,7 @@ async def test_a_drill_never_holds_back_a_real_triage(state):
     gateway, chat, _records, _policies = make(state, [[], []], {}, FakeFeed([alert()]))
     await gateway.on_command(Command("incident", OWNER, HUB, "drill alert web01/HTTP pretend it broke"))
     await settle()
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle()
     kinds = sorted(s.conv.drill for s in gateway.sessions.values())
     assert kinds == [False, True]
@@ -196,12 +223,12 @@ async def test_a_dismissed_triage_takes_no_more_alerts(state):
     ]
     feed = FakeFeed([alert()], index={"web01": [("component:shop", 1)], "web02": [("component:web", 1)]})
     gateway, _chat, _records, _policies = make(state, script, {}, feed)
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle(60)
     first = only(gateway.sessions.values())
     assert first.conv.ended and not first.conv.archived
     feed.result = [alert("Ping", host="web02", since=NOW - 300)]
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle(60)
     assert len(gateway.sessions) == 2
 
@@ -236,10 +263,10 @@ async def test_source_failure_is_announced_once_and_recovery_too(state):
     feed = FakeFeed()
     feed.fail = True
     gateway, chat, _records, _policies = make(state, [], {}, feed)
-    await gateway.poll_once()
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
+    await gateway.alert_triage.poll_once()
     feed.fail = False
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     texts = chat.texts()
     assert sum("could not be read" in t for t in texts) == 1
     assert sum("readable again" in t for t in texts) == 1
@@ -252,7 +279,7 @@ async def test_promote_moves_the_channel_to_the_public_incident(state):
     out = json.dumps({"id": public["id"], "url": public["url"], "bind": "1" * 32})
     script = [opened_auto(private), [ToolCall("t-p", "Bash", {"command": promote_cmd}), ToolOutput("t-p", out, False)]]
     gateway, chat, _records, _policies = make(state, script, {}, FakeFeed([alert()]))
-    await gateway.poll_once()
+    await gateway.alert_triage.poll_once()
     await settle(60)
     session = only(gateway.sessions.values())
     await gateway.on_message(Incoming(session.conv.channel, OWNER, "it's real, promote it", "9.2"))
