@@ -280,6 +280,30 @@ def _hostname(args: list[str]) -> str | None:
     return None if all(arg in HOSTNAME_OPTIONS for arg in args) else "hostname with an argument sets the name"
 
 
+# date's options whose value is the next word: a date, or a file with -r or -f.
+DATE_VALUE = re.compile(r"^(?:-[uR]*[drf]|--date|--reference|--file)$")
+DATE_TEXT = re.compile(r"^(?:-[uR]*d|--date)$")
+
+
+def _date(args: list[str]) -> str | None:
+    """An operand that is not a +format sets the clock, as -s does."""
+    problem = _refusing("s", ("set",), "date -s sets the clock")(args)
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif DATE_VALUE.match(arg):
+            skip = True
+        elif not arg.startswith(("-", "+")):
+            return "date with an operand that is not a +format sets the clock"
+    return problem
+
+
+def _printf(args: list[str]) -> str | None:
+    """printf is the shell's own: -v sets a variable, HOME among them, that later commands would read."""
+    return "printf with an option needs approval: -v sets a variable" if args and args[0].startswith("-") else None
+
+
 PS_VALUE_LETTERS = frozenset("oOpqUuGgCtk")
 PS_VALUE_LONG = frozenset({"--sort", "--pid", "--format", "--user", "--group", "--ppid", "--tty"})
 PS_BSD = re.compile(r"^[auxwflhrjsv]+$|^[0-9,]+$")
@@ -470,7 +494,7 @@ PROGRAMS: dict[str, Spec] = {
     "wc": Spec(_refusing("", ("files0-from",), FILES_FROM)),
     "diff": Spec(recursive=_always),
     "file": Spec(_refusing("Cf", ("compile", "files-from"), "file -C writes a magic file; -f reads names from a file")),
-    "date": Spec(_refusing("s", ("set",), "date -s sets the clock")),
+    "date": Spec(_date),
     "hostname": Spec(_hostname),
     "ps": Spec(_ps, paths=False),
     "sort": Spec(
@@ -485,7 +509,7 @@ PROGRAMS: dict[str, Spec] = {
     "systemctl": Spec(_systemctl, paths=False),
     "git": Spec(_git, recursive=_always),
     "echo": Spec(paths=False),
-    "printf": Spec(paths=False),
+    "printf": Spec(_printf, paths=False),
 }
 
 
