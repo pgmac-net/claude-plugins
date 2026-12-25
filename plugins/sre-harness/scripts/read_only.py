@@ -38,7 +38,6 @@ ANYWHERE = re.compile(r"[$`\n\r\x00]")
 # Refused outside quotes: what a shell would treat specially and this scanner does not model.
 UNQUOTED = frozenset("\\{}()!#")
 GLOB = frozenset("*?[")
-OPERATORS = ("||", "&&", "|", ";")
 DEV_NULL = "/dev/null"
 
 

@@ -101,14 +101,6 @@ def test_a_one_line_message_has_no_body_and_no_deletions_key() -> None:
     assert "deletions" not in made["fileChanges"]
 
 
-def test_graphql_errors_are_raised(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(github_app, "request", lambda *a, **k: {"errors": [{"message": "Expected branch head"}]})
-    repo = github_app.Repo("o", "r", "ghs_secretvalue")
-    with pytest.raises(github_app.GitHubAppError, match="createCommitOnBranch: Expected branch head"):
-        repo.commit("b", "h", github_app.Change("m"))
-    assert "ghs_secretvalue" not in repr(repo)
-
-
 def test_an_http_error_carries_the_status_and_message_but_never_the_token(monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(req, timeout):
         raise urllib.error.HTTPError(

@@ -120,13 +120,9 @@ def verify(entries: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
 
 
 # The classifier lives in shell_mutations; these names are kept for the other scripts and the tests.
-MUTATING = shell_mutations.MUTATING
-HARNESS_SCRIPTS = shell_mutations.HARNESS_SCRIPTS
 SCRIPTS_DIR = shell_mutations.SCRIPTS_DIR
-SUBSTITUTION = shell_mutations.SUBSTITUTION
 MAX_CLASSIFY = shell_mutations.MAX_CLASSIFY
 is_mutation = shell_mutations.is_mutation
-_is_harness_call = shell_mutations.is_harness_call
 
 
 def command_segments(command: str) -> list[list[str]] | None:

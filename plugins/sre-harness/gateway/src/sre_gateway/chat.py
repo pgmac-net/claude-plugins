@@ -261,6 +261,3 @@ class NameTaken(Exception):
 
 class FileUnavailable(Exception):
     """An attachment could not be fetched; the message is the reason shown to the person who sent it."""
-
-
-Notify = Callable[[str], Awaitable[None]]

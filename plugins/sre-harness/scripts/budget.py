@@ -46,7 +46,7 @@ from sre_common import SiteError, guarded, iso_utc, load_site, utc_now
 # --- the Tier 2 gate -----------------------------------------------------------
 
 
-class BudgetGate:
+class BudgetGate:  # pylint: disable=too-few-public-methods
     """Whether an error budget keeps a service's pre-approved actions at Tier 1.
 
     Nothing is read until the first question, and the backend is queried at
@@ -83,10 +83,6 @@ class BudgetGate:
             return self._scopes
         self._scopes = [(one, slo.freeze_scope(one, found.journeys)) for one in found.slos if one.budget]
         return self._scopes
-
-    def governed(self) -> set[str]:
-        """Services some budgeted SLO can freeze."""
-        return {ref for _one, scope in self._load() for ref in scope}
 
     def _read_states(self) -> None:
         if self._states is not None or self._read_error is not None:
