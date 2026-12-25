@@ -121,7 +121,7 @@
  },
  {
   "command": "uv run /opt/sre-harness/plugin/scripts/kube_read.py get nodes 2>&1 | head -40",
-  "auto_approved": false,
+  "auto_approved": true,
   "mutates": false
  },
  {
@@ -146,7 +146,7 @@
  },
  {
   "command": "uv run /opt/sre-harness/plugin/scripts/slo.py status --service component:monitoring; echo ===; uv run /opt/sre-harness/plugin/scripts/slo.py status --service component:n8n; echo ===; uv run /opt/sre-harness/plugin/scripts/slo.py status --service component:security-scanning",
-  "auto_approved": false,
+  "auto_approved": true,
   "mutates": false
  },
  {
@@ -566,7 +566,7 @@
  },
  {
   "command": "uv run /opt/sre-harness/plugin/scripts/incident.py status --incident catalog-191 2>&1 | head -40",
-  "auto_approved": false,
+  "auto_approved": true,
   "mutates": false
  },
  {
@@ -586,7 +586,7 @@
  },
  {
   "command": "uv run /opt/sre-harness/plugin/scripts/audit.py show --incident catalog-191 2>&1 | tail -20",
-  "auto_approved": false,
+  "auto_approved": true,
   "mutates": false
  },
  {
@@ -601,7 +601,7 @@
  },
  {
   "command": "uv run /opt/sre-harness/plugin/scripts/audit.py verify --incident catalog-191 2>&1 | tail -40",
-  "auto_approved": false,
+  "auto_approved": true,
   "mutates": false
  },
  {

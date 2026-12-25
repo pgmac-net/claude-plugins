@@ -15,6 +15,8 @@ becomes an approval request as before:
   later relative paths resolve from it. Redirects: only `2>&1`, and `>`, `1>` or `2>` to /dev/null.
 - Every simple command must start with a program in PROGRAMS, by its bare name, and pass that program's
   option rules. A program not listed is not read-only. A site cannot add to the list.
+- Two other shapes pass (homelabia#723): one of the harness's own scripts that only reads (HARNESS_READS), called
+  as it is when it runs alone, and one plain `TZ=Area/City` before a program that is not part of the shell.
 - Options are read as the program itself reads them, from its entry in GETOPT (read_options.py). An option
   that is not listed there asks, and so does an abbreviated one. The options that name a
   file are marked, and that file is checked.
@@ -35,6 +37,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import chat_policy
 import tool_policy
 from read_options import GETOPT, Call, Refused, getopt
 
@@ -533,6 +536,67 @@ GLOB_PROGRAMS = frozenset(
 )
 
 
+# --- the harness's own scripts (homelabia#723) ---------------------------------
+
+# The harness calls that write nothing with any argument accepted here, and those arguments. Each may already run
+# without asking on its own, in every kind of session the judge serves (chat_policy). A script that writes a record,
+# or can with some option, is left out. None: the script checks every argument itself (kube_read.py).
+INCIDENT = frozenset({"--incident"})
+HARNESS_READS: dict[tuple[str, ...], frozenset[str] | None] = {
+    ("kube_read.py",): None,
+    ("slo.py", "status"): frozenset({"--service", "--slo"}),
+    ("slo.py", "check"): frozenset(),
+    ("incident.py", "status"): INCIDENT,
+    ("audit.py", "show"): INCIDENT,
+    ("audit.py", "verify"): INCIDENT | {"--check-anchors"},
+    ("catalog_check.py",): frozenset({"--json"}),
+    ("validate_site.py",): frozenset({"--json"}),
+}
+# An option's value: a service, an SLO or an incident id. Never a path.
+HARNESS_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:-]*")
+
+
+def _harness(words: list[Word], moved: bool) -> str | None:
+    """Why 'uv run <script> ...' is not a harness read, or None. moved: a cd came earlier in the line."""
+    texts = [word.text for word in words]
+    path = Path(texts[2]) if len(texts) > 2 else Path()
+    # The spelling must be the real path itself, so no link, '..' or doubled slash leads somewhere else.
+    if texts[1:2] != ["run"] or texts[2:3] != [os.path.realpath(path)] or path.parent != chat_policy.SCRIPTS:
+        return "uv may only run the harness's own scripts, by their full path and with no option before it"
+    call = next((c for c in HARNESS_READS if (path.name, *texts[3 : 2 + len(c)]) == c), None)
+    if call is None:
+        return f"{path.name} called like this is not on the list of harness reads"
+    if any(word.glob for word in words) or any(word.quoted for word in words[: 2 + len(call)]):
+        return "a harness script needs its arguments written out: no glob, and no quotes round the script"
+    if moved:
+        # uv reads settings from the directory it runs in.
+        return "a harness script needs no cd before it"
+    options = HARNESS_READS[call]
+    for text in texts[2 + len(call) :] if options is not None else []:
+        name, eq, value = text.partition("=")
+        value = (value if eq else "x") if name in (options or ()) else text
+        if not HARNESS_VALUE.fullmatch(value):
+            return f"{' '.join(call)} with '{text}' needs approval"
+    return None
+
+
+# --- a time zone (homelabia#723) -----------------------------------------------
+
+# A zone name only: no ':', '.' or leading '/', so it cannot name a file outside the system's zone files.
+ZONE = re.compile(r"TZ=[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,2}")
+# The programs in the table that are the shell's own.
+BUILTINS = frozenset({"echo", "printf"})
+
+
+def _without_zone(words: list[Word]) -> list[Word]:
+    """The command after one plain TZ=, if a listed program that runs as its own process follows; else words."""
+    if len(words) < 2 or words[0].quoted or words[0].glob or not ZONE.fullmatch(words[0].text):
+        return words
+    program = words[1]
+    known = program.text in PROGRAMS and program.text not in BUILTINS and not program.quoted and not program.glob
+    return words[1:] if known else words
+
+
 # --- operands -----------------------------------------------------------------
 
 
@@ -716,7 +780,7 @@ def changes_directory(command: str) -> bool:
     except Refused:
         return True
     for words in segments:
-        name = words[0]
+        name = _without_zone(words)[0]
         if name.quoted or name.glob:
             return True
         if "=" in name.text or (name.text not in SHELL_SAFE and "/" not in name.text):
@@ -758,7 +822,7 @@ def _needs_directory(name: str, args: list[str], home: Path) -> str | None:
         if seems or call.files or reads_here or (clustered and name not in PLAIN_OPTIONS | OWN_DIRECTORY | {"tr"}):
             return UNKNOWN_CWD
         named = [] if name in ("tr", "date") else list(call.operands)
-        if name not in OWN_DIRECTORY | {"tr"}:
+        if name not in OWN_DIRECTORY | {"tr", "date"}:
             counts = {b for a, b in zip(args, args[1:], strict=False) if a in ("-n", "-c") and b.isdigit()}
             named += [value for value in call.values if not (name in ("head", "tail") and value in counts)]
     return None if all(os.path.isabs(_home(word, home)) for word in named if word != "-") else UNKNOWN_CWD
@@ -780,11 +844,18 @@ def _shape_problem(name: str, words: list[Word], args: list[str]) -> str | None:
         return str(why)
 
 
+def _not_listed(name: Word) -> str:
+    """Why a command that starts with this word is not in the table."""
+    if "=" in name.text and not name.quoted:
+        return "a variable set before a command needs approval, except one TZ=Area/City before a listed program"
+    return f"'{name.text}' is not on the read-only list"
+
+
 def _segment(policy: tool_policy.Policy, words: list[Word], base: Path | None) -> str | None:  # noqa: PLR0911  pylint: disable=too-many-return-statements
     """Why one simple command is not read-only, or None. base is None when the shell's directory is not known."""
     name = words[0]
     if name.quoted or name.glob or name.text not in PROGRAMS:
-        return f"'{name.text}' is not on the read-only list"
+        return _not_listed(name)
     spec = PROGRAMS[name.text]
     args = [word.text for word in words[1:]]
     problem = _shape_problem(name.text, words, args)
@@ -836,7 +907,7 @@ def judge(command: str, policy: tool_policy.Policy, cwd: Path | None) -> Verdict
         return Verdict(False, str(why))
     base = Path(os.path.realpath(cwd)) if cwd is not None else None
     names = []
-    for position, words in enumerate(segments):
+    for position, words in enumerate(map(_without_zone, segments)):
         if any("~" in word.text and (word.quoted or word.text.startswith("-")) for word in words):
             return Verdict(False, "'~' stands for the home directory only at the start of a word without quotes")
         if words[0].text == "cd" and not words[0].quoted:
@@ -858,8 +929,9 @@ def judge(command: str, policy: tool_policy.Policy, cwd: Path | None) -> Verdict
             base = target
             names.append("cd")
             continue
-        problem = _segment(policy, words, base)
+        harness = words[0].text == "uv" and not words[0].quoted
+        problem = _harness(words, "cd" in names) if harness else _segment(policy, words, base)
         if problem:
             return Verdict(False, problem)
-        names.append(words[0].text)
+        names.append(Path(words[2].text).name if harness else words[0].text)
     return Verdict(True, "read-only: " + ", ".join(names))
