@@ -1,4 +1,4 @@
-# sre-harness 0.55.6: commands go in one thread
+# sre-harness 0.55.15: commands go in one thread
 
 - Ticket: pgmac-net/homelabia#720
 - Date: 2026-12-25
