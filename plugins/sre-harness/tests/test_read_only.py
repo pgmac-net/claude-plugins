@@ -621,3 +621,201 @@ def test_the_reads_of_a_drill_close_out_run_without_asking(command):
     rules = tool_policy.Policy.from_rules(chat_policy.rules({}, SCRIPTS), home=Path(DRILL_HOME))
     result = read_only.judge(command, rules, None)
     assert result.read_only, result.reason
+
+
+# --- options are read as the program reads them (homelabia#723) -----------------------------
+
+# Every option of a listed program that names a file to read or write, a directory or a program: its short letter,
+# its long name, and a flag that may stand before it in a cluster. From the --help of GNU coreutils, grep, diffutils,
+# util-linux and file.
+FILE_OPTIONS = [
+    ("grep", "f", "file", "n"),
+    ("grep", "", "exclude-from", "r"),
+    ("du", "X", "exclude-from", "a"),
+    ("du", "", "files0-from", "a"),
+    ("wc", "", "files0-from", "l"),
+    ("diff", "X", "exclude-from", "u"),
+    ("diff", "", "from-file", "u"),
+    ("diff", "", "to-file", "u"),
+    ("date", "f", "file", "u"),
+    ("date", "r", "reference", "u"),
+    ("sort", "o", "output", "n"),
+    ("sort", "T", "temporary-directory", "n"),
+    ("sort", "", "compress-program", "n"),
+    ("sort", "", "random-source", "n"),
+    ("sort", "", "files0-from", "n"),
+    ("file", "f", "files-from", "b"),
+    ("file", "m", "magic-file", "b"),
+    ("lsblk", "", "sysroot", "a"),
+    ("git log", "O", "", "p"),
+    ("git log", "", "output", "p"),
+]
+
+
+def spellings(program, short, long, flag, value):
+    """Every way getopt takes one option with a value, after options that hide it from a careless reader."""
+    forms = (
+        [f"-{short}{value}", f"-{short} {value}", f"-{flag}{short}{value}", f"-{flag}{short} {value}"] if short else []
+    )
+    forms += (
+        [f"--{long}={value}", f"--{long} {value}", f"--{long[:-1]}={value}", f"--{long[:-1]} {value}"] if long else []
+    )
+    yield from (f"{program} {form} notes.md" for form in forms)
+    if program == "grep":
+        yield from (f"grep -e -- {form} notes.md" for form in forms)
+
+
+@pytest.mark.parametrize("cwd_known", [True, False])
+@pytest.mark.parametrize(("program", "short", "long", "flag"), FILE_OPTIONS)
+def test_a_protected_file_given_to_an_option_asks_in_every_spelling(  # noqa: PLR0913, PLR0917  pylint: disable=too-many-arguments,too-many-positional-arguments
+    policy, home, program, short, long, flag, cwd_known
+):
+    for secret in (f"{home}/.ssh/id_ed25519", "~/.ssh/id_ed25519", f"{home}/leaky/.env"):
+        for command in spellings(program, short, long, flag, secret):
+            result = read_only.judge(command, policy, home / "site" if cwd_known else None)
+            assert not result.read_only, command
+
+
+@pytest.mark.parametrize(("program", "short", "long", "flag"), FILE_OPTIONS)
+def test_an_option_that_names_a_file_is_listed_as_one_or_not_at_all(program, short, long, flag):
+    if program not in read_only.GETOPT:
+        return
+    for command in spellings(program, short, long, flag, "/x"):
+        try:
+            call = read_only.getopt(program, command.split()[1:])
+        except read_only.Refused:
+            continue
+        assert call.files == ["/x"], command
+
+
+@pytest.mark.parametrize("program", sorted(read_only.GETOPT))
+def test_an_option_that_is_not_listed_asks(policy, home, program):
+    letters = read_only.GETOPT[program][0]
+    names = {spec.split("=")[0] for spec in read_only.GETOPT[program][1].split()}
+    unlisted = [c for c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" if c not in letters]
+    options = [f"-{c}" for c in unlisted if not (c.isdigit() and program in read_only.COUNTS)]
+    options += [
+        "--no-such-option",
+        "--no-such-option=x",
+        *(f"--{name[:-1]}" for name in names if name[:-1] not in names),
+    ]
+    for option in options:
+        assert not passes(policy, home, f"{program} {option}"), option
+
+
+def test_a_file_an_option_names_is_checked_and_may_be_read(policy, home):
+    for command in ("grep -nfnotes.md notes.md", "grep -nf notes.md notes.md", "grep --file=notes.md notes.md"):
+        assert passes(policy, home, command), command
+    assert not read_only.judge(f"grep -nfnotes.md {home}/site/notes.md", policy, None).read_only
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # '--' is the value of the option before it, so the options after it still count.
+        "cd {home} && grep -e -- -r",
+        "cd {home} && ls -I -- -R",
+        "cd {home}/leaky && grep -A 1 -e -- -r",
+        # A glob is a second file, a format or an option by the time the program sees it.
+        "uniq *",
+        "uniq -c notes*",
+        "date *",
+        "echo *",
+        "printf *",
+        "printf % *",
+        "ps *",
+        # git: unlisted, abbreviated or clustered.
+        "git log --outp=x",
+        "git diff -pOnotes.md",
+        "git log --stdin",
+        "git log --show-signature",
+        "git rev-parse --parseopt",
+        "git status --no-such-option",
+        # printf's formats: only text and conversions that print.
+        "printf %n X",
+        "printf 'a%n' X",
+        "printf '%s%n' a X",
+        "printf '%-5n' X",
+        "printf '%.3n' X",
+        "printf '%ln' X",
+        "printf '%hhn' X",
+        "printf '%*d' 3 1",
+        "printf '%.*f' 3 1",
+        "printf '%(%F)T' 1",
+        "printf '%s %q%' x",
+        "printf '%Z' x",
+        "printf %",
+        "printf",
+        "printf -- '%n' X",
+        "printf '%d' 'X=5'",
+        "printf '%s %d' a 1 b X=5",
+    ],
+)
+def test_what_an_option_or_a_format_can_hide_asks(policy, home, command):
+    result = verdict(policy, home, command.replace("{home}", str(home)))
+    assert not result.read_only, f"{command!r} was judged read-only: {result.reason}"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf '%s\\n' x y z",
+        "printf '%5d %-10s %.2f %%\\n' 1 2 3",
+        "printf 'a b c'",
+        "printf '%b %q %c %x %o %u %i %e %g' 1 2 3 4 5 6 7 8 9",
+        "grep -rniE --include=*.yaml -A3 -m 5 web catalog",
+        "ls -lahtr --time-style=long-iso catalog",
+        "sort -t: -k2,2n -r notes.md",
+        "git log --oneline -n5 --since=yesterday --stat",
+        "git -C {home}/site diff --name-only -U3",
+        "cat --help",
+        "tail -n +5 notes.md",
+    ],
+)
+def test_ordinary_options_still_run(policy, home, command):
+    result = verdict(policy, home, command.replace("{home}", str(home)))
+    assert result.read_only, f"{command!r} asked: {result.reason}"
+
+
+def test_a_glob_that_matches_a_name_like_an_option_asks(policy, home):
+    assert passes(policy, home, "sort *.md")
+    (home / "site" / "-ox.md").write_text("", encoding="utf-8")
+    assert not passes(policy, home, "sort *.md")
+    assert passes(policy, home, f"sort {home}/site/*.md")
+
+
+@pytest.mark.parametrize("cwd", ["site", None])
+@pytest.mark.parametrize("program", sorted(read_only.GETOPT))
+def test_a_value_that_looks_like_an_option_is_still_a_value(policy, home, program, cwd):
+    """An option's next word is its value even if it is '-d' or '--date', so the word after that is judged anew."""
+    letters, longs = read_only.GETOPT[program]
+    takes = [(f"-{a}", mark) for a, mark in zip(letters, letters[1:], strict=False) if mark in ":@"]
+    takes += [(f"--{spec.split('=')[0]}", spec.partition("=")[2] or ":") for spec in longs.split() if "=" in spec]
+    for option, mark in takes:
+        for value in {name for name, _mark in takes} | {"--"}:
+            call = read_only.getopt(program, [option, value])
+            assert (call.files, call.values) == (([value], []) if mark == "@" else ([], [value])), (option, value)
+            for name in (n for n, m in takes if m == "@"):
+                joined = f"{name}=" if name.startswith("--") else name
+                command = f"{program} {option} {value} {joined}"
+                protected = f"{command}{home}/leaky/.env"
+                assert not read_only.judge(protected, policy, home / cwd if cwd else None).read_only, protected
+                assert not read_only.judge(f"{command}Q.txt", policy, None).read_only, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "date -f -d",
+        "date -r --date",
+        "date --file -d -r Q.txt",
+        "date --reference -d --file=Q.txt",
+        "date -d -d -fQ.txt",
+        "date -d -d -f Q.txt",
+        "diff -X -u /a /b",
+        "grep -f -e /a",
+        "du -X -a /a",
+    ],
+)
+def test_an_option_file_asks_when_the_directory_is_unknown(policy, command):
+    assert not read_only.judge(command, policy, None).read_only

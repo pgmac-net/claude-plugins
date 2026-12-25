@@ -15,6 +15,8 @@ becomes an approval request as before:
   later relative paths resolve from it. Redirects: only `2>&1`, and `>`, `1>` or `2>` to /dev/null.
 - Every simple command must start with a program in PROGRAMS, by its bare name, and pass that program's
   option rules. A program not listed is not read-only. A site cannot add to the list.
+- Options are read as the program itself reads them, from its entry in GETOPT. An option that is not listed there
+  asks, and so does an abbreviated one. The options that name a file are marked, and that file is checked.
 - Every argument that is not an option, and the value of an option (`--file=X`, `-fX`), is taken as a path,
   made absolute, resolved through symlinks and checked against the Read deny rules (tool_policy.read_problem).
   A program that reads a tree (`grep -r`, `ls -R`, `du`, `git`) is checked recursively.
@@ -203,6 +205,167 @@ def _tilde(scan: _Scan) -> None:
     scan.current().text += "~"
 
 
+# --- options ------------------------------------------------------------------
+
+# Each program's options that only read: the short ones as getopt writes them, then the long ones. ':' or '=' takes a
+# value, '@' or '=@' a value that names a file to read, and '?' may have a value joined to it. What is left out asks:
+# an option that writes, runs a program, never ends or reads the names of files from a file, and any newer one.
+GETOPT: dict[str, tuple[str, str]] = {
+    "cat": (
+        "AbeEnstTuv",
+        "show-all number-nonblank show-ends number squeeze-blank show-tabs show-nonprinting",
+    ),
+    "nl": (
+        "b:d:f:h:i:l:n:ps:v:w:",
+        "body-numbering= section-delimiter= footer-numbering= header-numbering= line-increment= join-blank-lines= "
+        "number-format= no-renumber number-separator= starting-line-number= number-width=",
+    ),
+    "cut": (
+        "b:c:d:f:nsz",
+        "bytes= characters= delimiter= fields= only-delimited output-delimiter= complement zero-terminated",
+    ),
+    "tr": ("cCdst", "complement delete squeeze-repeats truncate-set1"),
+    "column": (
+        "tn:O:N:l:E:dmeH:R:T:W:LJc:o:s:x",
+        "table table-name= table-order= table-columns= table-columns-limit= table-noextreme= table-noheadings "
+        "table-maxout table-header-repeat table-hide= table-right= table-truncate= table-wrap= keep-empty-lines json "
+        "output-width= output-separator= separator= fillrows",
+    ),
+    "stat": ("Lftc:", "dereference file-system terse format= printf="),
+    "lsblk": (
+        "ADJMOPSNabde:fI:ilmno:prstw:x:z",
+        "noempty discard json merge output-all pairs scsi nvme all bytes nodeps exclude= fs include= ascii list perms "
+        "noheadings output= paths raw inverse topology width= sort= zoned",
+    ),
+    "df": (
+        "aB:hHiklPt:Tx:v",
+        "all block-size= human-readable si inodes local no-sync output portability total type= print-type "
+        "exclude-type=",
+    ),
+    "free": ("bkmghlLtvw", "bytes kilo mega giga tera kibi mebi gibi tebi human si lohi line total committed wide"),
+    "uptime": ("ps", "pretty since"),
+    "id": ("agGnruzZ", "user group groups name real zero context"),
+    "whoami": ("", ""),
+    "head": ("c:n:qvz", "bytes= lines= quiet silent verbose zero-terminated"),
+    "tail": ("c:n:qvz", "bytes= lines= quiet silent verbose zero-terminated"),
+    "grep": (
+        "EFGPe:f@iywxzsvm:bnHhoqaId:D:rRLlcTZA:B:C:U",
+        "extended-regexp fixed-strings basic-regexp perl-regexp regexp= file=@ ignore-case no-ignore-case word-regexp "
+        "line-regexp null-data no-messages invert-match max-count= byte-offset line-number line-buffered with-filename "
+        "no-filename label= only-matching quiet silent binary-files= text directories= devices= recursive "
+        "dereference-recursive include= exclude= exclude-from=@ exclude-dir= files-without-match files-with-matches "
+        "count initial-tab null before-context= after-context= context= group-separator= no-group-separator color "
+        "colour binary",
+    ),
+    "ls": (
+        "aAbBcCdDfFgGhHiI:klLmnNopqQrRsStT:uUvw:xXZ1",
+        "all almost-all author escape block-size= color directory dired classify file-type format= "
+        "full-time no-group group-directories-first human-readable si dereference-command-line hide= hyperlink "
+        "indicator-style= inode ignore= kibibytes dereference numeric-uid-gid literal "
+        "show-control-chars quote-name quoting-style= reverse recursive size sort= time= time-style= tabsize= width= "
+        "context zero",
+    ),
+    "du": (
+        "0aB:bcd:DhHklLmPsSt:xX@",
+        "null all apparent-size block-size= bytes total max-depth= dereference-args human-readable inodes count-links "
+        "dereference no-dereference separate-dirs summarize si threshold= one-file-system exclude= exclude-from=@ "
+        "time-style=",
+    ),
+    "wc": ("clLmw", "bytes chars lines max-line-length words total="),
+    "diff": (
+        "qscC:uU:enyW:pF:tTrNx:X@S:iEZbwBI:ad",
+        "normal brief report-identical-files context unified ed rcs side-by-side width= left-column "
+        "suppress-common-lines show-c-function show-function-line= label= expand-tabs initial-tab tabsize= recursive "
+        "no-dereference new-file unidirectional-new-file ignore-file-name-case exclude= exclude-from=@ starting-file= "
+        "from-file=@ to-file=@ ignore-case ignore-tab-expansion ignore-trailing-space ignore-space-change "
+        "ignore-all-space ignore-blank-lines ignore-matching-lines= text strip-trailing-cr minimal color",
+    ),
+    "file": (
+        "be:F:iklhLnNr0",
+        "brief exclude= separator= mime mime-type mime-encoding extension keep-going dereference no-dereference "
+        "no-buffer no-pad raw print0",
+    ),
+    "date": ("d:f@I?r@Ru", "date= file=@ iso-8601 rfc-email rfc-3339= reference=@ universal utc debug"),
+    "sort": (
+        "bcCdfghik:mMnrRsS:t:uVz",
+        "ignore-leading-blanks dictionary-order ignore-case general-numeric-sort ignore-nonprinting month-sort "
+        "human-numeric-sort numeric-sort random-sort reverse sort= version-sort check merge key= stable buffer-size= "
+        "field-separator= parallel= unique zero-terminated",
+    ),
+    "uniq": (
+        "cdDif:s:uw:z",
+        "count repeated all-repeated group skip-fields= ignore-case skip-chars= unique check-chars= zero-terminated",
+    ),
+}
+# The programs that take a count as an option by itself ('-20').
+COUNTS = frozenset({"head", "tail", "grep", "diff"})
+
+
+@dataclass
+class Call:
+    """One program's arguments, read as it reads them. Every rule about them starts from this reading."""
+
+    options: set[str] = field(default_factory=set)
+    files: list[str] = field(default_factory=list)  # the values of options that name a file
+    joined: list[str] = field(default_factory=list)  # other values, joined to a short option ('-d:')
+    values: list[str] = field(default_factory=list)  # other values, a word of their own or after '='
+    operands: list[str] = field(default_factory=list)
+
+
+def _long_option(program: str, text: str, call: Call) -> str:
+    """Note one '--name[=value]'; returns the kind of value its next word is ('' for none)."""
+    name, eq, value = text.partition("=")
+    kinds = {}
+    for spec in GETOPT[program][1].split():
+        known, takes, mark = spec.partition("=")
+        kinds[known] = (mark or ":") if takes else ""
+    if name not in kinds:
+        raise Refused(f"{program} --{name} needs approval: not on its list of options that only read")
+    call.options.add(name)
+    if eq:
+        (call.files if kinds[name] == "@" else call.values).append(value)
+    return "" if eq else kinds[name]
+
+
+def _short_options(program: str, cluster: str, call: Call) -> str:
+    """Note one cluster of short options, letter by letter; returns the kind of value its next word is."""
+    letters = GETOPT[program][0]
+    for index, letter in enumerate(cluster):
+        at = letters.find(letter) if letter not in ":@?" else -1
+        if at < 0:
+            raise Refused(f"{program} -{letter} needs approval: not on its list of options that only read")
+        call.options.add(letter)
+        kind = letters[at + 1 : at + 2]
+        if kind and kind in ":@?":
+            rest = cluster[index + 1 :]
+            if rest:
+                (call.files if kind == "@" else call.joined).append(rest)
+            return "" if rest or kind == "?" else kind
+    return ""
+
+
+def getopt(program: str, args: list[str]) -> Call:
+    """The options, option files and operands of a call. Raises Refused for an option GETOPT does not list."""
+    call, pending, ended = Call(), "", False
+    for arg in args:
+        if pending:
+            (call.files if pending == "@" else call.values).append(arg)
+            pending = ""
+        elif ended or arg == "-" or not arg.startswith("-"):
+            call.operands.append(arg)
+        elif arg == "--":
+            ended = True
+        elif arg.startswith("--"):
+            pending = "" if arg in ("--help", "--version") else _long_option(program, arg[2:], call)
+        elif not (program in COUNTS and arg[1:].isdecimal()):
+            pending = _short_options(program, arg[1:], call)
+    if pending:
+        raise Refused(f"{program} ends with an option that needs a value")
+    if program == "grep" and not call.options & {"e", "f", "regexp", "file"}:
+        call.operands = call.operands[1:]
+    return call
+
+
 # --- program rules ------------------------------------------------------------
 
 
@@ -280,28 +443,29 @@ def _hostname(args: list[str]) -> str | None:
     return None if all(arg in HOSTNAME_OPTIONS for arg in args) else "hostname with an argument sets the name"
 
 
-# date's options whose value is the next word: a date, or a file with -r or -f.
-DATE_VALUE = re.compile(r"^(?:-[uR]*[drf]|--date|--reference|--file)$")
-DATE_TEXT = re.compile(r"^(?:-[uR]*d|--date)$")
-
-
 def _date(args: list[str]) -> str | None:
     """An operand that is not a +format sets the clock, as -s does."""
     problem = _refusing("s", ("set",), "date -s sets the clock")(args)
-    skip = False
-    for arg in args:
-        if skip:
-            skip = False
-        elif DATE_VALUE.match(arg):
-            skip = True
-        elif not arg.startswith(("-", "+")):
-            return "date with an operand that is not a +format sets the clock"
-    return problem
+    if problem or all(operand.startswith("+") for operand in getopt("date", args).operands):
+        return problem
+    return "date with an operand that is not a +format sets the clock"
+
+
+# Text, %% and conversions that only print. Any other can do more: one of them assigns to a variable of the shell.
+_FLAGS = r"[-+ #0]*[0-9]*(?:\.[0-9]*)?"
+PRINTF_FORMAT = re.compile(rf"(?:[^%]|%%|%{_FLAGS}[sdiuxXofFeEgGcbq])*")
+PRINTF_TEXT = re.compile(rf"(?:[^%]|%%|%{_FLAGS}[scbq])*")
+NUMBER = re.compile(r"[-+]?[0-9]*(?:\.[0-9]+)?")
 
 
 def _printf(args: list[str]) -> str | None:
-    """printf is the shell's own: -v sets a variable, HOME among them, that later commands would read."""
-    return "printf with an option needs approval: -v sets a variable" if args and args[0].startswith("-") else None
+    """printf is the shell's own, and can set a variable, HOME among them, that later commands would read."""
+    if not args or args[0].startswith("-") or not PRINTF_FORMAT.fullmatch(args[0]):
+        return "printf may only take a format of plain text and conversions that print"
+    if not PRINTF_TEXT.fullmatch(args[0]) and not all(NUMBER.fullmatch(arg) for arg in args[1:]):
+        # Some shells work out a number's argument as an expression, which can assign.
+        return "printf with a number conversion may only take plain numbers"
+    return None
 
 
 PS_VALUE_LETTERS = frozenset("oOpqUuGgCtk")
@@ -342,22 +506,14 @@ def _ps(args: list[str]) -> str | None:
     return None
 
 
-UNIQ_VALUE_OPTIONS = frozenset({"-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"})
+UNIQ_CLUSTER = re.compile(r"-[A-Za-z]+[fsw]")
 
 
 def _uniq(args: list[str]) -> str | None:
     """A second file argument is where uniq writes."""
-    files, skip, ended = 0, False, False
-    for arg in args:
-        if skip:
-            skip = False
-        elif not ended and arg == "--":
-            ended = True
-        elif not ended and arg in UNIQ_VALUE_OPTIONS:
-            skip = True
-        elif ended or not arg.startswith("-") or arg == "-":
-            files += 1
-    return "uniq with two files writes the second" if files > 1 else None
+    if any(UNIQ_CLUSTER.fullmatch(arg) for arg in args):
+        return "uniq's -f, -s and -w need a dash of their own"
+    return "uniq with two files writes the second" if len(getopt("uniq", args).operands) > 1 else None
 
 
 SED_OPTION_LETTERS = frozenset("nErsuz")
@@ -449,6 +605,24 @@ def _systemctl(args: list[str]) -> str | None:
 
 GIT_VERBS = frozenset({"log", "show", "status", "diff", "rev-parse"})
 GIT_REFUSED = ("--output", "--no-index", "--ext-diff", "--exec-path", "--git-dir", "--work-tree", "--upload-pack")
+# The options that only read. Any other asks.
+GIT_SHORT = re.compile(r"-(?:[0-9]+|[abiEFpqRrstuwz]+|n[0-9]*|U[0-9]+|[SG].*|[MC][0-9]*%?)")
+GIT_LONG = frozenset(
+    (
+        "abbrev abbrev-commit abbrev-ref after ahead-behind all all-match ancestry-path author before boundary branch "
+        "branches cached check cherry cherry-mark cherry-pick color color-words committer compact-summary count "
+        "cumulative date date-order decorate diff-algorithm diff-filter dirstat exclude exit-code extended-regexp "
+        "find-copies find-renames first-parent fixed-strings follow format full-history full-index function-context "
+        "glob graph grep histogram ignore-all-space ignore-blank-lines ignore-space-at-eol ignore-space-change "
+        "ignore-submodules ignored invert-grep is-bare-repository is-inside-work-tree left-only left-right long "
+        "max-count max-parents merge-base merges min-parents minimal name-only name-status no-abbrev no-abbrev-commit "
+        "no-color no-decorate no-ext-diff no-merges no-patch no-prefix no-renames no-textconv no-walk not numstat "
+        "oneline patch patch-with-stat patience pickaxe-all pickaxe-regex porcelain pretty quiet raw "
+        "regexp-ignore-case relative-date remotes reverse right-only short shortstat show-current show-prefix "
+        "show-stash show-toplevel simplify-by-decoration simplify-merges since skip source staged stat submodule "
+        "summary symbolic-full-name tags text topo-order unified until untracked-files verify walk-reflogs word-diff"
+    ).split()
+)
 
 
 def git_parts(args: list[str]) -> tuple[str | None, list[str], str | None]:
@@ -469,6 +643,8 @@ def git_parts(args: list[str]) -> tuple[str | None, list[str], str | None]:
         abbreviated = name.startswith("--") and len(name) > 2 and any(_abbreviates(name, r) for r in GIT_REFUSED)
         if arg.startswith(GIT_REFUSED) or abbreviated or arg == "-c":
             return None, [], f"git {name} needs approval"
+        if arg.startswith("-") and arg != "--" and name[2:] not in GIT_LONG and not GIT_SHORT.fullmatch(arg):
+            return None, [], f"git {name} needs approval: not on the list of options that only read"
         if ":" in arg and not arg.startswith("-"):
             return None, [], "git <revision>:<path> reads a file from history, which no path check sees; needs approval"
     return directory, rest, None
@@ -488,7 +664,7 @@ PROGRAMS: dict[str, Spec] = {
     "tail": Spec(_refusing("fF", ("follow", "retry", "pid"), "tail -f never ends; read a fixed number of lines")),
     # grep -d recurse, --directories=recurse and every abbreviation of --recursive read a tree, so it always counts.
     "grep": Spec(recursive=_always),
-    "ls": Spec(recursive=_has("R", ("recursive",))),
+    "ls": Spec(recursive=lambda args: _recurses("ls", args)),
     # --files0-from reads the names to read from a file, or from a pipe, where no path check sees them.
     "du": Spec(_refusing("", ("files0-from",), FILES_FROM), recursive=_always),
     "wc": Spec(_refusing("", ("files0-from",), FILES_FROM)),
@@ -511,76 +687,35 @@ PROGRAMS: dict[str, Spec] = {
     "echo": Spec(paths=False),
     "printf": Spec(_printf, paths=False),
 }
+# A shell expands a glob before these see it: into a second file, a format or the date to set.
+NO_GLOB = frozenset({"uniq", "date", "echo", "printf", "ps", "systemctl"})
 
 
 # --- operands -----------------------------------------------------------------
 
-# The options that take a value, for the programs that read the directory they run in when given no operand.
-# Complete for GNU grep, du and ls; an option missing here would make its value look like an operand. A long
-# option given with '=' carries its own value.
-OPTION_VALUES: dict[str, tuple[str, tuple[str, ...]]] = {
-    "grep": (
-        "ABCDdefm",
-        (
-            "after-context", "before-context", "context", "devices", "directories", "exclude", "exclude-dir",
-            "exclude-from", "file", "group-separator", "include", "label", "max-count", "regexp", "binary-files",
-        ),
-    ),
-    "du": ("BdtX", ("block-size", "exclude", "exclude-from", "files0-from", "max-depth", "threshold", "time-style")),
-    "ls": (
-        "ITw",
-        (
-            "block-size", "format", "hide", "ignore", "indicator-style", "quoting-style", "sort", "tabsize", "time",
-            "time-style", "width",
-        ),
-    ),
-}  # fmt: skip
-GREP_PATTERN_OPTIONS = ("regexp", "file")
-
-
-def _long_takes_value(name: str, values: tuple[str, ...]) -> bool:
-    return any(_abbreviates(name, full) for full in values)
-
-
-def _short_cluster(cluster: str, letters: str) -> tuple[bool, bool]:
-    """(whether the next word is the cluster's value, whether it gave grep's pattern with -e or -f)."""
-    for index, letter in enumerate(cluster):
-        if letter in letters:
-            return index == len(cluster) - 1, letter in "ef"
-    return False, False
-
 
 def operands(program: str, args: list[str]) -> list[str]:
-    """The file operands of a grep, du or ls call: what is left once options, their values and grep's pattern go."""
-    letters, longs = OPTION_VALUES[program]
-    found, pattern_given, skip, ended = [], False, False, False
-    for arg in args:
-        if skip:
-            skip = False
-        elif ended or not arg.startswith("-") or arg == "-":
-            found.append(arg)
-        elif arg == "--":
-            ended = True
-        elif arg.startswith("--"):
-            name, eq, _value = arg[2:].partition("=")
-            pattern_given |= program == "grep" and any(_abbreviates(name, full) for full in GREP_PATTERN_OPTIONS)
-            skip = not eq and _long_takes_value(name, longs)
-        elif not arg[1:].isdigit():
-            skip, gave = _short_cluster(arg[1:], letters)
-            # Only the first value letter counts, as getopt reads it: in '-A1e' the 'e' is -A's value, not -e.
-            pattern_given |= program == "grep" and gave
-    if program == "grep" and not pattern_given:
-        found = found[1:]
-    return found
+    """The file operands of a call: what is left once options, their values and grep's pattern go."""
+    return getopt(program, args).operands
 
 
-# Whether a call with no operand reads the tree it runs in: grep searches it when recursing (-r, -R, -d recurse,
-# --directories=recurse), du always sizes it, ls -R lists it.
-READS_OWN_DIRECTORY: dict[str, Callable[[list[str]], bool]] = {
-    "grep": _has("rRd", ("recursive", "dereference-recursive", "directories")),
-    "du": _always,
-    "ls": _has("R", ("recursive",)),
+# The options that make a program read a tree: grep's -r, -R, -d recurse and --directories=recurse, and ls -R.
+RECURSING: dict[str, tuple[str, tuple[str, ...]]] = {
+    "grep": ("rRd", ("recursive", "dereference-recursive", "directories")),
+    "ls": ("R", ("recursive",)),
 }
+
+
+# The programs that read the directory they run in when they are given no file.
+OWN_DIRECTORY = frozenset({"grep", "du", "ls"})
+
+
+def _recurses(program: str, args: list[str]) -> bool:
+    """Whether a call reads a tree. du always does. An option counts wherever it seems to be one."""
+    if program not in RECURSING:
+        return program == "du"
+    letters, longs = RECURSING[program]
+    return _has(letters, longs)(args) or bool(getopt(program, args).options & {*letters, *longs})
 
 
 # --- paths --------------------------------------------------------------------
@@ -614,6 +749,9 @@ def _check_path(policy: tool_policy.Policy, raw: str, globbed: bool, base: Path,
             return "a glob is allowed only in the last part of a path"
         pattern = _home(raw, policy.home)
         matches = glob.glob(pattern if os.path.isabs(pattern) else str(base / pattern), include_hidden=True)
+        # A program reads a file name that begins with '-' as an option.
+        if any(match.startswith("-") for match in glob.glob(raw, root_dir=base, include_hidden=True)):
+            return "a glob here matches a name that begins with '-'"
         targets = [_resolve(match, base, policy.home) for match in matches] + [_resolve(head or ".", base, policy.home)]
     else:
         targets = [_resolve(raw, base, policy.home)]
@@ -627,7 +765,24 @@ def _check_path(policy: tool_policy.Policy, raw: str, globbed: bool, base: Path,
     return None
 
 
+def _check_call(policy: tool_policy.Policy, words: list[Word], call: Call, base: Path, recursive: bool) -> str | None:
+    """Why a file a GETOPT program is given may not be read, or None. Every value is taken as a path, a pattern too."""
+    for file in call.files:
+        problem = _check_path(policy, file, False, base, recursive=False)
+        if problem:
+            return problem
+    globs = [word.text for word in words if word.glob]
+    plain = [word.text for word in words if not word.text.startswith("-")]
+    for raw in dict.fromkeys(plain + call.operands + call.values + call.joined):
+        globbed = any(text == raw or (text.startswith("-") and text.endswith(raw)) for text in globs)
+        problem = _check_path(policy, raw, globbed, base, recursive) if raw not in ("", "-") else None
+        if problem:
+            return problem
+    return None
+
+
 def _check_words(policy: tool_policy.Policy, words: list[Word], base: Path, recursive: bool) -> str | None:
+    """The same for git and sed, whose options are limited by their own rules."""
     ended = False
     for word in words:
         if not ended and word.text == "--":
@@ -676,52 +831,51 @@ UNKNOWN_CWD = (
 )
 # Where a word that is not a file (grep's pattern) resolves when the directory is unknown: nowhere that exists.
 NOWHERE = Path("/nonexistent")
-# Programs none of whose short options names a file (sort -o and -T are refused already), so '-rn' is no path.
+# Programs none of whose short options takes a file when joined to it. For the others a cluster asks.
 PLAIN_OPTIONS = frozenset({"cat", "nl", "cut", "column", "head", "tail", "wc", "sort", "uniq", "stat"})
-# The options by which a program with an OPTION_VALUES entry reads a file that operands() does not return.
-_NAMES_A_FILE = {
+# A wide net for anything that looks like an option naming a file. It can only add a request.
+_SEEMS_TO_NAME_A_FILE = {
     "grep": _refusing("f", ("file", "exclude-from"), UNKNOWN_CWD),
     "du": _refusing("X", ("exclude-from",), UNKNOWN_CWD),
-    "ls": _refusing(),
 }
 
 
-def _files_named(name: str, args: list[str]) -> list[str]:
-    """Every word of a call that may name a file. Errs towards naming too many: each must then be a full path."""
-    if name == "tr":
-        return []  # its operands are sets of characters; it reads only its input
-    if name == "sed":
-        return sed_scripts(args)[1]
-    if name in OPTION_VALUES:
-        return operands(name, args)
-    found: list[str] = []
-    previous, ended = "", False
-    for arg in args:
-        count = name in ("head", "tail") and previous in ("-n", "-c") and arg.isdigit()
-        if ended or arg == "-" or not arg.startswith("-"):
-            if not count and not (name == "date" and arg.startswith("+")):
-                found.append(arg)
-        elif arg == "--":
-            ended = True
-        elif arg.startswith("--") or name not in PLAIN_OPTIONS:
-            found += _candidates(Word(arg), False)
-        previous = "" if count or ended else arg
-    return found
-
-
 def _needs_directory(name: str, args: list[str], home: Path) -> str | None:
-    """Why what a call reads depends on the directory it runs in, or None: every file it names is a full path."""
-    if name in OPTION_VALUES:
-        problem = _NAMES_A_FILE[name](args)
-        if problem:
-            return problem
-        if not operands(name, args) and (name != "grep" or READS_OWN_DIRECTORY[name](args)):
+    """Why what a call reads depends on the directory it runs in, or None: every file it names is a full path.
+
+    Errs towards asking: an option that names a file asks, and so does any other value that is not a full path.
+    """
+    if name == "sed":
+        named = sed_scripts(args)[1]
+    elif name not in GETOPT:
+        return None  # hostname takes no file, and git has been given its directory
+    else:
+        call = getopt(name, args)
+        clustered = any(arg[:1] == "-" and arg[1:2] != "-" and len(arg) > 2 for arg in args)
+        reads_here = name in OWN_DIRECTORY and not call.operands and (name != "grep" or _recurses(name, args))
+        seems = name in _SEEMS_TO_NAME_A_FILE and _SEEMS_TO_NAME_A_FILE[name](args)
+        if seems or call.files or reads_here or (clustered and name not in PLAIN_OPTIONS | OWN_DIRECTORY | {"tr"}):
             return UNKNOWN_CWD
-    named = [word for word in _files_named(name, args) if word != "-"]
-    return None if all(os.path.isabs(_home(word, home)) for word in named) else UNKNOWN_CWD
+        named = [] if name in ("tr", "date") else list(call.operands)
+        if name not in OWN_DIRECTORY | {"tr"}:
+            counts = {b for a, b in zip(args, args[1:], strict=False) if a in ("-n", "-c") and b.isdigit()}
+            named += [value for value in call.values if not (name in ("head", "tail") and value in counts)]
+    return None if all(os.path.isabs(_home(word, home)) for word in named if word != "-") else UNKNOWN_CWD
 
 
 # --- the judge ----------------------------------------------------------------
+
+
+def _shape_problem(name: str, words: list[Word], args: list[str]) -> str | None:
+    """Why a program's arguments are not a read whatever files they name, or None."""
+    if name in NO_GLOB and any(word.glob for word in words):
+        return f"{name} needs its arguments written out: no glob"
+    try:
+        if name in GETOPT:
+            getopt(name, args)
+        return PROGRAMS[name].check(args)
+    except Refused as why:
+        return str(why)
 
 
 def _segment(policy: tool_policy.Policy, words: list[Word], base: Path | None) -> str | None:  # noqa: PLR0911  pylint: disable=too-many-return-statements
@@ -731,7 +885,7 @@ def _segment(policy: tool_policy.Policy, words: list[Word], base: Path | None) -
         return f"'{name.text}' is not on the read-only list"
     spec = PROGRAMS[name.text]
     args = [word.text for word in words[1:]]
-    problem = spec.check(args)
+    problem = _shape_problem(name.text, words, args)
     if problem:
         return problem
     rest = words[1:]
@@ -755,10 +909,12 @@ def _segment(policy: tool_policy.Policy, words: list[Word], base: Path | None) -
             return problem
         base = NOWHERE
     recursive = spec.recursive(args)
-    if name.text in READS_OWN_DIRECTORY and READS_OWN_DIRECTORY[name.text](args) and not operands(name.text, args):
+    if name.text in OWN_DIRECTORY and _recurses(name.text, args) and not operands(name.text, args):
         problem = tool_policy.read_problem(policy, base, recursive=True)
         if problem:
             return f"{base}: {problem}"
+    if name.text in GETOPT:
+        return _check_call(policy, rest, getopt(name.text, args), base, recursive)
     return _check_words(policy, rest, base, recursive)
 
 
