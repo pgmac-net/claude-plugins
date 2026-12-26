@@ -12,7 +12,9 @@ Used by audit.py to find mutations that ran without an approval. The model:
   command line, since a program may run it; plain prose starts with an ordinary
   word and is not a mutation.
 * A heredoc body is data, unless the command it feeds reads commands from stdin
-  (a shell with no -c, ssh with no remote command). A substitution is always run.
+  (a shell with no -c, ssh with no remote command), itself or through what it carries:
+  ssh host 'sudo bash -s', docker exec -i c sh. A substitution is always run.
+* What a pipe feeds a shell is not judged (homelabia#737).
 
 It fails closed: a command line too long to classify is a mutation; one that cannot
 be parsed is matched by its whole text; a nested argument that cannot be parsed is
@@ -77,6 +79,7 @@ ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 LEADING_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "!", "{", "}", "time"})
 DATA_KEYWORDS = frozenset({"for", "case", "select", "in", "done", "fi", "esac", "function", "[[", "]]"})
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fish"})
+STDIN_FILES = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
 SIMPLE_WORD = re.compile(r"[A-Za-z0-9-]+")
 VARIABLE_WORD = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
 DECLARATIONS = frozenset({"export", "local", "readonly", "declare", "typeset"})
@@ -332,19 +335,27 @@ def _after_options(words: list[str], takes_value: frozenset[str], skip: int = 0)
 
 def _shell_payload(words: list[str]) -> tuple[str, object] | None:
     """What a shell runs: ('shell', script) for -c, ('stdin',) when it reads commands from stdin."""
-    skip = False
-    for index, word in enumerate(words[1:], start=1):
-        if skip:
-            skip = False  # the value of -o/+o/-O, not a script
+    script = from_stdin = False
+    i = 1
+    while i < len(words) and words[i].startswith(("-", "+")):
+        word = words[i]
+        i += 1
+        if word in ("-", "--"):
+            break  # what follows is an operand, whatever it looks like
+        if word.startswith("--"):
+            i += word in ("--rcfile", "--init-file")
             continue
-        if word in ("-o", "+o", "-O", "+O"):
-            skip = True
-        elif word.startswith("-") and not word.startswith("--") and "c" in word[1:]:
-            rest = [w for w in words[index + 1 :] if not w.startswith("-")]
-            return ("shell", rest[0]) if rest else None
-        elif not word.startswith(("-", "+")):
-            return None  # a script file: what it does is not in the command line
-    return ("stdin", None)
+        script = script or (word[0] == "-" and "c" in word)
+        from_stdin = from_stdin or (word[0] == "-" and "s" in word)
+        for _option in re.findall("[oO]", word):
+            # -o and -O take the next word, also from inside a cluster: -euo pipefail
+            i += i < len(words) and not words[i].startswith(("-", "+"))
+    operands = words[i:]
+    if script:
+        return ("shell", operands[0]) if operands else None
+    if from_stdin or not operands or operands[0] in STDIN_FILES:
+        return ("stdin", None)  # with -s, the operands are the script's arguments
+    return None  # a script file: what it does is not in the command line
 
 
 def _ssh_payload(words: list[str]) -> tuple[str, object]:
@@ -485,7 +496,6 @@ RULES: dict[str, Callable[[list[str]], bool]] = {
         "start stop restart reload enable disable kill mask unmask reboot poweroff halt shutdown isolate"
     ),
     "service": lambda words: len(words) > 2 and words[2] in ("start", "stop", "restart", "reload"),
-    "docker-compose": _verbs("up down restart stop start rm pull"),
     "crictl": _verbs("rm rmp rmi stop stopp kill"),
     "ctr": _verbs("rm rmp rmi stop stopp kill"),
     "terraform": _terraform,
@@ -507,6 +517,12 @@ KUBECTL_VERBS = frozenset(
     "delete apply create patch replace edit scale cordon uncordon drain taint label annotate set".split()
 )
 DOCKER_VERBS = frozenset("restart stop start kill rm rmi prune run".split())
+COMPOSE_VERBS = frozenset("up down restart stop start rm pull run kill create pause unpause scale".split())
+DOCKER_OPTIONS = frozenset("-c --context -H --host --config -l --log-level --tlscacert --tlscert --tlskey".split())
+DOCKER_EXEC_OPTIONS = frozenset("-e --env -u --user -w --workdir --env-file --detach-keys --index".split())
+COMPOSE_OPTIONS = DOCKER_OPTIONS | frozenset(
+    "-f --file -p --project-name --profile --env-file --project-directory --ansi --progress --parallel".split()
+)
 DOCKER_OBJECTS = frozenset("container image volume network system builder service stack node plugin secret".split())
 
 
@@ -586,34 +602,51 @@ def _payload_hits(payload: tuple[str, object], ctx: _Context) -> tuple[list[tupl
     if kind == "stdin":
         return [], True
     if kind == "shell":
-        return [hit for unit in nested_units(str(value), ctx.fresh()) for hit in unit.hits], False
+        found = nested_units(str(value), ctx.fresh())
+        # The carried commands share the carrier's stdin, so a shell among them may run what it is fed.
+        return [hit for unit in found for hit in unit.hits], any(unit.reads_stdin for unit in found)
     return classify(list(value), ctx.inner())  # type: ignore[arg-type]
 
 
-def _kubectl(words: list[str], ctx: _Context) -> list[tuple[str, ...]]:
+def _kubectl(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool]:
     head, tail = (words[: words.index("--")], words[words.index("--") + 1 :]) if "--" in words else (words, [])
     hits: list[tuple[str, ...]] = []
     rollout = "rollout" in head and _has_verb(head, frozenset({"restart", "undo", "pause", "resume"}))
     if _has_verb(head[1:], KUBECTL_VERBS) or rollout:
         hits.append(tuple(words))
     if "exec" in head and tail:
-        hits.extend(classify(tail, ctx.inner())[0])
-    return hits
+        carried, reads_stdin = classify(tail, ctx.inner())
+        return hits + carried, reads_stdin
+    return hits, False
 
 
-def _docker(words: list[str], ctx: _Context) -> list[tuple[str, ...]]:
-    rest = _after_options(words, frozenset("--context -H --host --config -l --log-level".split()))
+def _docker(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool]:
+    rest = _after_options(words, DOCKER_OPTIONS)
     if not rest:
-        return []
+        return [], False
     sub, args = rest[0], rest[1:]
     if sub in DOCKER_OBJECTS and args:
         sub, args = args[0], args[1:]
-    if sub == "compose":
-        return [tuple(words)] if _has_verb(args, frozenset("up down restart stop start rm pull".split())) else []
     if sub == "exec":
-        carried = _after_options(["exec", *args], frozenset("-e --env -u --user -w --workdir --env-file".split()))
-        return classify(carried[1:], ctx.inner())[0] if len(carried) > 1 else []
-    return [tuple(words)] if sub in DOCKER_VERBS else []
+        carried = _after_options(["exec", *args], DOCKER_EXEC_OPTIONS)
+        return classify(carried[1:], ctx.inner()) if len(carried) > 1 else ([], False)
+    if sub == "compose":
+        return _compose(words, args, ctx)
+    return ([tuple(words)] if sub in DOCKER_VERBS else []), False
+
+
+def _compose(words: list[str], args: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool]:
+    """docker compose or docker-compose, given the words after its name."""
+    rest = _after_options(["compose", *args], COMPOSE_OPTIONS)
+    reads_stdin = False
+    if rest[:1] != ["exec"] and "exec" in args:
+        rest = args[args.index("exec") :]  # an option that is not modelled must not hide what exec runs
+    if rest[:1] == ["exec"]:
+        carried = _after_options(rest, DOCKER_EXEC_OPTIONS)
+        hits, reads_stdin = classify(carried[1:], ctx.inner()) if len(carried) > 1 else ([], False)
+        if hits:
+            return hits, reads_stdin
+    return ([tuple(words)] if _has_verb(args, COMPOSE_VERBS) else []), reads_stdin
 
 
 def _expand(words: list[str], variables: dict[str, str]) -> list[str]:
@@ -671,7 +704,9 @@ def _judge(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool
     elif program in SHELLS:
         payload = _shell_payload(words)
     elif program in ("kubectl", "docker"):
-        return (_kubectl if program == "kubectl" else _docker)(words, ctx), False
+        return (_kubectl if program == "kubectl" else _docker)(words, ctx)
+    elif program == "docker-compose":
+        return _compose(words, words[1:], ctx)
     else:
         return _plain(program, words, ctx), False
     return _payload_hits(payload, ctx) if payload else ([], False)
