@@ -49,6 +49,8 @@ select = harness.security_triage.select
 
 SECURITY_NAME = "the security source"
 QUIET_LIMIT_SECONDS = 1800
+# How long a stop may spend saying in the hub that it cut a triage off.
+CUT_OFF_SECONDS = 3.0
 # How long an outage may keep security triage waiting before the hub is told.
 HOLD_NOTICE_SECONDS = 6 * 3600
 # After a session that never read its batch (an API limit, say): no session starts for 1 h, then 2 h, then 4 h.
@@ -170,7 +172,11 @@ class SecurityDesk:  # pylint: disable=too-many-instance-attributes
         self.log_dir = log_dir
         # Batch tokens being worked: at most one session runs at a time.
         self.running: set[str] = set()
-        self.task: asyncio.Task | None = None
+        # Quiet triages from their start until their result is posted: what the busy file counts. Each task
+        # leaves when it is done, however it ended.
+        self.quiet: set[asyncio.Task] = set()
+        # Batch token -> the hub line that said it started, and what it said, until the result replaces it.
+        self.lines: dict[str, tuple[Posted, str]] = {}
         self.failing = False
         self.last_read: float | None = None
         self.threads: dict[str, None] = {}
@@ -328,6 +334,11 @@ def issue_links(issues: list[Issue], done: dict[str, str] | None = None) -> str:
     return ", ".join(f"[{issue.ref}]({(done or {}).get(issue.ref) or issue.url})" for issue in issues)
 
 
+def triage_name(batch: Batch) -> str:
+    """How the hub names a batch's triage."""
+    return f"{'Drill: security' if batch.drill else 'Security'} triage of {batch.project}"
+
+
 @dataclass(frozen=True)
 class PrivateRecords:
     """Keeps what a security conversation says out of a public tracker."""
@@ -478,23 +489,67 @@ class QuietTriage:  # pylint: disable=too-many-instance-attributes
                 qlog.ended(error or "finished")
         return error
 
-    async def report(self, batch: Batch, done: dict[str, str], error: str | None) -> None:
+    async def _post(self, text: str) -> Posted | None:
+        """A hub line, and its thread remembered: a reply there is told that this is not a conversation."""
         desk = self.desk
         assert desk is not None  # noqa: S101
-        commented = [issue for issue in batch.issues if issue.ref in done]
-        line = f"{'Drill: security' if batch.drill else 'Security'} triage of {batch.project}: "
-        line += f"{len(commented)} of {len(batch.issues)} issue(s) commented"
-        if commented:
-            line += f": {issue_links(commented, done)}"
-        if error:
-            line += f". It did not finish: {error}"
         posted = None
-        with contextlib.suppress(Exception):
-            posted = await self.chat.post(Place(self.hub), self.scrub(line))
+        with logged(log, "a security triage's hub line could not be posted"):
+            posted = await self.chat.post(Place(self.hub), self.scrub(text))
         if posted is not None:
             desk.threads[f"{posted.channel}:{posted.ts}"] = None
             while len(desk.threads) > THREADS_KEPT:
                 desk.threads.pop(next(iter(desk.threads)))
+        return posted
+
+    async def _edit(self, posted: Posted, text: str) -> bool:
+        """Whether the line now says `text`."""
+        with logged(log, "a security triage's hub line could not be edited"):
+            await self.chat.update(posted, self.scrub(text))
+            return True
+        return False
+
+    async def opening(self, batch: Batch) -> None:
+        """Say in the hub that the triage started. Never raises: the triage runs either way."""
+        assert self.desk is not None  # noqa: S101
+        text = f"{triage_name(batch)} started: {issue_links(batch.issues)}"
+        posted = await self._post(text)
+        if posted is not None:
+            self.desk.lines[batch.token] = (posted, text)
+
+    async def cut_off(self) -> None:
+        """The gateway is stopping: say so on the line of each triage it cut off, within CUT_OFF_SECONDS."""
+        lines = list(self.desk.lines.values()) if self.desk is not None else []
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(CUT_OFF_SECONDS):
+                for posted, text in lines:
+                    await self._edit(posted, f"{text}. Cut off: the gateway stopped.")
+
+    async def _result(self, batch: Batch, line: str, error: str | None) -> None:
+        """Put the result in the hub.
+
+        An edit notifies nobody. So a result someone waits for (a drill's) or should act on (an error) is a new
+        post, and the started line points to it. Any other replaces the started line: one post for each triage.
+        """
+        assert self.desk is not None  # noqa: S101
+        started, _text = self.desk.lines.pop(batch.token, (None, ""))
+        if started is None:
+            await self._post(line)
+        elif batch.drill or error:
+            posted = await self._post(line)
+            await self._edit(started, f"{triage_name(batch)} ended, see below." if posted else line)
+        elif not await self._edit(started, line):
+            await self._post(line)
+
+    async def report(self, batch: Batch, done: dict[str, str], error: str | None) -> None:
+        assert self.desk is not None  # noqa: S101
+        commented = [issue for issue in batch.issues if issue.ref in done]
+        line = f"{triage_name(batch)}: {len(commented)} of {len(batch.issues)} issue(s) commented"
+        if commented:
+            line += f": {issue_links(commented, done)}"
+        if error:
+            line += f". It did not finish: {error}"
+        await self._result(batch, line, error)
         for session in list(self.sessions.values()):
             conv = session.conv
             same = conv.origin == SECURITY and conv.project == batch.project and conv.drill == batch.drill
@@ -519,6 +574,8 @@ class SecurityTriage:  # pylint: disable=too-many-instance-attributes
     announce: Callable[[str], Awaitable[None]]
     # Starts a conversation that no person asked for.
     unattended: Callable[..., Awaitable[None]]
+    # Tells the busy file that something changed.
+    changed: Callable[[], None]
 
     async def loop(self) -> None:
         assert self.desk is not None  # noqa: S101 - started only with a security source
@@ -586,12 +643,21 @@ class SecurityTriage:  # pylint: disable=too-many-instance-attributes
             if batch.urgent:
                 await self._start_urgent(batch)
             else:
-                desk.task = asyncio.create_task(self._run_quiet(batch))
+                task = asyncio.create_task(self._run_quiet(batch))
+                desk.quiet.add(task)
+                task.add_done_callback(self._quiet_ended)
+                self.changed()
         except Exception:
             desk.running.discard(batch.token)
             desk.spent.pop(batch.token, None)
             harness.security_triage.remove_batch(batch.token)
             raise
+
+    def _quiet_ended(self, task: asyncio.Task) -> None:
+        """A quiet triage's task is done: finished, failed or cancelled, even before it first ran."""
+        assert self.desk is not None  # noqa: S101
+        self.desk.quiet.discard(task)
+        self.changed()
 
     async def _start_urgent(self, batch: Batch) -> None:
         kind = "Drill: unattended security triage" if batch.drill else "Unattended security triage"
@@ -685,6 +751,7 @@ class SecurityTriage:  # pylint: disable=too-many-instance-attributes
         assert desk is not None  # noqa: S101
         error: str | None = None
         try:
+            await self.quiet.opening(batch)
             error = await self.quiet.turn(batch)
         except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
             log.exception("quiet security triage failed")

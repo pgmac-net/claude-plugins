@@ -128,6 +128,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             settings.state_dir / busy.FILE,
             self.sessions,
             open_requests=lambda: self.broker.open_requests,  # the broker is made next, and reports to this
+            quiet_triages=lambda: len(security.quiet) if security else 0,
             stopping=lambda: self._stopping,
         )
         self.broker = ApprovalBroker(
@@ -258,6 +259,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
             self._save,
             self._announce,
             self.unattended.start,
+            changed=self.busy_file.publish,
         )
         self.status = GatewayStatus(
             settings,
@@ -310,8 +312,8 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
 
     async def shutdown(self) -> None:
         self._stopping = True  # busy.json says idle from here (ADR 0039)
-        security = self.security.task if self.security else None
-        for task in (self._archiver, self._busy_task, self.limit_watch.task, *self._pollers, security):
+        quiet = self.security.quiet if self.security else ()
+        for task in (self._archiver, self._busy_task, self.limit_watch.task, *self._pollers, *quiet):
             if task:
                 task.cancel()
         for session in list(self.sessions.values()):
@@ -322,6 +324,7 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
                 log_question(session, "ended", "the gateway stopped")
         self._save()
         self.busy_file.publish()
+        await self.security_triage.quiet.cut_off()  # last: everything is saved, and it is bounded
 
     def _add(self, conv: Conversation) -> Session:
         session = Session(conv, sid=self.vitals.next_id())

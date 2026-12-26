@@ -37,8 +37,8 @@ def seen(gateway) -> busy.Snapshot:
 
 def test_a_snapshot_round_trips(tmp_path):
     path = tmp_path / "gateway" / busy.FILE
-    busy.write(path, NOW, busy.Snapshot(("incidents-7", "a2"), 1, 2))
-    assert busy.read(path, NOW + 5) == busy.Snapshot(("incidents-7", "a2"), 1, 2)
+    busy.write(path, NOW, busy.Snapshot(("incidents-7", "a2"), 1, 2, 3))
+    assert busy.read(path, NOW + 5) == busy.Snapshot(("incidents-7", "a2"), 1, 2, 3)
 
 
 def test_a_stale_missing_or_garbled_file_says_nothing(tmp_path):
@@ -53,11 +53,20 @@ def test_a_stale_missing_or_garbled_file_says_nothing(tmp_path):
     assert busy.read(path, NOW) is None
 
 
+def test_a_file_from_before_triages_were_counted_is_still_read(tmp_path):
+    path = tmp_path / busy.FILE
+    old = {"written": NOW, "turns": ["a1"], "approvals": 0, "questions": 0}
+    path.write_text(json.dumps(old), encoding="utf-8")
+    assert busy.read(path, NOW) == busy.Snapshot(("a1",))
+    path.write_text(json.dumps({**old, "triages": -1}), encoding="utf-8")
+    assert busy.read(path, NOW) is None
+
+
 def test_only_ids_and_counts_reach_the_file_and_the_line(tmp_path):
     path = tmp_path / busy.FILE
     busy.write(path, NOW, busy.Snapshot(("web-1; rm -rf / # \x1b[31m",), 1, 0))
     body = json.loads(path.read_text(encoding="utf-8"))
-    assert set(body) == {"written", "turns", "approvals", "questions"}
+    assert set(body) == {"written", "turns", "approvals", "questions", "triages"}
     # No escape byte, bracket, space or shell metacharacter survives: only what an id is made of.
     assert body["turns"] == ["web-1rm-rf31m"]
     line = busy.summary(busy.read(path, NOW) or busy.Snapshot())
@@ -72,6 +81,8 @@ def test_only_ids_and_counts_reach_the_file_and_the_line(tmp_path):
         (busy.Snapshot(("incidents-7",)), "busy: 1 agent turn running (incidents-7)"),
         (busy.Snapshot((), 2), "busy: 2 approvals pending"),
         (busy.Snapshot((), 0, 1), "busy: 1 question open"),
+        (busy.Snapshot((), 0, 0, 1), "busy: 1 security triage running"),
+        (busy.Snapshot((), 0, 1, 2), "busy: 1 question open, 2 security triages running"),
         (
             busy.Snapshot(("catalog-197", "a2"), 1, 1),
             "busy: 2 agent turns running (catalog-197, a2), 1 approval pending, 1 question open",

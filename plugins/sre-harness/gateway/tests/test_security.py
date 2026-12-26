@@ -123,10 +123,12 @@ async def test_a_quiet_batch_posts_one_hub_line_and_nothing_the_agent_said(state
     await poll(gateway)
     assert log["policies"] == ["quiet"]
     assert len(log["security"][0]) == 32
-    (text,) = chat.texts()
+    (started_line,), ((_ts, text),) = chat.texts(), chat.edits
+    assert "host-a started: " in started_line and "https://github.com/example/tracker/issues/2" in started_line
     assert "host-a: 1 of 2 issue(s) commented" in text
     assert "https://github.com/example/tracker/issues/1#c1" in text
-    assert "agent words" not in text and "hostile" not in text
+    for said in (started_line, text):
+        assert "agent words" not in said and "hostile" not in said
     assert gateway.sessions == {} and chat.channels == [] and chat.lines == []
     assert not desk.running and log["stops"] == 1
     assert st.read_batch(log["security"][0]) is None, "its right to comment ended"
