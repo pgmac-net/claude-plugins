@@ -650,8 +650,12 @@ class _Line:  # pylint: disable=too-few-public-methods,too-many-instance-attribu
         inner = self._substitutions(marks)
         hits, reads_stdin = classify(segment.argv, self.ctx, substituted=bool(marks))
         own = [Unit(tuple(segment.argv), hits)]
-        for text in _substituted(segment, self.prepared.heredocs, reads_stdin):
-            own.extend(nested_units(text, self.ctx.fresh()))
+        for heredoc in _heredocs(segment, self.prepared.heredocs):
+            if reads_stdin and ("<<", _passed_on(heredoc)) in (segment.stdin, *segment.overridden):
+                own.extend(_hidden_substitutions(heredoc, self.ctx))  # the rest is judged with the commands it reads
+            else:
+                for text in heredoc_substitutions(heredoc.body):
+                    own.extend(nested_units(text, self.ctx.fresh()))
         # What a segment holds shares its stdin: a substitution, or the body of a function defined on the line.
         reads_stdin = reads_stdin or any(unit.reads_stdin for unit in inner)
         if self.feeds.calls(index):
@@ -708,13 +712,33 @@ def _substitution(prepared: Prepared, number: int, line: _Context) -> list[Unit]
     return found
 
 
-def _substituted(segment: Segment, heredocs: list[Heredoc], reads_stdin: bool) -> list[str]:
-    """The commands substituted into a segment's heredocs: the body is data, but what an unquoted one holds is run."""
+def _heredocs(segment: Segment, heredocs: list[Heredoc]) -> list[Heredoc]:
+    """The heredocs of a segment that are not quoted: the shell runs what is substituted into them."""
     numbers = [int(n) for token in segment.redirects for n in HEREDOC_MARK.findall(token)]
-    bodies = [heredocs[number] for number in numbers if number < len(heredocs) and not heredocs[number].quoted]
-    # The one a shell reads is judged whole, as its commands.
-    data = [body for body in bodies if not (reads_stdin and segment.stdin == ("<<", _passed_on(body)))]
-    return [text for body in data for text in heredoc_substitutions(body.body)]
+    return [heredocs[number] for number in numbers if number < len(heredocs) and not heredocs[number].quoted]
+
+
+def _hits(text: str, ctx: _Context) -> list[tuple[str, ...]]:
+    return [hit for unit in nested_units(text, ctx.fresh()) for hit in unit.hits]
+
+
+def _hidden_substitutions(heredoc: Heredoc, ctx: _Context) -> list[Unit]:
+    """The changes substituted into a heredoc that its text, judged as commands, does not show.
+
+    The outer shell runs '$(…)' also where the shell that reads the heredoc sees a comment or quotes.
+    """
+    texts = heredoc_substitutions(heredoc.body)
+    ran = [hit for text in texts for hit in _hits(text, ctx)]
+    if not ran:
+        return []
+    without = heredoc.body
+    for text in texts:
+        without = without.replace(f"$({text})", "x", 1).replace(f"`{text}`", "x", 1)
+    shown = _hits(_passed_on(heredoc).replace(LIVE, ""), ctx)
+    missing = len(ran) + len(_hits(_passed_on(Heredoc(without, quoted=False)).replace(LIVE, ""), ctx)) - len(shown)
+    hidden = [hit for hit in ran if hit not in shown]
+    hidden += [hit for hit in ran if hit in shown][: max(0, missing - len(hidden))]
+    return [Unit(hit, [hit]) for hit in hidden]
 
 
 def _passed_on(heredoc: Heredoc) -> str:

@@ -519,6 +519,11 @@ class TestFedShells:
             ('C=umount; (C=ls); echo "$C /mnt/x" | bash', 1),
             ('C=umount; if x; then C=ls; fi; echo "$C /mnt/x" | bash', 1),
             ("curl x | ! ( bash )", 1),
+            ("bash <<EOF\n# $(umount /mnt/x)\nEOF", 1),
+            ("bash <<EOF\n# `umount /mnt/x`\nEOF", 1),
+            ('bash <<EOF\nA="\\\\$(umount /mnt/x)"\nEOF', 1),
+            ("bash <<EOF\numount /mnt/x\n# $(umount /mnt/x)\nEOF", 2),
+            ("ssh h <<EOF\numount /mnt/a\n# $(umount /mnt/x)\nEOF", 2),
             ("A=; bash <<EOF\nsystemctl ${A:-stop} nginx\nEOF", 1),
             ("A=STOP; bash <<EOF\nsystemctl ${A,,} nginx\nEOF", 1),
             ("A=$(cat f); bash <<EOF\nsystemctl $A nginx\nEOF", 1),
@@ -577,6 +582,10 @@ class TestFedShells:
         start = time.monotonic()
         assert changes(line + "rm $X")
         assert time.monotonic() - start < 1
+
+    def test_what_is_substituted_into_a_heredoc_counts_once(self):
+        assert changes("bash <<EOF\nls $(umount /mnt/x)\nEOF") == [("umount", "/mnt/x")]
+        assert not changes("bash <<'EOF'\n# $(umount /mnt/x)\nEOF")
 
     def test_a_heredoc_keeps_what_the_line_does_not_set(self):
         assert not changes("bash <<EOF\nls $HOME\nEOF")

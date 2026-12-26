@@ -32,7 +32,7 @@ The code that splits a line into commands moved from `shell_mutations.py` to `sh
 - No verdict changed from 0.55.24 on 2,649 past commands.
 - Random shell lines were run in real `bash`, where the only change available was a harmless stand-in for `umount`. The classifier flagged every line that ran it.
 - A security review of the change ran twice before the pull request was opened. It found nine ways that an earlier draft could hide a change that 0.55.24 listed, such as `{ cat <<EOF … EOF; echo 'umount /data'; } | ssh host`. All are fixed, with tests.
-- Automated reviews of the pushed commits found seven more problems, also fixed with tests. Three were in how a heredoc's variables and backslashes are read. The others were values of a variable that multiplied without end, an approval of one value that covered another, a variable set on the line but not filled in inside a heredoc, and an `exec < file` that a later `exec` could hide.
+- Automated reviews of the pushed commits found eight more problems, also fixed with tests. Four were in how a heredoc's variables, backslashes and substitutions are read. The others were values of a variable that multiplied without end, an approval of one value that covered another, a variable set on the line but not filled in inside a heredoc, and an `exec < file` that a later `exec` could hide.
 
 ## Decisions
 
@@ -44,6 +44,7 @@ The code that splits a line into commands moved from `shell_mutations.py` to `sh
 - Input that becomes part of a command, such as `xargs sh -c '{}'`, and other interpreters, such as `… | python3 -`, are not judged.
 - `bash <(curl …)` and `source <(curl …)` are not listed. The script is an argument there, and `source <(kubectl completion bash)` is everyday use.
 - `coproc bash` is not followed.
+- A verb that only an expansion holds is not seen, as before: `systemctl ${A:-stop} web`, `systemctl $1 web`, or `for A in stop; do systemctl $A web; done`. This is the same on the line itself and in a heredoc.
 - zsh gives a shell both its pipe and its redirect (`echo … | bash < file`). Only the redirect is judged, as in bash.
 - Some harmless lines are listed, such as `env echo date | bash`, because only the plain forms above are read as text.
 
