@@ -669,7 +669,10 @@ class _Line:  # pylint: disable=too-few-public-methods,too-many-instance-attribu
             self._fed(index, feed)
         for operator, text in segment.overridden:
             if operator == "<<":  # zsh reads every heredoc, bash only the last
-                self.result.extend(nested_units(text.replace(LIVE, ""), self.ctx.fresh()))
+                body = self.feeds.body(text)
+                shell = tuple(segment.argv)
+                found = [Unit(shell, [shell])] if body is None else nested_units(body, self.ctx.fresh())
+                self.result.extend(found)
 
     def _substitutions(self, marks: list[int]) -> list[Unit]:
         """The commands substituted into a segment, which run before it."""
@@ -709,10 +712,16 @@ def _substituted(segment: Segment, heredocs: list[Heredoc], reads_stdin: bool) -
     """The commands substituted into a segment's heredocs: the body is data, but what an unquoted one holds is run."""
     numbers = [int(n) for token in segment.redirects for n in HEREDOC_MARK.findall(token)]
     bodies = [heredocs[number] for number in numbers if number < len(heredocs) and not heredocs[number].quoted]
-    fed = tuple(word.replace(LIVE, "") for word in segment.stdin or ())
     # The one a shell reads is judged whole, as its commands.
-    data = [body for body in bodies if not (reads_stdin and fed == ("<<", body.body))]
+    data = [body for body in bodies if not (reads_stdin and segment.stdin == ("<<", _passed_on(body)))]
     return [text for body in data for text in heredoc_substitutions(body.body)]
+
+
+def _passed_on(heredoc: Heredoc) -> str:
+    """A heredoc's body as the shell hands it over, with a mark at each '$' it expands."""
+    if heredoc.quoted:
+        return heredoc.body
+    return re.sub(r"\\([\\$`])|\$", lambda match: match.group(1) or f"{LIVE}$", heredoc.body)
 
 
 def _put_heredoc_in_place(segment: Segment, heredocs: list[Heredoc]) -> None:
@@ -722,8 +731,7 @@ def _put_heredoc_in_place(segment: Segment, heredocs: list[Heredoc]) -> None:
         mark = HEREDOC_MARK.fullmatch(redirect[1])
         if mark is None or int(mark.group(1)) >= len(heredocs):
             return redirect
-        heredoc = heredocs[int(mark.group(1))]
-        return ("<<", heredoc.body if heredoc.quoted else re.sub(r"(?<!\\)\$", rf"{LIVE}$", heredoc.body))
+        return ("<<", _passed_on(heredocs[int(mark.group(1))]))
 
     segment.stdin = body(segment.stdin) if segment.stdin else None
     segment.overridden = [body(redirect) for redirect in segment.overridden]

@@ -45,6 +45,7 @@ ESCAPE = re.compile(r"\\(.)", re.DOTALL)
 ESCAPES = {"n": "\n", "t": "\t", "\\": "\\"}
 # \x72, \0162, \c and the like: the text is not what it looks like.
 LIVE_VARIABLE = re.compile(re.escape(LIVE) + r"(?:\$([A-Za-z_][A-Za-z0-9_]*)|\$\{([A-Za-z_][A-Za-z0-9_]*)\})")
+LIVE_NAME = re.compile(re.escape(LIVE) + r"\$\{?[!#]?([A-Za-z_][A-Za-z0-9_]*)")
 # u{mount,x}: the shell writes out each of the alternatives.
 BRACES = re.compile(r"\{[^\s{}]*(,|\.\.)[^\s{}]*\}")
 HIDDEN_ESCAPE = re.compile(r"\\[0-7xuUcabefrvE]")
@@ -219,21 +220,21 @@ class Feeds:
         if HEREDOC_MARK.search(target):
             return UNSEEN  # the caller puts the body in place of the mark; what is left could not be found
         if operator in ("<<", "<<<"):
-            text = self._body(target) if operator == "<<" else self._shown([target])
+            text = self.body(target) if operator == "<<" else self._shown([target])
             text = text + "\n" if text else text
             return UNSEEN if text is None else Feed(text, frozenset({node.index}))
         if target in ("/dev/stdin", "/dev/fd/0", "/proc/self/fd/0") or (operator == "<&" and target == "0"):
             return None
         return NOTHING if target == "/dev/null" or (operator == "<&" and target == "-") else UNSEEN
 
-    def _body(self, body: str) -> str | None:
+    def body(self, body: str) -> str | None:
         """A heredoc as the shell passes it on; None when a variable in it may hold more than one value.
 
         A variable the line does not set stays as it is, as in a command written on the line itself.
         """
         text = LIVE_VARIABLE.sub(self._value, body)
-        left = (match.group(1) or match.group(2) for match in LIVE_VARIABLE.finditer(text))
-        return None if any(name in self._variables for name in left) else text.replace(LIVE, "")
+        # Also '${A:-x}' and the like, which are not worked out.
+        return None if any(name in self._variables for name in LIVE_NAME.findall(text)) else text.replace(LIVE, "")
 
     def _output(self, node: _Node) -> Feed | None:
         """What a command or group prints; None when that is what the line's own stdin holds."""
@@ -281,7 +282,8 @@ class Feeds:
     def _value(self, match: re.Match[str]) -> str:
         """The value of a variable set earlier in the line; the match as it was when it is not known."""
         values = self._variables.get(match.group(1) or match.group(2), ())
-        return match.group(0) if len(values) != 1 or "$" in values[0] or "`" in values[0] else values[0]
+        known = len(values) == 1 and not re.search(r"[$`\x00]", values[0])
+        return values[0] if known else match.group(0)
 
     def _echo(self, words: list[str]) -> str | None:
         newline = "\n"
