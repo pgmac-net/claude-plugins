@@ -584,7 +584,7 @@ def classify(
     ctx = ctx or _Context()
     words = list(argv)
     while words and (ASSIGNMENT.match(words[0]) or words[0] in LEADING_KEYWORDS):
-        name = words.pop(0).partition("=")[0]  # its value is data, unless it is run later as a command
+        name = _assigned_name(words.pop(0))  # its value is data, unless it is run later as a command
         if name in KNOWN_FOLDERS:
             ctx = _Context(ctx.depth, {**ctx.variables, name: ("$",)}, ctx.speculative)
     expansions = _expansions(words, ctx.variables)
@@ -867,6 +867,11 @@ def _forget_values(argv: list[str], variables: dict[str, tuple[str, ...]]) -> No
             variables[name] = tuple(dict.fromkeys((*values, "$")))
 
 
+def _assigned_name(word: str) -> str:
+    """The variable that 'NAME=value', 'NAME+=value' or 'NAME[0]=value' sets."""
+    return word.partition("=")[0].rstrip("+").split("[", 1)[0]
+
+
 def _remember_assignments(argv: list[str], variables: dict[str, tuple[str, ...]], may_not_run: bool) -> None:
     """Record 'NAME=value' words that set a variable for the rest of the line (alone, or after export and the like).
 
@@ -880,13 +885,13 @@ def _remember_assignments(argv: list[str], variables: dict[str, tuple[str, ...]]
     for name in program[1:]:
         if name in variables or name in KNOWN_FOLDERS:
             variables[name] = tuple(dict.fromkeys((*variables.get(name, ()), "$")))
-    words = words[1:] if words[:1] and words[0] in DECLARATIONS else words
+    declares = bool(words) and words[0] in DECLARATIONS
     names = [word for word in words if ASSIGNMENT.match(word)]
-    if not names or len(names) != len([word for word in words if not word.startswith("-")]):
-        return
+    if not declares and len(names) != len(words):
+        return  # 'A=stop systemctl …' sets it for that command only; a declaration may list bare names too
     for word in names:
         target, _sep, value = word.partition("=")
-        name = target.rstrip("+").split("[", 1)[0]
+        name = _assigned_name(word)
         before = variables.get(name, ())
         values = tuple(old + value for old in before) or (value,) if target.endswith("+") else (value,)
         keeps = may_not_run or "[" in target

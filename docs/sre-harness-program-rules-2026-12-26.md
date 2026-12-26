@@ -30,6 +30,15 @@ Ticket: pgmac-net/homelabia#741. Found by: pgmac-net/homelabia#740. Decision rec
 
 A command after `\;` in a `find` was not judged, so `find … -exec echo {} \; -exec rm {} \;` passed. It is now reported.
 
+## Follow-up: 0.55.27
+
+Ticket: pgmac-net/homelabia#742. Automated review of the first change left four gaps, now closed:
+
+- **Declarations with bare names.** `export A=stop B; systemctl $A web` passed, because no value was recorded when the line also listed a bare name. This held for `declare`, `typeset`, `readonly` and `local` too, and for any variable. It was in older code.
+- **`HOME+=` and `HOME[0]=`** now count as setting `HOME`, so it is no longer trusted as a safe destination.
+- **`mysql --te`**, the shortest form of `--tee`, is recognised.
+- **`\copy` with an escaped quote or a comment** counts, because where the quoted text ends cannot be told.
+
 ## Not seen
 
 - A redirect into a system folder: `echo x > /etc/app.conf`.
