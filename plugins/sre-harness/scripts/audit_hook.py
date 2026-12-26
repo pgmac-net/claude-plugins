@@ -44,6 +44,8 @@ INCIDENT_ID = re.compile(r"^[a-z][a-z0-9_-]*-\d+$")
 TAIL_CHUNK = 65536
 GENESIS = "0" * 64
 LOG_ID_LENGTH = 12
+# The field that says how many changes a command made, on the record of one the log cut short.
+CUT_VERDICT = "mutations"
 
 
 def state_dir() -> Path:
@@ -124,6 +126,22 @@ def agent_of(payload: dict[str, Any]) -> tuple[str, str | None]:
     return agent, model
 
 
+def cut_verdict(command: Any) -> dict[str, int | None]:
+    """For a command the log will cut short: how many changes the whole of it makes, judged before the cut.
+
+    The part that is kept may not parse, or may leave out the change (homelabia#731). None means it could not be
+    judged, which audit.py verify reports as a change. Only a number is stored, so nothing the cut removed comes back.
+    """
+    if not isinstance(command, str) or len(command) <= redact.MAX_STRING:
+        return {}
+    try:
+        import shell_mutations  # noqa: PLC0415  pylint: disable=import-outside-toplevel
+
+        return {CUT_VERDICT: shell_mutations.count(command)}
+    except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
+        return {CUT_VERDICT: None}  # the record itself must still be written
+
+
 def build_record(payload: dict[str, Any], incident_id: str, capture: str = "hook") -> dict[str, Any]:
     """One audit record from a hook payload. Inputs are redacted; output is hashed, not kept."""
     env_values = redact.env_secrets(extra_names=credential_names(incident_id))
@@ -137,6 +155,8 @@ def build_record(payload: dict[str, Any], incident_id: str, capture: str = "hook
         "tool": payload.get("tool_name"),
         "input": redact.redact(payload.get("tool_input") or {}, env_values),
     }
+    if record["tool"] == "Bash" and isinstance(payload.get("tool_input"), dict):
+        record.update(cut_verdict(payload["tool_input"].get("command")))
     record["agent"], model = agent_of(payload)
     if model:
         record["model"] = model

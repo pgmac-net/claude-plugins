@@ -1561,7 +1561,7 @@ wheels = [
 
 [[package]]
 name = "sre-gateway"
-version = "0.39.43"
+version = "0.39.44"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
