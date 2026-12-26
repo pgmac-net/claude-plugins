@@ -868,6 +868,8 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods,too-many-instance
             thread_ts=place.thread,
             text=f"{mentioning(mention)}Approval needed for {escape(view.tool)}",
             blocks=request_blocks(view, footer, buttons=True, mention=mention),
+            unfurl_links=False,
+            unfurl_media=False,
         )
         return Posted(reply["channel"], reply["ts"])
 
@@ -879,6 +881,8 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods,too-many-instance
                 thread_ts=place.thread,
                 text=escape(f"Approval asked for in the channel: {view.tool}"),
                 blocks=request_blocks(view, "Asked for in the channel.", buttons=False, answer_at=link),
+                unfurl_links=False,
+                unfurl_media=False,
             )
         except SlackApiError as exc:
             if _gone(exc, place.thread):
