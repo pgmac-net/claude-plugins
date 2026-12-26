@@ -105,6 +105,48 @@ class TestClassification:
         assert audit.is_mutation("echo 'unterminated; kill")
 
 
+# Each runs a shell that reads its commands from stdin, somewhere inside what it carries (homelabia#736).
+CARRIED_STDIN_SHELLS = [
+    "ssh host-a bash -s",
+    "ssh host-a 'sudo -n bash -s'",
+    "ssh host-a 'sh -c \"bash -s\"'",
+    "ssh host-a 'cd /srv; bash -s'",
+    "bash -c 'bash -s'",
+    "eval bash",
+    "watch bash",
+    "env -S 'bash -s'",
+    "docker exec -i app-x sh",
+    "ssh host-a docker exec -i app-x sh",
+    "kubectl exec -i app-x-0 -n shop -- bash",
+    "microk8s kubectl exec -i app-x-0 -- sh -c 'bash -s'",
+]
+
+
+class TestHeredocToACarriedShell:
+    @pytest.mark.parametrize("carrier", CARRIED_STDIN_SHELLS)
+    def test_a_change_in_the_script_is_seen(self, carrier):
+        assert audit.is_mutation(f"{carrier} <<'EOF'\ndate -u\numount /mnt/x\nEOF")
+
+    @pytest.mark.parametrize("carrier", CARRIED_STDIN_SHELLS)
+    def test_a_script_that_only_reads_is_not_a_change(self, carrier):
+        assert not audit.is_mutation(f"{carrier} <<'EOF'\ndf -h\ngrep nfs /proc/mounts\nEOF")
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ssh host-a cat",
+            "ssh host-a 'cat > /tmp/notes'",
+            "ssh host-a 'bash /opt/check.sh'",
+            "ssh host-a \"bash -c 'cat'\"",
+            "kubectl exec -i app-x-0 -- cat",
+            "docker exec -i app-x cat",
+            "some-tool --do 'bash -s'",
+        ],
+    )
+    def test_a_heredoc_to_anything_else_stays_data(self, command):
+        assert not audit.is_mutation(f"{command} <<'EOF'\numount /mnt/x\nEOF")
+
+
 class TestPairing:
     @staticmethod
     def entries(*records: dict) -> list[tuple[str, dict]]:
@@ -190,3 +232,10 @@ class TestPairing:
     def test_a_mutation_in_a_substitution_needs_approval_too(self):
         found = self.found(self.attempt(f'echo "$({DELETE})"'))
         assert found[0]["segments"] == [DELETE]
+
+    def test_a_change_in_a_script_sent_to_a_remote_shell_needs_its_approval(self):
+        script = 'P=/mnt/x\nif grep -q app-x /proc/mounts; then date -u; fi\numount "$P"\ngrep x /proc/mounts'
+        line = f"ssh host-a 'sudo -n bash -s' <<'EOF' 2>&1 | grep -v '^#'\n{script}\nEOF"
+        assert len(self.found(self.attempt(line))) == 1
+        assert self.found(self.approval(line), self.attempt(line)) == []
+        assert self.found(self.approval("umount /mnt/x"), self.attempt(line)) == []

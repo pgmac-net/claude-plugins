@@ -12,7 +12,9 @@ Used by audit.py to find mutations that ran without an approval. The model:
   command line, since a program may run it; plain prose starts with an ordinary
   word and is not a mutation.
 * A heredoc body is data, unless the command it feeds reads commands from stdin
-  (a shell with no -c, ssh with no remote command). A substitution is always run.
+  (a shell with no -c, ssh with no remote command), itself or through what it carries:
+  ssh host 'sudo bash -s', docker exec -i c sh. A substitution is always run.
+* What a pipe feeds a shell is not judged (homelabia#737).
 
 It fails closed: a command line too long to classify is a mutation; one that cannot
 be parsed is matched by its whole text; a nested argument that cannot be parsed is
@@ -586,34 +588,39 @@ def _payload_hits(payload: tuple[str, object], ctx: _Context) -> tuple[list[tupl
     if kind == "stdin":
         return [], True
     if kind == "shell":
-        return [hit for unit in nested_units(str(value), ctx.fresh()) for hit in unit.hits], False
+        found = nested_units(str(value), ctx.fresh())
+        # The carried commands share the carrier's stdin, so a shell among them may run what it is fed.
+        return [hit for unit in found for hit in unit.hits], any(unit.reads_stdin for unit in found)
     return classify(list(value), ctx.inner())  # type: ignore[arg-type]
 
 
-def _kubectl(words: list[str], ctx: _Context) -> list[tuple[str, ...]]:
+def _kubectl(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool]:
     head, tail = (words[: words.index("--")], words[words.index("--") + 1 :]) if "--" in words else (words, [])
     hits: list[tuple[str, ...]] = []
     rollout = "rollout" in head and _has_verb(head, frozenset({"restart", "undo", "pause", "resume"}))
     if _has_verb(head[1:], KUBECTL_VERBS) or rollout:
         hits.append(tuple(words))
     if "exec" in head and tail:
-        hits.extend(classify(tail, ctx.inner())[0])
-    return hits
+        carried, reads_stdin = classify(tail, ctx.inner())
+        return hits + carried, reads_stdin
+    return hits, False
 
 
-def _docker(words: list[str], ctx: _Context) -> list[tuple[str, ...]]:
+def _docker(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool]:
     rest = _after_options(words, frozenset("--context -H --host --config -l --log-level".split()))
     if not rest:
-        return []
+        return [], False
     sub, args = rest[0], rest[1:]
     if sub in DOCKER_OBJECTS and args:
         sub, args = args[0], args[1:]
-    if sub == "compose":
-        return [tuple(words)] if _has_verb(args, frozenset("up down restart stop start rm pull".split())) else []
     if sub == "exec":
         carried = _after_options(["exec", *args], frozenset("-e --env -u --user -w --workdir --env-file".split()))
-        return classify(carried[1:], ctx.inner())[0] if len(carried) > 1 else []
-    return [tuple(words)] if sub in DOCKER_VERBS else []
+        return classify(carried[1:], ctx.inner()) if len(carried) > 1 else ([], False)
+    if sub == "compose":
+        changes = _has_verb(args, frozenset("up down restart stop start rm pull".split()))
+    else:
+        changes = sub in DOCKER_VERBS
+    return ([tuple(words)] if changes else []), False
 
 
 def _expand(words: list[str], variables: dict[str, str]) -> list[str]:
@@ -671,7 +678,7 @@ def _judge(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool
     elif program in SHELLS:
         payload = _shell_payload(words)
     elif program in ("kubectl", "docker"):
-        return (_kubectl if program == "kubectl" else _docker)(words, ctx), False
+        return (_kubectl if program == "kubectl" else _docker)(words, ctx)
     else:
         return _plain(program, words, ctx), False
     return _payload_hits(payload, ctx) if payload else ([], False)
