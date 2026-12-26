@@ -6,6 +6,7 @@ import json
 
 import audit
 import pytest
+import shell_mutations
 
 SCRIPTS = audit.SCRIPTS_DIR
 PATCH = 'kubectl --context main -n shop patch deployment app-x --type merge -p \'{"spec":{"replicas":2}}\''
@@ -119,6 +120,15 @@ CARRIED_STDIN_SHELLS = [
     "ssh host-a docker exec -i app-x sh",
     "kubectl exec -i app-x-0 -n shop -- bash",
     "microk8s kubectl exec -i app-x-0 -- sh -c 'bash -s'",
+    # Arguments after -s are the script's, not a script file.
+    "bash -s arg",
+    "bash -es -- arg",
+    "ssh host-a 'sudo bash -s -- arg'",
+    "ssh host-a bash /dev/stdin arg",
+    "docker compose exec -T app-x sh",
+    "docker compose -f /srv/app.yml --profile web exec -T -u app app-x bash -s",
+    "docker-compose -p shop exec -T app-x sh",
+    "ssh host-a 'cd /srv && docker compose exec -T app-x sh'",
 ]
 
 
@@ -140,11 +150,32 @@ class TestHeredocToACarriedShell:
             "ssh host-a \"bash -c 'cat'\"",
             "kubectl exec -i app-x-0 -- cat",
             "docker exec -i app-x cat",
+            "docker compose exec -T app-x cat",
+            "bash /opt/check.sh -s",
             "some-tool --do 'bash -s'",
         ],
     )
     def test_a_heredoc_to_anything_else_stays_data(self, command):
         assert not audit.is_mutation(f"{command} <<'EOF'\numount /mnt/x\nEOF")
+
+
+class TestCompose:
+    @pytest.mark.parametrize("compose", ["docker compose", "docker-compose", "docker compose -f /srv/app.yml"])
+    def test_what_exec_runs_is_judged(self, compose):
+        assert audit.is_mutation(f"{compose} exec app-x rm -f /data/lock")
+        assert audit.is_mutation(f"{compose} exec -T app-x sh -c 'rm -f /data/lock'")
+        assert not audit.is_mutation(f"{compose} exec app-x ls /data")
+
+    @pytest.mark.parametrize("compose", ["docker compose", "docker-compose"])
+    def test_its_own_changes_are_still_seen(self, compose):
+        assert audit.is_mutation(f"{compose} -f /srv/app.yml up -d")
+        assert audit.is_mutation(f"{compose} run --rm app-x true")
+        assert audit.is_mutation(f"{compose} exec app-x supervisorctl restart web")
+        assert not audit.is_mutation(f"{compose} ps")
+
+    def test_a_change_exec_runs_is_listed_once(self):
+        hits = [hit for _argv, hit in shell_mutations.changes("docker compose exec app-x systemctl restart web")]
+        assert hits == [("systemctl", "restart", "web")]
 
 
 class TestPairing:
