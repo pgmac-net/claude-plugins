@@ -14,6 +14,7 @@ from fakes import settle
 from sre_gateway import harness, prompts, questions
 from sre_gateway.agent import Text, ToolCall, ToolOutput, TurnEnd
 from sre_gateway.chat import Click, Command, Incoming
+from sre_gateway.models import ModelChoice
 from sre_gateway.runner import Runner, RunnerSettings, RunnerState
 from sre_gateway.security import HOLD_NOTICE_SECONDS, NO_CONVERSATION, SECURITY, SecurityDesk, SecurityState
 from sre_gateway.stalled import STALLED_MINUTES
@@ -846,6 +847,36 @@ async def test_status_says_what_holds_it(state):
     clock.now += 3600
     facts = gateway.status.security_facts()
     assert "an outage is being worked" in facts.held and "(for 1h 0m)" in facts.held
+    await gateway.shutdown()
+
+
+async def test_status_names_the_model_of_a_quiet_triage(state):
+    gate = asyncio.Event()
+    models = ModelChoice("opencode-go", "a")
+    gateway, _chat, _desk, *_ = make(state, [[("wait", gate)]], {}, [issue()], models=models)
+    await poll(gateway)
+    (line,) = gateway.status._quiet_lines()  # pylint: disable=protected-access
+    assert line.what.startswith("security triage of ") and line.model == "opencode-go/a"
+    gate.set()
+    await settle(40)
+    await gateway.shutdown()
+
+
+async def test_a_shared_status_does_not_name_a_stopped_security_triage(state):
+    models = ModelChoice("opencode-go", "a", ("a", "b"))
+    incident = write_incident(state, number=12)
+    script = [opened_auto(incident)]
+    gateway, chat, _desk, *_ = make(state, script, {}, [issue(1, priority="urgent")], models=models)
+    await poll(gateway)
+    session = only(gateway.sessions.values())
+    assert session.conv.origin == SECURITY and session.conv.project and session.conv.incident
+    session.conv.model, session.conv.model_agent = "b", gateway.agents.main
+    await gateway.chosen_models.park(session)
+    chat.posts.clear()
+    await gateway.on_command(Command("sre", OWNER, HUB, "status share"))
+    shared = "\n".join(text for _place, text in chat.posts)
+    assert "- 1 conversation not named in a shared status" in shared
+    assert session.conv.incident not in shared and session.conv.project not in shared
     await gateway.shutdown()
 
 

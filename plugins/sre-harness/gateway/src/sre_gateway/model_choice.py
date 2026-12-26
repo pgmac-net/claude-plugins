@@ -18,7 +18,7 @@ from sre_gateway.agent import Limit, TurnEnd
 from sre_gateway.agent_backup import Agents, Takeover, agent_name
 from sre_gateway.carry_on import logged, noted
 from sre_gateway.chat import Choice, Command, Menu, Pick, Place
-from sre_gateway.models import DEFAULT_WORD, MAX_OPTIONS, ModelChoice, ModelInfo, add_usage, reset_text
+from sre_gateway.models import DEFAULT_WORD, MAX_OPTIONS, ModelChoice, ModelInfo, add_usage
 from sre_gateway.status import code
 
 if TYPE_CHECKING:
@@ -437,25 +437,5 @@ class ModelCommands:  # pylint: disable=too-many-instance-attributes
         if self.agents.backup and any(name.startswith(self.agents.backup.models.prefix) for name in usage):
             lines.append("- Claude Code's cost is at API prices: calls a Claude subscription covers are not billed")
         lines.append("")
-        lines.append(await self._remaining_text(self.agents.agent_of(session)))
-        return "\n".join(lines)
-
-    async def _remaining_text(self, agent: str) -> str:
-        """The limits of an agent's account: asked for now where that is possible, else as last heard in a turn."""
-        choice, heard = self.agents.choice_of(agent), self.agents.limits_of(agent)
-        if choice is not None and choice.reads_limits:
-            asked = await choice.limits()
-            if asked is None:
-                return "What remains of the account's usage: the limits could not be read just now."
-            limits = asked
-            lines = ["What remains of the account's usage:"]
-        elif heard:
-            limits = [limit for _kind, limit in sorted(heard.items())]
-            lines = ["What remains of the account's usage, as the provider last reported it:"]
-        else:
-            return "What remains of the account's usage: the provider does not report it."
-        for limit in limits:
-            used = "" if limit.utilization is None else f"{limit.utilization:.0%} used, "
-            resets = f", resets {reset_text(limit.resets_at)}" if limit.resets_at else ""
-            lines.append(f"- {limit.kind.replace('_', ' ')}: {used}{limit.status}{resets}")
+        lines.append(await self.agents.remaining_text(self.agents.agent_of(session)))
         return "\n".join(lines)

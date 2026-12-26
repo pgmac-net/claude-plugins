@@ -7,7 +7,20 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from sre_gateway import harness, status
-from sre_gateway.status import AgentLine, Alerts, Facts, Health, Incidents, Security, render
+from sre_gateway.commands import ANSWER_CHUNK, ANSWER_PARTS
+from sre_gateway.naming import chunks
+from sre_gateway.slack import MARKDOWN_BLOCK_LIMIT, to_markdown_block
+from sre_gateway.status import (
+    AgentLine,
+    Alerts,
+    Facts,
+    Health,
+    Incidents,
+    ModelLine,
+    Models,
+    Security,
+    render,
+)
 
 NOW = datetime(2026, 12, 1, 11, 0, tzinfo=UTC)
 ZONE = "Australia/Brisbane"
@@ -261,3 +274,97 @@ def test_text_after_a_list_is_not_folded_into_its_last_item():
     lines = render(facts(alerts=Alerts(Overview([alert()], acknowledged=1), {}))).split("\n")
     handled = next(i for i, line in enumerate(lines) if line.startswith("Handled"))
     assert lines[handled - 1] == "" and lines[handled - 2].startswith("- ")
+
+
+# --- models and provider usage (homelabia#724) -------------------------------------------
+
+
+def section(text, name):
+    """The lines of one section of a status."""
+    return text.split(f"### {name}\n", 1)[1].split("\n\n###", 1)[0]
+
+
+def test_the_default_model_is_named_with_what_runs_on_it():
+    said = section(render(facts(models=Models("Agent X", "x/a", ["x/b", "x/c"]))), "Models")
+    assert "Default: `x/a` (Agent X), for questions, security triages and every conversation" in said
+    assert "Failover order: `x/b`, `x/c`" in said and "Not on the default" not in said
+
+
+def test_an_agent_with_no_model_set_runs_on_its_own_default():
+    said = section(render(facts(models=Models("Agent X", ""))), "Models")
+    assert "Default: Agent X's own, for" in said and "Failover" not in said
+
+
+def test_conversations_on_another_model_are_listed_with_their_state_and_a_waiting_switch():
+    others = [ModelLine("tracker-7", "x/b", "stopped"), ModelLine("a3", "x/a", "approval", "x/c")]
+    said = section(render(facts(models=Models("Agent X", "x/a", others=others))), "Models")
+    assert "every conversation not listed here" in said
+    assert "- `tracker-7`: `x/b`, stopped" in said
+    assert "- `a3`: `x/a` now, `x/c` from its next turn, waiting for approval" in said
+
+
+def test_an_agents_line_says_a_waiting_switch_too():
+    text = render(facts(agents=[agent(model="x/a", next_model="x/b")]))
+    assert "working for 12m 0s, on `x/a` now, `x/b` from its next turn" in text
+
+
+def test_a_long_model_list_says_how_many_are_not_shown():
+    others = [ModelLine(f"tracker-{n}", "x/b", "stopped") for n in range(18)]
+    said = section(render(facts(models=Models("Agent X", "x/a", others=others))), "Models")
+    assert said.count("- `tracker-") == 15 and "- +3 more" in said
+
+
+def test_a_model_name_cannot_leave_its_code_span():
+    said = section(render(facts(models=Models("Agent X", "a`b\nc"))), "Models")
+    assert "`a'b c`" in said
+
+
+def test_a_shared_status_only_counts_conversations_the_rest_of_it_does_not_name():
+    listed = Summary([record(7)])
+    others = [ModelLine(name, "x/b", "stopped") for name in ("tracker-7", "tracker-70", "private-3", "a4")]
+    here = facts(incidents=Incidents(listed), models=Models("Agent X", "x/a", others=others))
+    shared = render(here, shared=True)
+    assert "- `tracker-7`: `x/b`, stopped" in shared and "- 3 conversations not named in a shared status" in shared
+    assert not any(name in shared for name in ("tracker-70", "private-3", "a4"))
+    own = render(here)
+    assert all(f"`{line.id}`" in own for line in others) and "not named" not in own
+
+
+def test_provider_usage_is_shown_for_each_account_and_left_out_without_one():
+    text = render(facts(usage=["What remains of X's usage:\n- weekly: 29% used, ok", "What remains of Y's usage: no."]))
+    said = section(text, "Provider usage")
+    # The blank line keeps the second account out of the first one's list.
+    assert said == "What remains of X's usage:\n- weekly: 29% used, ok\n\nWhat remains of Y's usage: no."
+    assert text.index("### Provider usage") < text.index("### Health")
+    assert "### Provider usage" not in render(facts()) and "### Models" not in render(facts())
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_a_page_with_full_agents_models_and_usage_fits_what_slack_takes(shared):
+    long = "m" * 120  # the longest model name accepted
+    records = [
+        record(number, kind=kind, state=state, title="t" * 256)  # the longest title the code host takes
+        for kind in ("incident", "triage")
+        for state in ("active", "awaiting", "closed")
+        for number in range(16)
+    ]
+    text = render(
+        facts(
+            agents=[agent(id=f"tracker-{n}", state="idle", model=long, releasable=True) for n in range(10)],
+            max_sessions=10,
+            live=10,
+            alerts=Alerts(Overview([alert("c" * 100) for _ in range(20)]), dict.fromkeys(status.TRIAGE_WORDS, 9)),
+            incidents=Incidents(Summary(records)),
+            models=Models(
+                "Agent X", long, [long] * 5, [ModelLine(f"tracker-{n % 16}", long, "working", long) for n in range(40)]
+            ),
+            usage=["What remains:\n" + "\n".join(f"- window {n}: 99% used, ok" for n in range(6))] * 2,
+        ),
+        shared=shared,
+    )
+    parts = chunks(text, ANSWER_CHUNK)
+    # An answer drops every part after the last one allowed, and Health comes last.
+    assert len(parts) <= ANSWER_PARTS and "Last agent error" in parts[-1]
+    # Shared, the two that stand for an incident the page had no room for are only counted.
+    assert ("- +23 more\n- 2 conversations not named" if shared else "- +25 more\n") in text
+    assert all(len(to_markdown_block(part)) <= MARKDOWN_BLOCK_LIMIT for part in [*parts, *chunks(text)])

@@ -434,6 +434,27 @@ async def test_a_limit_warning_names_the_agent_it_is_about(state):
     await gateway.shutdown()
 
 
+async def test_status_shows_a_conversation_on_the_backup_and_both_accounts(state):
+    backup, claude_log = claude([[Limit("five_hour", "allowed", 0.4), TurnEnd("s")]])
+    gateway, _chat, _log, session = await opened(state, [], backup)
+    ask = Asker(gateway)
+    assert "Claude Code's usage: not reported since" in await ask("status", name="sre")
+    assert not claude_log  # asking starts neither agent
+    await ask(f"model {SONNET}", channel=session.conv.channel)
+    await say(gateway, session, "carry on")
+    said = await ask("status", name="sre")
+    assert f"- `incidents-7`: `{SONNET}`, idle" in said
+    assert "What remains of OpenCode Go's usage" in said and "- five hour: 40% used, allowed" in said
+    await gateway.shutdown()
+
+
+async def test_the_usage_of_a_backup_that_cannot_be_used_is_left_out(state):
+    backup, _claude_log = claude(problem="no credential")
+    gateway, _chat, _log, _session = await opened(state, [], backup)
+    assert "Claude Code's usage" not in await Asker(gateway)("status", name="sre")
+    await gateway.shutdown()
+
+
 async def test_status_says_whether_the_backup_is_ready(state):
     backup, _claude_log = claude()
     gateway, _chat, _log, session = await opened(state, [], backup)

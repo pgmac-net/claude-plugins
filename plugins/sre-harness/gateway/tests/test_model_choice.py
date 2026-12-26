@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
+
 import pytest
 
 from fakes import settle
 from sre_gateway import harness
+from sre_gateway import models as models_module
 from sre_gateway.agent import Limit, Text, TurnEnd
 from sre_gateway.chat import Command, Incoming, Menu, Pick
 from sre_gateway.models import ModelChoice, ModelInfo
@@ -260,7 +264,7 @@ async def test_a_failover_is_on_the_audit_record(state):
 
 async def test_usage_is_counted_by_model_and_reported(state):
     script = [[TurnEnd("s", None, 0.01, 100, 20)], [TurnEnd("s", None, 0.02, 50, 10)]]
-    gateway, _chat, _log, session, _r = await opened(state, script)
+    gateway, _chat, _log, session, _r = await opened(state, script, agent="opencode-go")
     await say(gateway, session, "one", ts="9.1")
     await Asker(gateway)("model b", channel=session.conv.channel)
     await say(gateway, session, "two", ts="9.2")
@@ -275,16 +279,16 @@ async def test_usage_is_counted_by_model_and_reported(state):
 
 
 async def test_usage_shows_the_accounts_limits_when_reported(state):
-    script = [[Limit("five_hour", "allowed_warning", 0.82, 1_800_000_000), TurnEnd("s")]]
+    script = [[Limit("five_hour", "allowed_warning", 0.82, 4_000_000_000), TurnEnd("s")]]
     gateway, _chat, _log, session, _r = await opened(state, script)
     await say(gateway, session, "one")
     said = await Asker(gateway)("usage", channel=session.conv.channel)
-    assert "five hour: 82% used, allowed_warning, resets 2027-01-15 08:00 UTC" in said
+    assert "five hour: 82% used, allowed_warning, resets 2096-10-02 07:06 UTC" in said
     await gateway.shutdown()
 
 
 async def test_usage_asks_the_provider_for_its_limits_each_time(state):
-    now = {"limits": [Limit("5-hour", "ok", 0.0), Limit("weekly", "ok", 0.29, 1_800_000_000)]}
+    now = {"limits": [Limit("5-hour", "ok", 0.0), Limit("weekly", "ok", 0.29, 4_000_000_000)]}
 
     async def limits():
         if now["limits"] is None:
@@ -295,7 +299,7 @@ async def test_usage_asks_the_provider_for_its_limits_each_time(state):
     gateway, _chat, _log, session, _r = await opened(state, [[TurnEnd("s", None, 0.01, 100, 20)]], models=models)
     await say(gateway, session, "one")
     said = await Asker(gateway)("usage", channel=session.conv.channel)
-    assert "- 5-hour: 0% used, ok\n- weekly: 29% used, ok, resets 2027-01-15 08:00 UTC" in said
+    assert "- 5-hour: 0% used, ok\n- weekly: 29% used, ok, resets 2096-10-02 07:06 UTC" in said
     now["limits"] = None
     said = await Asker(gateway)("usage", channel=session.conv.channel)
     assert "100 in / 20 out tokens, $0.0100" in said
@@ -309,6 +313,123 @@ async def test_status_names_the_model(state):
     assert any("Model: opencode-go/a" in text for text in chat.texts())
     said = await Asker(gateway)("status", name="sre")
     assert "`incidents-7` incident: idle" in said and "on `opencode-go/a`" in said
+    await gateway.shutdown()
+
+
+async def test_status_tells_the_default_from_a_conversations_own_model_running_or_stopped(state):
+    gateway, _chat, log, session, _r = await opened(state, [], models=choice(("c",)))
+    ask = Asker(gateway)
+    said = await ask("status", name="sre")
+    assert "Default: `opencode-go/a` (Claude Code), for questions" in said and "Not on the default" not in said
+    assert "Failover order: `opencode-go/c`" in said
+    await ask("model b", channel=session.conv.channel)  # its idle agent is stopped by this
+    assert session.driver is None
+    before = len(log["messages"])
+    said = await ask("status", name="sre")
+    assert "- `incidents-7`: `opencode-go/b`, stopped" in said and len(log["messages"]) == before
+    session.conv.ended = True  # closed, with no agent: nothing runs on that model any more
+    assert "Not on the default" not in await ask("status", name="sre")
+    await gateway.shutdown()
+
+
+async def test_status_names_the_model_a_turn_runs_on_until_it_ends(state):
+    gate = asyncio.Event()
+    gateway, chat, _log, session, _r = await opened(state, [[("wait", gate)]])
+    ask = Asker(gateway)
+    await say(gateway, session, "long job")
+    await ask("model b", channel=session.conv.channel)
+    both = "`opencode-go/a` now, `opencode-go/b` from its next turn"
+    said = await ask("status", name="sre")
+    assert f"on {both}" in said and f"- `incidents-7`: {both}, working" in said
+    await say(gateway, session, "status", ts="9.2")
+    assert any(f"Model: {both}" in text for text in chat.texts())
+    gate.set()
+    await settle()
+    said = await ask("status", name="sre")
+    assert "from its next turn" not in said and "- `incidents-7`: `opencode-go/b`, idle" in said
+    await gateway.shutdown()
+
+
+async def test_status_lists_a_conversation_that_failed_over(state):
+    failing = [TurnEnd("s", "HTTP 503", model_failed=True)]
+    gateway, _chat, _log, session, _r = await opened(state, [failing, [Text("ok")]], models=choice(("b",)))
+    await say(gateway, session, "go")
+    assert "- `incidents-7`: `opencode-go/b`, idle" in await Asker(gateway)("status", name="sre")
+    await gateway.shutdown()
+
+
+async def test_a_question_is_never_listed_as_on_another_model(state):
+    gateway, _chat, _log, _session, _r = await opened(state, [[Text("fine")]], max_sessions=3)
+    ask = Asker(gateway)
+    await ask("how is ingress?", name="sre")
+    said = await ask("status", name="sre")
+    assert "question: idle" in said and "Not on the default" not in said
+    await gateway.shutdown()
+
+
+async def test_status_shows_what_remains_and_never_the_cost(state):
+    async def limits():
+        return [Limit("weekly", "ok", 0.29, 4_000_000_000)]
+
+    models = ModelChoice("opencode-go", "a", limits_reader=limits)
+    script = [[TurnEnd("s", None, 0.0123, 4321, 20)]]
+    gateway, chat, _log, session, _r = await opened(state, script, models=models, agent="opencode-go")
+    await say(gateway, session, "one")
+    ask = Asker(gateway)
+    said = await ask("status", name="sre")
+    assert "What remains of OpenCode Go's usage:\n- weekly: 29% used, ok, resets 2096-10-02 07:06 UTC" in said
+    assert "4,321" not in said and "0.0123" not in said
+    chat.posts.clear()
+    await ask("status share", name="sre")
+    assert "weekly: 29% used" in "\n".join(text for _place, text in chat.posts)
+    await gateway.shutdown()
+
+
+@pytest.mark.parametrize("slow", [False, True])
+async def test_limits_that_cannot_be_read_hide_nothing_else(state, monkeypatch, slow):
+    monkeypatch.setattr(models_module, "USAGE_SECONDS", 0.05)
+
+    async def limits():
+        if slow:
+            await asyncio.sleep(60)
+        raise RuntimeError("down at secret.example")
+
+    models = ModelChoice("opencode-go", "a", limits_reader=limits)
+    gateway, _chat, _log, _session, _r = await opened(state, [], models=models, agent="opencode-go")
+    said: list[str] = []
+
+    async def answer(reply):
+        said.append(reply)
+
+    began = time.monotonic()
+    await gateway.on_command(Command("sre", OWNER, ELSEWHERE, "status", answer=answer))
+    assert time.monotonic() - began < 5
+    assert "OpenCode Go's usage: the limits could not be read just now." in said[0]
+    assert "### Models" in said[0] and "### Health" in said[0] and "secret" not in said[0]
+    await gateway.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("agent", "expected"),
+    [("claude-code", "not reported since the gateway started"), ("pi", "the provider does not report it")],
+)
+async def test_an_account_nobody_can_ask_says_why(state, agent, expected):
+    models = ModelChoice(agent, None)
+    gateway, _chat, _log, session, _r = await opened(state, [], models=models, agent=agent)
+    assert expected in await Asker(gateway)("status", name="sre")
+    assert f"the account's usage: {expected}" in await Asker(gateway)("usage", channel=session.conv.channel)
+    await gateway.shutdown()
+
+
+async def test_a_window_that_has_reset_no_longer_shows_its_old_share(state):
+    old = Limit("five_hour", "allowed_warning", 0.82, int(time.time()) - 60)
+    gateway, _chat, _log, session, _r = await opened(state, [[old, TurnEnd("s")]])
+    await say(gateway, session, "one")
+    for said in (
+        await Asker(gateway)("usage", channel=session.conv.channel),
+        await Asker(gateway)("status", name="sre"),
+    ):
+        assert "five hour: has reset since it was last reported" in said and "82%" not in said
     await gateway.shutdown()
 
 
