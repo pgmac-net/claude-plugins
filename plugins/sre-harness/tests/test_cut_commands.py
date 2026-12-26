@@ -138,6 +138,53 @@ def test_a_line_built_to_be_slow_still_leaves_a_record_in_time(command):
     assert len(reported()) == 1
 
 
+@pytest.mark.parametrize(
+    "change",
+    ["kubectl annotate ns shop password=hunter2hunter2", "kubectl annotate ns shop --token hunter2hunter2 -n x"],
+)
+def test_a_redacted_change_that_is_cut_off_is_unseen(change):
+    ran(f"{change}; {FILLER}; {change} --all")
+    assert records()[0]["mutations"] == {"total": 2, "unseen": 1}
+
+
+def test_one_change_in_sight_does_not_stand_for_two_alike():
+    approved(CHANGE)
+    ran(f"{CHANGE}; {FILLER}; {CHANGE}")
+    assert records()[1]["mutations"] == {"total": 2, "unseen": 1}
+    assert reported() == [[unauthorised.CUT_OFF]]
+
+
+def test_a_change_that_redaction_hides_is_unseen():
+    """The secret's pattern takes the ';' and the next word with it, so the log shows one change with odd words."""
+    approved("kubectl annotate ns shop --token [REDACTED:secret flag] delete ns other")
+    ran(f"kubectl annotate ns shop --token hunter2;kubectl delete ns other; {FILLER}")
+    assert records()[1]["mutations"] == {"total": 2, "unseen": 2}
+    assert unauthorised.CUT_OFF in reported()[0]
+
+
+def test_changes_are_matched_by_what_they_are_not_by_how_many():
+    whole = f"{CHANGE}; {FILLER}; kubectl delete ns other"
+    verdict = audit_hook.cut_verdict(whole, f"{CHANGE}; kubectl delete ns third")
+    assert verdict == {"mutations": {"total": 2, "unseen": 1}}
+
+
+@pytest.mark.parametrize("name", ["is_harness_call", "_split", "_text_fallback"])
+def test_the_deadline_cannot_be_swallowed_by_the_code_it_times(monkeypatch, name):
+    """is_harness_call catches OSError, and TimeoutError is one."""
+    monkeypatch.setattr(audit_hook, "JUDGING_SECONDS", 0.05)
+    where = Path if name == "is_harness_call" else shell_mutations
+    attribute = "expanduser" if name == "is_harness_call" else name
+    real = getattr(where, attribute)
+
+    def slow(*args, **kwargs):
+        time.sleep(0.2)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(where, attribute, slow)
+    end = "'" if name == "_text_fallback" else ""
+    assert audit_hook.cut_verdict(f"/x/y; {FILLER}{end}", "") == {"mutations": None}
+
+
 def test_a_change_past_what_redaction_scans_is_unseen():
     ran(f"echo {'a' * redact.MAX_SCAN}; {CHANGE}")
     assert records()[0]["mutations"] == {"total": 1, "unseen": 1}

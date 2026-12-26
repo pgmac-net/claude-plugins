@@ -129,8 +129,17 @@ def agent_of(payload: dict[str, Any]) -> tuple[str, str | None]:
     return agent, model
 
 
+class _Deadline(BaseException):
+    """Not an Exception, and not a TimeoutError, which is an OSError: the code being timed catches those."""
+
+
 def _too_slow(_signal: int, _frame: Any) -> None:
-    raise TimeoutError
+    raise _Deadline
+
+
+def _as_logged(change: tuple[tuple[str, ...], ...], env_values: dict[str, str] | None) -> list[list[str]]:
+    """A change's words as the log shows them. Split again, because a replacement holds spaces."""
+    return [redact.redact_text(" ".join(words), env_values, limit=None).split() for words in change]
 
 
 def cut_verdict(command: Any, stored: Any, env_values: dict[str, str] | None = None) -> dict[str, Any]:
@@ -145,28 +154,35 @@ def cut_verdict(command: Any, stored: Any, env_values: dict[str, str] | None = N
     """
     if not isinstance(command, str) or len(command) <= redact.MAX_STRING:
         return {}
-    before = None
+    before = signal.getsignal(signal.SIGALRM)
     try:
-        before = signal.signal(signal.SIGALRM, _too_slow)
-        signal.setitimer(signal.ITIMER_REAL, JUDGING_SECONDS)
-        import shell_mutations  # noqa: PLC0415  pylint: disable=import-outside-toplevel
-
-        changes = shell_mutations.changes(command)
-        if changes is None:
-            return {CUT_VERDICT: None}
-        # As the log would show them, had it kept the whole line. Any that redaction or its own limit hides is unseen.
-        whole = shell_mutations.changes(redact.redact_text(command, env_values, limit=None)) or []
-        hidden = max(0, len(changes) - len(whole))
-        for change in shell_mutations.changes(str(stored)) or []:
-            if change in whole:
-                whole.remove(change)
-        return {CUT_VERDICT: {"total": len(changes), "unseen": len(whole) + hidden}}
-    except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-        return {CUT_VERDICT: None}  # the record itself must still be written
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        if before is not None:
+        try:
+            signal.signal(signal.SIGALRM, _too_slow)
+            signal.setitimer(signal.ITIMER_REAL, JUDGING_SECONDS)
+            return {CUT_VERDICT: _judged_before_cut(command, str(stored), env_values)}
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, before)
+    except (_Deadline, Exception):  # noqa: BLE001  pylint: disable=broad-exception-caught
+        return {CUT_VERDICT: None}  # the record itself must still be written
+
+
+def _judged_before_cut(command: str, stored: str, env_values: dict[str, str] | None) -> dict[str, int] | None:
+    import shell_mutations  # noqa: PLC0415  pylint: disable=import-outside-toplevel
+
+    changes = shell_mutations.changes(command)
+    if changes is None:
+        return None
+    in_sight = [[" ".join(words).split() for words in change] for change in shell_mutations.changes(stored) or []]
+    unseen = 0
+    # Each change must itself be in sight. A difference in counts is no proof: redaction can alter what a line does.
+    for change in changes:
+        shown = _as_logged(change, env_values)
+        if shown in in_sight:
+            in_sight.remove(shown)
+        else:
+            unseen += 1
+    return {"total": len(changes), "unseen": unseen}
 
 
 def build_record(payload: dict[str, Any], incident_id: str, capture: str = "hook") -> dict[str, Any]:
