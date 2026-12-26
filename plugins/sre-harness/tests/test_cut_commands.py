@@ -168,7 +168,7 @@ def test_changes_are_matched_by_what_they_are_not_by_how_many():
     assert verdict == {"mutations": {"total": 2, "unseen": 1}}
 
 
-@pytest.mark.parametrize("name", ["is_harness_call", "_split", "_text_fallback"])
+@pytest.mark.parametrize("name", ["is_harness_call", "split", "_text_fallback"])
 def test_the_deadline_cannot_be_swallowed_by_the_code_it_times(monkeypatch, name):
     """is_harness_call catches OSError, and TimeoutError is one."""
     monkeypatch.setattr(audit_hook, "JUDGING_SECONDS", 0.05)

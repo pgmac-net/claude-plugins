@@ -116,7 +116,8 @@ def verify(entries: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
         "unauthorised_mutations": unauthorised_mutations(entries),
         "mutation_detection": (
             "per simple command, by its program after wrappers, through carriers (ssh, sh -c, sudo, docker and "
-            "kubectl exec), heredocs fed to a shell and substitutions; approvals pair on the command's words; a "
+            "kubectl exec), what a heredoc, pipe or redirect feeds a shell, and substitutions; "
+            "approvals pair on the command's words; a "
             "command too long or too malformed to parse is judged by its whole text; a command the log cut short is "
             "judged by the verdict stored before the cut, where its record has one; file edits made with other tools "
             "are not classified"
