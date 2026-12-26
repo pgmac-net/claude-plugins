@@ -23,7 +23,7 @@ Design: [ADR 0008](../docs/adr/0008-chat-ops-with-identity-bound-approvals.md) a
    - The **typing indicator**: Slack's own `sre-harness is writing…` under the message box. Slack shows it only in a thread, so you see it in the hub thread before the incident channel exists, not in the channel itself. It clears just before each post and while an approval request is open. If Slack refuses it, the gateway logs that once and leaves it off until restart. It needs no extra scope or app feature.
 4. **Approve.** A tool call outside the allow-list stops at a permission prompt. The gateway posts an approval request in the channel, and @-mentions the approvers who are in it. The request shows:
    - the tool and its redacted input
-   - a link to the agent's statement of the command and its blast radius
+   - a link to the agent's last message before it, which should state the command and its blast radius. Only a message from the same turn that no other request has linked to counts; without one there is no link
    - Approve, Deny and Deny-with-reason buttons
 
    A shell call must say what it is for: one whose description is missing or shorter than 15 characters is refused before any request is posted, and the agent is told to ask again with one. A request for another tool with no statement link says "No statement of intent was given."

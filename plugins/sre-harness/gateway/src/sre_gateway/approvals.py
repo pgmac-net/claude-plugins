@@ -153,17 +153,8 @@ class ApprovalBroker:
         """Take the buttons off withdrawn requests. One not posted yet is closed by ask, once it is."""
         await asyncio.gather(*(self._close(pending, WITHDRAWN) for pending in withdrawn))
 
-    async def ask(  # noqa: PLR0913, PLR0911  pylint: disable=too-many-arguments,too-many-return-statements
-        self,
-        *,
-        incident: str | None,
-        place: Place,
-        tool: str,
-        tool_input: dict[str, Any],
-        tool_use_id: str,
-        statement_link: str | None,
-    ) -> PermissionAnswer:
-        """Post a request and wait for an approver, or for it to expire."""
+    def unaskable(self, incident: str | None, tool: str, tool_input: dict[str, Any]) -> PermissionAnswer | None:
+        """The refusal of a call no approver would be asked about, or None. Changes nothing."""
         if not incident:
             return PermissionAnswer(
                 False,
@@ -174,10 +165,8 @@ class ApprovalBroker:
             # Nothing can be written to a committed log, so no approval can count: say so before anyone clicks.
             return PermissionAnswer(False, CLOSED_REFUSAL.format(incident=incident))
         if tool == "Bash" and len(str(tool_input.get("description") or "").strip()) < INTENT_MIN:
-            self._refuse_unasked(incident, tool, tool_input, tool_use_id, "no statement of intent")
             return PermissionAnswer(False, INTENT_REFUSAL)
-        command, description = describe(tool, tool_input)
-        summary = self._scrub(command)
+        summary = self._scrub(describe(tool, tool_input)[0])
         if len(summary) > SUMMARY_LIMIT:
             # An approver must see all of what would run; a cut-off request could hide the part that matters.
             return PermissionAnswer(
@@ -185,6 +174,26 @@ class ApprovalBroker:
                 f"Refused: the call is {len(summary)} characters, too long to show an approver in full "
                 f"(limit {SUMMARY_LIMIT}). Split it, or put the steps in a script and run that.",
             )
+        return None
+
+    async def ask(  # noqa: PLR0913  pylint: disable=too-many-arguments
+        self,
+        *,
+        incident: str | None,
+        place: Place,
+        tool: str,
+        tool_input: dict[str, Any],
+        tool_use_id: str,
+        statement_link: str | None,
+    ) -> PermissionAnswer:
+        """Post a request and wait for an approver, or for it to expire."""
+        refusal = self.unaskable(incident, tool, tool_input)
+        if refusal is not None:
+            if incident and refusal.message == INTENT_REFUSAL:
+                self._refuse_unasked(incident, tool, tool_input, tool_use_id, "no statement of intent")
+            return refusal
+        command, description = describe(tool, tool_input)
+        summary = self._scrub(command)
         view = ApprovalView(
             request_id=secrets.token_hex(12),
             tool=tool,
