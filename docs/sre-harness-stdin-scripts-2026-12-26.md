@@ -18,10 +18,11 @@ This is how the `umount` that fixed pgmac-net/incidents#122 was sent. The classi
 
 If any command that ssh, a shell, `docker exec` or `kubectl exec` carries reads commands from stdin, the heredoc is now judged as commands. A heredoc to anything else, such as `ssh host cat`, is still data.
 
-An automated security review of the first commit found two more forms with the same effect, fixed here too:
+Automated security reviews of the commits found more forms with the same effect, fixed here too:
 
 - **`bash -s arg` and `bash /dev/stdin`:** the argument was taken for a script file, so the heredoc was not judged.
-- **`docker compose exec` and `docker-compose exec`:** the command they run was not judged as `docker exec`'s is, with or without a heredoc. `compose run` now counts as a change, as `docker run` does.
+- **`bash -euo pipefail -s` and `bash -euo pipefail -c '…'`:** `pipefail` was taken for a script file. Shell options are now parsed in order, with their values.
+- **`docker compose exec` and `docker-compose exec`:** the command they run was not judged as `docker exec`'s is, with or without a heredoc. `compose run`, `kill`, `create`, `pause`, `unpause` and `scale` now count as changes.
 
 There is nothing new to run or configure. `verify` may list changes it did not list before. An approval of the whole call, or of the change itself, covers them as usual.
 
@@ -47,6 +48,6 @@ The incidents#122 call was already listed, but only for an unrelated `tee`. It n
 
 ## Deviations from the plan
 
-- The two forms from the security review were added after the plan was approved.
+- The forms from the security reviews were added after the plan was approved.
 - Implemented on Opus 5.6 instead of Sonnet, at the owner's request.
 - The plan named `kubectl apply` as a heredoc that stays data. It is a change in its own right and stays flagged, so the test uses `kubectl exec -i p -- cat`.

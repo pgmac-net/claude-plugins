@@ -125,6 +125,14 @@ CARRIED_STDIN_SHELLS = [
     "bash -es -- arg",
     "ssh host-a 'sudo bash -s -- arg'",
     "ssh host-a bash /dev/stdin arg",
+    "bash -s -- -c arg",
+    "bash -- /dev/stdin",
+    "bash --rcfile /srv/rc",
+    # An option in a cluster can take the next word as its value.
+    "ssh host-a 'sudo bash -euo pipefail -s'",
+    "bash -euo pipefail",
+    "docker exec -i --detach-keys ctrl-x app-x sh",
+    "docker-compose -H tcp://host-a exec -T app-x sh",
     "docker compose exec -T app-x sh",
     "docker compose -f /srv/app.yml --profile web exec -T -u app app-x bash -s",
     "docker-compose -p shop exec -T app-x sh",
@@ -152,11 +160,20 @@ class TestHeredocToACarriedShell:
             "docker exec -i app-x cat",
             "docker compose exec -T app-x cat",
             "bash /opt/check.sh -s",
+            "bash -euo pipefail /opt/check.sh",
+            "bash -- /opt/check.sh -s",
             "some-tool --do 'bash -s'",
         ],
     )
     def test_a_heredoc_to_anything_else_stays_data(self, command):
         assert not audit.is_mutation(f"{command} <<'EOF'\numount /mnt/x\nEOF")
+
+    @pytest.mark.parametrize(
+        "options", ["-c", "-lc", "-euo pipefail -c", "-ceuo pipefail", "-c -e", "-c --", "+e -c", "-oerrexit -c"]
+    )
+    def test_the_script_given_to_c_is_judged_whatever_options_surround_it(self, options):
+        assert audit.is_mutation(f"bash {options} 'umount /mnt/x'")
+        assert not audit.is_mutation(f"bash {options} 'df -h' umount")
 
 
 class TestCompose:
@@ -171,7 +188,14 @@ class TestCompose:
         assert audit.is_mutation(f"{compose} -f /srv/app.yml up -d")
         assert audit.is_mutation(f"{compose} run --rm app-x true")
         assert audit.is_mutation(f"{compose} exec app-x supervisorctl restart web")
+        assert audit.is_mutation(f"{compose} kill app-x")
+        assert audit.is_mutation(f"{compose} pause")
         assert not audit.is_mutation(f"{compose} ps")
+
+    @pytest.mark.parametrize("option", ["-H tcp://host-a", "--tlscacert /srv/ca.pem", "--unknown value"])
+    def test_an_option_before_exec_does_not_hide_what_it_runs(self, option):
+        assert audit.is_mutation(f"docker-compose {option} exec app-x sh -c 'rm -f /data/lock'")
+        assert audit.is_mutation(f"docker compose {option} exec app-x rm -f /data/lock")
 
     def test_a_change_exec_runs_is_listed_once(self):
         hits = [hit for _argv, hit in shell_mutations.changes("docker compose exec app-x systemctl restart web")]
