@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import audit
 import pytest
@@ -309,6 +310,277 @@ class TestCompose:
         assert hits == [("systemctl", "restart", "web")]
 
 
+# Shells that read their commands from stdin, here from a pipe or a redirect (homelabia#737).
+FED_SHELLS = [
+    "bash",
+    "sudo bash -s",
+    "ssh host-a",
+    "ssh host-a 'sudo -n bash -s'",
+    "docker exec -i app-x sh",
+    "docker compose exec -T app-x sh",
+    "kubectl exec -i app-x-0 -- bash",
+    "source /dev/stdin",
+]
+UMOUNT = ("umount", "/mnt/x")
+
+
+def changes(command: str) -> list[tuple[str, ...]]:
+    return [hit for _argv, hit in shell_mutations.changes(command)]
+
+
+class TestFedShells:
+    @pytest.mark.parametrize("shell", FED_SHELLS)
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "echo umount /mnt/x | {}",
+            "echo 'umount /mnt/x' | {}",
+            "echo -e 'date\\numount /mnt/x' | {}",
+            "/bin/echo umount /mnt/x |& {}",
+            "printf 'umount /mnt/x\\n' | {}",
+            "printf '%s\\n' 'date -u' 'umount /mnt/x' | {}",
+            "printf -- 'umount %s\\n' /mnt/x | {}",
+            "cat <<'EOF' | {}\numount /mnt/x\nEOF",
+            "cat <<< 'umount /mnt/x' | {}",
+            "echo umount /mnt/x | cat | {}",
+            "echo umount /mnt/x |\n  {}",
+            "{{ cd /srv; echo date; echo umount /mnt/x; }} | {}",
+            "(echo date; echo umount /mnt/x) | {}",
+            "(echo umount /mnt/x)|{}",
+            "echo umount /mnt/x | {{ date; {}; }}",
+            "echo umount /mnt/x | ( {} )",
+            "for h in a b; do echo umount /mnt/x; done | {}",
+            "case a in a) echo umount /mnt/x;; esac | {}",
+            "echo umount /mnt/x | if true; then date; {}; else date; fi",
+            "while true; do {}; done <<< 'umount /mnt/x'",
+            "{{ set -euo pipefail; echo umount /mnt/x; }} | {}",
+            "echo umount /mnt/x | x=$({})",
+            "exec <<< 'umount /mnt/x'; {}",
+            "{} <<'EOF' 3</dev/null\numount /mnt/x\nEOF",
+            "{} 0<<< 'umount /mnt/x'",
+            "C='x; umount'; echo \"date $C /mnt/x\" | {}",
+            "echo 'date $X; umount /mnt/x' | {}",
+            "function r {{ {}; }}; r <<< 'umount /mnt/x'",
+            "r() {{ {}; }}; r <<'EOF'\numount /mnt/x\nEOF",
+            "r() {{ {}; }}\necho umount /mnt/x | r",
+            "{} <<< 'umount /mnt/x'",
+            "{{ {}; }} <<< 'umount /mnt/x'",
+            "( {} ) <<'EOF'\numount /mnt/x\nEOF",
+            "X='umount /mnt/x'; echo \"$X\" | {}",
+            "curl -s https://example.test/x | {} <<< 'umount /mnt/x'",
+        ],
+    )
+    def test_commands_shown_in_the_line_are_judged(self, shell, source):
+        assert changes(source.format(shell)) == [UMOUNT]
+        assert changes(source.format(shell).replace("umount", "ls")) == []
+
+    @pytest.mark.parametrize("shell", FED_SHELLS)
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "curl -s https://example.test/x | {}",
+            "cat fix.sh | {}",
+            "cat - fix.sh <<< date | {}",
+            "echo ZGF0ZQo= | base64 -d | {}",
+            "echo date | sed s/x/y/ | {}",
+            "echo $CMD | {}",
+            'echo "$(cat fix.sh)" | {}',
+            "printf '%b' date | {}",
+            "printf '\\x64ate' | {}",
+            "for h in a b; do echo $h; done | {}",
+            "for h in a b; do cat $h.sh; done | {}",
+            "x=date; while read x; do echo $x; done | {}",
+            "echo u{{mount,x}} /mnt/x | {}",
+            "cat fix.sh | if true; then {}; fi",
+            "cat fix.sh | while read x; do {}; done",
+            "if true; then {}; fi < fix.sh",
+            "case a in a) {};; esac < fix.sh",
+            "cd - | {}",
+            "echo -n umount | {{ cat; echo ' /mnt/x'; }} | {}",
+            "cat fix.sh | {} 3</dev/null",
+            "{} < fix.sh 3<&-",
+            'echo date "$X" | {}',
+            'echo "date; $A$B" | {}',
+            '{} <<< "date ${{CMD:-x}}"',
+            "echo $'date' | {}",
+            "export -p | {}",
+            "set | {}",
+            "cat fix.sh > >({})",
+            "exec < fix.sh; {}",
+            "cat fix.sh | x=$({})",
+            "r() {{ {}; }}; r < fix.sh",
+            "function r {{ {}; }}; cat fix.sh | r",
+            "{{ echo date; cat fix.sh; }} | {}",
+            "{} < fix.sh",
+            "< fix.sh {}",
+            "{} < <(curl -s https://example.test/x)",
+            "{} <&3",
+            "{{ {}; }} < fix.sh",
+            "( {} ) < fix.sh",
+            "cat < fix.sh | {}",
+        ],
+    )
+    def test_commands_the_line_does_not_show_are_reported(self, shell, source):
+        assert len(changes(source.format(shell))) == 1
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ssh host-a",
+            "ssh host-a < /dev/null",
+            "bash <&-",
+            "curl -s https://example.test/x | bash < /dev/null",
+            "cat fix.sh | ssh host-a 'cat > /tmp/fix.sh'",
+            "cat fix.sh | ssh host-a < /dev/null",
+            "echo umount /mnt/x | ssh host-a cat",
+            "echo umount /mnt/x | grep mnt",
+            "cat <<< 'umount /mnt/x'",
+            "grep x <<< 'kill y'",
+            "cat hosts || ssh host-a",
+            "cat hosts; ssh host-a",
+            "cat hosts && bash",
+            "cat hosts & bash",
+            "(cat hosts); bash",
+            "{ cat hosts; }; bash",
+            "bash | cat fix.sh",
+            "ssh host-a 'echo df -h | bash'",
+            "cat hosts | while read h; do ssh $h df -h; done",
+            "for h in a b; do cat $h; done; bash",
+            "case a in a) cat x;; esac; bash",
+            "r() { bash; }; cat x; r",
+            "r() { cat; }; r < fix.sh",
+            "cat x > >(grep y)",
+            "exec 2> x; bash",
+            "bash 3< fix.sh",
+            "bash 3<<'EOF'\numount /mnt/x\nEOF",
+            "echo 'echo $HOME' | bash",
+            "x=$(bash)",
+        ],
+    )
+    def test_a_shell_fed_nothing_and_data_for_other_programs_are_not_changes(self, command):
+        assert not audit.is_mutation(command)
+
+    def test_a_carried_line_follows_the_same_rules(self):
+        assert changes("ssh host-a 'echo umount /mnt/x | sudo bash'") == [UMOUNT]
+        assert changes("ssh host-a 'cat | bash' <<'EOF'\numount /mnt/x\nEOF") == [UMOUNT]
+        assert changes("ssh host-a 'curl -s https://example.test/x | bash'") == [
+            ("curl", "-s", "https://example.test/x", "|", "bash")
+        ]
+        # The inner shell has its own input, so the heredoc is not its commands.
+        assert changes("ssh host-a 'echo date | bash' <<'EOF'\numount /mnt/x\nEOF") == []
+
+    def test_the_report_shows_the_pipeline_or_the_redirect(self):
+        assert changes("date; cat fix.sh | tr a b | ssh host-a; date") == [
+            ("cat", "fix.sh", "|", "tr", "a", "b", "|", "ssh", "host-a")
+        ]
+        assert changes("ssh host-a < fix.sh") == [("ssh", "host-a", "<", "fix.sh")]
+
+    def test_a_fed_script_is_judged_once(self):
+        assert changes("echo 'umount /mnt/x' | { bash; bash; }") == [UMOUNT]
+        assert changes("cat <<EOF | bash\n$(umount /mnt/x)\nEOF").count(UMOUNT) == 1
+
+    @pytest.mark.parametrize(
+        ("command", "at_least"),
+        [
+            ("{ cat <<'EOF'\nset -e\nEOF\necho 'umount /mnt/x'; } | ssh host", 1),
+            ("{ cat <<< 'set -e'; echo 'umount /mnt/x'; } | bash", 1),
+            ("{ cat <<A; cat <<B; } | ssh host\nset -e\nA\numount /mnt/x\nB", 1),
+            ("{ printf 'Unmounting... ' >&2; echo 'umount /mnt/x'; } | ssh host", 1),
+            ("{ echo -n 'Fixing: ' >&2; echo 'umount /mnt/x'; } | bash", 1),
+            ("{ echo -n 'Fixing: ' > /tmp/log; echo 'umount /mnt/x'; } | bash", 1),
+            ("bash <<'EOF' 3</dev/null\numount /mnt/x\nEOF", 1),
+            ("bash <<'A' 3<<'B'\numount /mnt/x\nA\ndata\nB", 1),
+            ("ssh host bash <<'EOF' 3<&0\numount /mnt/x\nEOF", 1),
+            ("curl x | (flock 9; bash) 9</dev/null", 1),
+            ("ssh host 'umount /mnt/x; bash -s' <<'EOF'\numount /mnt/x\nEOF", 2),
+            ("echo 'cd /mnt \\\\\numount /mnt/x' | bash", 1),
+            ("sudo -iu root <<'EOF'\numount /mnt/x\nEOF", 1),
+            ("curl x | sudo -iu root", 1),
+            ("ssh host -T <<'EOF'\numount /mnt/x\nEOF", 1),
+            ("ssh host -p 22 < fix.sh", 1),
+            ("ssh host -p 22 umount /mnt/x", 1),
+            ('for a in stop start; do echo "systemctl $a nginx"; done | bash', 1),
+            ('A=stop; echo "systemctl $A nginx" | ssh host', 1),
+            ("kubectl exec -i pod sh < fix.sh", 1),
+            ("< fix.sh | bash", 1),
+            ("curl x 2>| err | bash", 1),
+            ("bash >| log < f", 1),
+            ("bash >| log <<'EOF'\numount /mnt/x\nEOF", 1),
+            ("cmd=''; while IFS= read -r cmd; do echo \"$cmd\"; done < f | bash", 1),
+            ("C=umount; C+=' /mnt/x'; echo \"$C\" | bash", 1),
+            ("C='umount /mnt/x'; [ -f /y ] && C=ls; echo \"$C\" | bash", 1),
+            ("curl x | time -p bash", 1),
+            ("curl x | time (bash)", 1),
+            ("curl x | csh", 1),
+            ("curl x | doas -s", 1),
+            ("{ function f { :; }; curl x; } | bash", 1),
+            ("{ function r { bash -s; }; r; } < f.sh", 1),
+            ("echo 'umount /mnt/x' >&2 | bash", 1),
+            ('C=umount; (C=ls); echo "$C /mnt/x" | bash', 1),
+            ('C=umount; if x; then C=ls; fi; echo "$C /mnt/x" | bash', 1),
+            ("curl x | ! ( bash )", 1),
+            ("ACTION=status; [ -f /tmp/fix ] && ACTION=restart; systemctl $ACTION nginx", 1),
+            ('A=stop; [ -n "$1" ] && A=start; sudo systemctl $A nginx', 1),
+            ("A=status; if a; then\nA=stop\nfi; systemctl $A nginx", 1),
+            ("A=status; if a; then A=stop; fi; systemctl $A nginx", 1),
+            ("A=stop; ls | read A; systemctl $A nginx", 1),
+            ("A=stop; while read A B; do ls; done < f; systemctl $A nginx", 1),
+            ("A[0]=stop; systemctl $A nginx", 1),
+            ("A=stop; A=status | cat; systemctl $A nginx", 1),
+            ("tee >(bash -s `# it's`) < f", 1),
+            ("ssh h '(exec </dev/null; ls); bash -s' <<'EOF'\numount /mnt/x\nEOF", 1),
+            ("ssh h '[ -t 0 ] && exec </dev/null; bash -s' <<'EOF'\numount /mnt/x\nEOF", 1),
+            ("ssh h '(exec <<< ls; cat); bash -s' <<'EOF'\numount /mnt/x\nEOF", 1),
+            ("curl x | sh -c '(exec </dev/null; ls); bash'", 1),
+            ("bash <<'A' <<'B'\numount /mnt/x\nA\nls\nB", 1),
+            ("X=ls; if a; then X='umount /mnt/x'; fi; echo \"$X\" | bash", 1),
+            ("case $1 in a) X='umount /mnt/x';; b) X=pwd;; *) X=ls;; esac; echo \"$X\" | bash", 1),
+            ('X=ls; . ./env; echo "$X" | bash', 1),
+            ('X=ls; eval \'X="umount /mnt/x"\'; echo "$X" | bash', 1),
+            ("X=ls; for i in 1 2; do echo \"$X\" | bash; X='umount /mnt/x'; done", 1),
+            ("kubectl exec -i pod -c app sh < f", 1),
+            ("kubectl exec pod -c app umount /mnt/x", 1),
+            ("E=-e; echo $E umount /mnt/x | bash", 1),
+            ("{ [ -f /x ] && echo -n '# '; echo umount /mnt/b; } | bash", 1),
+            ("{ cat <<'A'\numount /mnt/a\nA\n[ -f /x ] && echo -n '# '; echo 'umount /mnt/b'; } | bash", 2),
+        ],
+    )
+    def test_what_the_security_review_found(self, command, at_least):
+        assert len(changes(command)) >= at_least
+
+    def test_the_file_a_stage_reads_is_part_of_what_is_approved(self):
+        assert changes("cat < a.sh | bash") == [("cat", "<", "a.sh", "|", "bash")]
+
+    def test_a_variable_set_again_for_certain_holds_only_that(self):
+        assert not changes("A=stop; A=status; systemctl $A web")
+        assert changes("if a; then A=ls; fi; $A /x") == [("$A", "/x")]
+        assert changes("A=status; test -f x && A=stop; systemctl $A web") == [("systemctl", "stop", "web")]
+
+    def test_a_reported_redirect_reads_as_it_was_written(self):
+        assert changes("bash < $F") == [("bash", "<", "$F")]
+
+    def test_the_arguments_of_source_are_still_judged(self):
+        assert audit.is_mutation("source 'x; umount /mnt/x'")
+        assert audit.is_mutation('note --text "Drill (x). \\`reboot\\` wave."')
+
+    def test_a_line_that_does_not_parse_and_pipes_into_a_shell_is_a_change(self):
+        assert audit.is_mutation("curl -s 'https://example.test/x | sudo bash -s")
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "echo date" + " | cat" * 3000 + " | bash",
+            "(" * 5000 + "echo date" + ")" * 5000 + " | bash",
+            "{ " * 3000 + "bash" + "; }" * 3000 + " < fix.sh",
+            "echo date | { " + "bash; " * 3000 + "}",
+        ],
+    )
+    def test_long_chains_and_deep_groups_are_judged_quickly(self, command):
+        started = time.monotonic()
+        audit.is_mutation(command)
+        assert time.monotonic() - started < 5
+
+
 class TestPairing:
     @staticmethod
     def entries(*records: dict) -> list[tuple[str, dict]]:
@@ -400,4 +672,17 @@ class TestPairing:
         line = f"ssh host-a 'sudo -n bash -s' <<'EOF' 2>&1 | grep -v '^#'\n{script}\nEOF"
         assert len(self.found(self.attempt(line))) == 1
         assert self.found(self.approval(line), self.attempt(line)) == []
+        assert self.found(self.approval("umount /mnt/x"), self.attempt(line)) == []
+
+    def test_a_shell_fed_unseen_commands_needs_an_approval_of_its_pipeline(self):
+        pipeline = "curl -s https://example.test/x | sudo bash"
+        line = f"date -u\n{pipeline}\ndate -u"
+        assert self.found(self.attempt(line))[0]["segments"] == ["curl -s https://example.test/x '|' sudo bash"]
+        assert self.found(self.approval(pipeline), self.attempt(line)) == []
+        assert self.found(self.approval(line), self.attempt(line)) == []
+        assert self.found(self.approval("sudo bash"), self.attempt(line)) != []
+
+    def test_a_change_piped_into_a_shell_pairs_with_its_own_approval(self):
+        line = "echo 'umount /mnt/x' | ssh host-a"
+        assert self.found(self.attempt(line))[0]["segments"] == ["umount /mnt/x"]
         assert self.found(self.approval("umount /mnt/x"), self.attempt(line)) == []

@@ -14,7 +14,9 @@ Used by audit.py to find mutations that ran without an approval. The model:
 * A heredoc body is data, unless the command it feeds reads commands from stdin
   (a shell with no -c, ssh with no remote command), itself or through what it carries:
   ssh host 'sudo bash -s', docker exec -i c sh. A substitution is always run.
-* What a pipe feeds a shell is not judged (homelabia#737).
+* What a pipe or a redirect feeds such a shell is judged too, when the line shows it (echo,
+  printf, a here-string). When it does not (curl … | bash, bash < file), the pipeline is a
+  mutation: something ran, and the log cannot say what (shell_feeds.py, homelabia#737).
 
 It fails closed: a command line too long to classify is a mutation; one that cannot
 be parsed is matched by its whole text; a nested argument that cannot be parsed is
@@ -23,14 +25,32 @@ matched at every place a command could start in it.
 
 from __future__ import annotations
 
+import itertools
+import math
 import re
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from shell_feeds import (
+    ASSIGNMENT,
+    CLOSING,
+    HEREDOC_MARK,
+    LEADING_KEYWORDS,
+    OPENING,
+    SUB_MARK,
+    UNSEEN,
+    VARIABLE_WORD,
+    Feed,
+    Feeds,
+    Segment,
+)
+from shell_split import Heredoc, Prepared, Unparsable, first_word, heredoc_substitutions, prepare, split
+
 MAX_CLASSIFY = 20000
 MAX_DEPTH = 8
+MAX_EXPANSIONS = 64
 
 # The whole-text fallback for a command line that cannot be parsed. Deliberately broad:
 # a false positive costs a line in a report, a false negative hides an unapproved change.
@@ -59,6 +79,8 @@ MUTATING = tuple(
         r"\b(iptables|nft)\b|\bip\s+(route|link|addr)\s+(add|del|delete|replace|flush|set)\b",
         r"\bqm\s+(start|stop|shutdown|reset|reboot|destroy|set|migrate)\b",
         r"\btee\b|\bsed\s+(-\S{0,8}i|--in-place)",
+        # A pipe into a shell with no script: what it ran is not in the line (homelabia#737).
+        r"\|&?\s*(sudo\s+(-\S+\s+){0,5})?(\S{1,40}/)?(ba|z|da|k|a|mk|c|tc)?sh(\s+-\S+){0,5}\s*($|[;&|)\n])",
     )
 )
 # Where a command can start inside text that is not valid shell: the start, or after an operator or quote.
@@ -72,38 +94,14 @@ HARNESS_SCRIPTS = frozenset(
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SUBSTITUTION = re.compile(r"\$\(|`|<\(|>\(")
 
-# Placeholders for what _prepare takes out of a line. A shell command cannot contain NUL, so input cannot forge one.
-SUB_MARK = re.compile("\x00S(\\d+)\x00")
-HEREDOC_MARK = re.compile("\x00H(\\d+)\x00")
-OPERATOR_CHARS = frozenset(";&|<>()")
-ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
-LEADING_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "!", "{", "}", "time"})
 DATA_KEYWORDS = frozenset({"for", "case", "select", "in", "done", "fi", "esac", "function", "[[", "]]"})
-SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fish"})
+SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fish", "csh", "tcsh"})
 ATTACHED_OPTION_NAME = frozenset({"zsh", "ksh", "mksh"})  # shells that read '-oerrexit' as '-o errexit'
 STDIN_FILES = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
 SIMPLE_WORD = re.compile(r"[A-Za-z0-9-]+")
-VARIABLE_WORD = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
+SETS_VARIABLES = frozenset({"for", "select", "read", "mapfile", "readarray", "getopts", "unset"})
+LOOPS = frozenset({"for", "while", "until", "select"})
 DECLARATIONS = frozenset({"export", "local", "readonly", "declare", "typeset"})
-
-
-@dataclass(frozen=True)
-class Heredoc:
-    body: str
-    quoted: bool
-
-
-@dataclass
-class _Prepared:
-    text: str
-    subs: list[str] = field(default_factory=list)
-    heredocs: list[Heredoc] = field(default_factory=list)
-
-
-@dataclass
-class _Segment:
-    argv: list[str] = field(default_factory=list)
-    redirects: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -113,205 +111,6 @@ class Unit:
     argv: tuple[str, ...]
     hits: list[tuple[str, ...]]
     reads_stdin: bool = False
-
-
-class _Unparsable(ValueError):
-    pass
-
-
-# --------------------------------------------------------------------------- scanning
-
-
-def _close(text: str, start: int) -> int:
-    """Index of the ')' that closes the '(' at text[start], reading quotes as the shell does."""
-    depth, i, single, double = 1, start + 1, False, False
-    while i < len(text):
-        char = text[i]
-        if single:
-            single = char != "'"
-        elif char == "\\":
-            i += 1
-        elif char == '"':
-            double = not double
-        elif char == "'" and not double:
-            single = True
-        elif char == "`":
-            end = text.find("`", i + 1)
-            if end < 0:
-                raise _Unparsable("unterminated backquote")
-            i = end
-        elif not double and char == "(":
-            depth += 1
-        elif not double and char == ")":
-            depth -= 1
-            if depth == 0:
-                return i
-        i += 1
-    raise _Unparsable("unbalanced parenthesis")
-
-
-def _backquote_end(text: str, start: int) -> int:
-    i = start + 1
-    while i < len(text):
-        if text[i] == "\\":
-            i += 2
-            continue
-        if text[i] == "`":
-            return i
-        i += 1
-    raise _Unparsable("unterminated backquote")
-
-
-def _heredoc_word(text: str, i: int) -> tuple[str, bool, bool, int]:
-    """(delimiter, quoted, strip_tabs, next index) for the heredoc operator ending just before text[i]."""
-    strip = text.startswith("-", i)
-    i += 1 if strip else 0
-    while i < len(text) and text[i] in " \t":
-        i += 1
-    start = i
-    while i < len(text) and not text[i].isspace() and text[i] not in OPERATOR_CHARS:
-        i += 1
-    word = text[start:i]
-    delimiter = word.replace("'", "").replace('"', "").replace("\\", "")
-    if not delimiter:
-        raise _Unparsable("heredoc without a delimiter")
-    return delimiter, delimiter != word, strip, i
-
-
-def _heredoc_bodies(text: str, i: int, pending: list[tuple[str, bool, bool]]) -> tuple[list[Heredoc], int]:
-    """Read the bodies of the heredocs opened on a line, starting just after its newline."""
-    bodies = []
-    for delimiter, quoted, strip in pending:
-        lines = []
-        while i < len(text):
-            end = text.find("\n", i)
-            end = len(text) if end < 0 else end
-            line = text[i:end]
-            i = end + 1
-            if (line.lstrip("\t") if strip else line) == delimiter:
-                break
-            lines.append(line)
-        bodies.append(Heredoc("\n".join(lines), quoted))
-    return bodies, i
-
-
-# One pass over the line, one branch per shell construct.
-def _prepare(command: str) -> _Prepared:  # noqa: PLR0912, PLR0915  pylint: disable=too-many-branches,too-many-statements
-    """Take comments, substitutions and heredoc bodies out of a line; newlines become ';'."""
-    out: list[str] = []
-    prepared = _Prepared("")
-    pending: list[tuple[str, bool, bool]] = []
-    single = double = False
-    i = 0
-    while i < len(command):
-        char = command[i]
-        if single:
-            out.append(char)
-            single = char != "'"
-            i += 1
-        elif char == "\\":
-            if command.startswith("\n", i + 1):
-                i += 2  # line continuation
-            else:
-                out.append(command[i : i + 2])
-                i += 2
-        elif char == '"':
-            double = not double
-            out.append(char)
-            i += 1
-        elif char == "'" and not double:
-            single = True
-            out.append(char)
-            i += 1
-        elif command.startswith("$((", i):
-            end = _close(command, i + 1)
-            # Arithmetic is not a command, but it can hold a substitution.
-            inner = _prepare(command[i + 3 : end - 1] if command[end - 1] == ")" else command[i + 2 : end])
-            prepared.subs.extend(inner.subs)
-            out.append("0")
-            i = end + 1
-        elif command.startswith("$(", i) or (not double and command.startswith(("<(", ">("), i)):
-            end = _close(command, i + 1)
-            prepared.subs.append(command[i + 2 : end])
-            out.append(f"\x00S{len(prepared.subs) - 1}\x00")
-            i = end + 1
-        elif char == "`":
-            end = _backquote_end(command, i)
-            prepared.subs.append(command[i + 1 : end].replace("\\`", "`"))
-            out.append(f"\x00S{len(prepared.subs) - 1}\x00")
-            i = end + 1
-        elif not double and command.startswith("<<", i) and not command.startswith("<<<", i):
-            delimiter, quoted, strip, i = _heredoc_word(command, i + 2)
-            pending.append((delimiter, quoted, strip))
-            out.append(f" << \x00H{len(prepared.heredocs) + len(pending) - 1}\x00 ")
-        elif not double and char == "#" and (not out or out[-1][-1:] in ("", " ", "\t", ";", "&", "|", "(", ")")):
-            end = command.find("\n", i)
-            i = len(command) if end < 0 else end  # a comment runs to the end of the line
-        elif not double and char == "\n":
-            out.append(" ; ")
-            i += 1
-            if pending:
-                bodies, i = _heredoc_bodies(command, i, pending)
-                prepared.heredocs.extend(bodies)
-                pending = []
-        else:
-            out.append(char)
-            i += 1
-    prepared.heredocs.extend(Heredoc("", quoted) for _delimiter, quoted, _strip in pending)
-    prepared.text = "".join(out)
-    return prepared
-
-
-def _split(text: str) -> list[_Segment]:
-    """Simple commands, split at unquoted operators; redirection targets kept apart from the words."""
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    # bash starts a comment only at the start of a word, and _prepare has already removed them.
-    lexer.commenters = ""
-    segments = [_Segment()]
-    target = False
-    for token in lexer:
-        if token and set(token) <= OPERATOR_CHARS:
-            target = "<" in token or ">" in token
-            if target and segments[-1].argv and segments[-1].argv[-1].isdigit():
-                segments[-1].redirects.append(segments[-1].argv.pop())  # the '2' of '2>&1' names a stream
-            # '>', '2>&', '&>' redirect within one command; anything else ('&&', '|', ';', '(') separates two.
-            if not target or set(token) & set(";|()"):
-                segments.append(_Segment())
-        elif target:
-            segments[-1].redirects.append(token)
-            target = False
-        else:
-            segments[-1].argv.append(token)
-    return [segment for segment in segments if segment.argv or segment.redirects]
-
-
-def heredoc_substitutions(body: str) -> list[str]:
-    """The commands substituted into an unquoted heredoc body, where quotes are plain text."""
-    found, i = [], 0
-    while i < len(body):
-        if body[i] == "\\":
-            i += 2
-            continue
-        try:
-            if body.startswith("$((", i):
-                i += 3
-                continue
-            if body.startswith("$(", i):
-                end = _close(body, i + 1)
-                found.append(body[i + 2 : end])
-                i = end + 1
-                continue
-            if body[i] == "`":
-                end = _backquote_end(body, i)
-                found.append(body[i + 1 : end])
-                i = end + 1
-                continue
-        except _Unparsable:
-            found.append(body[i:])  # fail closed: the rest is judged as a command
-            break
-        i += 1
-    return found
 
 
 # --------------------------------------------------------------------------- wrappers and carriers
@@ -380,10 +179,9 @@ def _shell_payload(words: list[str]) -> tuple[str, object] | None:
 
 
 def _ssh_payload(words: list[str]) -> tuple[str, object]:
-    rest = _after_options(words, frozenset("-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -P -p -Q -R -S -W -w".split()))
-    remote = rest[1:]
-    if remote[:1] == ["--"]:
-        remote = remote[1:]
+    takes_value = frozenset("-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -P -p -Q -R -S -W -w".split())
+    # ssh reads options after the host as well: 'ssh host -p 22 command'.
+    remote = _after_options(_after_options(words, takes_value), takes_value)
     return ("shell", " ".join(remote)) if remote else ("stdin", None)
 
 
@@ -391,9 +189,14 @@ def _sudo_payload(words: list[str]) -> tuple[str, object]:
     rest = _after_options(
         words, frozenset("-u -g -C -D -h -p -r -t -U -T -R --user --group --prompt --chdir --host".split())
     )
-    if not rest and {"-s", "-i", "--shell", "--login"} & set(words):
+    if not rest and any(re.fullmatch(r"-[A-Za-z]*[is][A-Za-z]*|--shell|--login", word) for word in words):
         return ("stdin", None)  # a root shell reading commands, from a heredoc or pipe
     return ("argv", rest)
+
+
+def _doas_payload(words: list[str]) -> tuple[str, object]:
+    rest = _after_options(words, frozenset({"-u", "-C"}))
+    return ("argv", rest) if rest or "-s" not in words else ("stdin", None)
 
 
 def _su_payload(words: list[str]) -> tuple[str, object]:
@@ -434,7 +237,7 @@ def _argv(takes_value: str = "", skip: int = 0, attached_only: str = "") -> Call
 WRAPPERS: dict[str, Callable[[list[str]], tuple[str, object] | None]] = {
     "sudo": _sudo_payload,
     "eval": lambda words: ("shell", " ".join(words[1:])),
-    "doas": _argv("-u -C"),
+    "doas": _doas_payload,
     "env": _env_payload,
     "timeout": _argv("-s -k --signal --kill-after", skip=1),
     "nice": _argv("-n --adjustment"),
@@ -539,6 +342,9 @@ RULES: dict[str, Callable[[list[str]], bool]] = {
 KUBECTL_VERBS = frozenset(
     "delete apply create patch replace edit scale cordon uncordon drain taint label annotate set".split()
 )
+KUBECTL_EXEC_OPTIONS = frozenset(
+    "-c --container -n --namespace -f --filename --context --kubeconfig --pod-running-timeout".split()
+)
 DOCKER_VERBS = frozenset("restart stop start kill rm rmi prune run create pause unpause".split())
 COMPOSE_VERBS = frozenset("up down restart stop start rm pull run kill create pause unpause scale".split())
 DOCKER_OPTIONS = frozenset("-c --context -H --host --config -l --log-level --tlscacert --tlscert --tlskey".split())
@@ -609,7 +415,7 @@ class _Context:
     """
 
     depth: int = 0
-    variables: dict[str, str] = field(default_factory=dict)
+    variables: dict[str, tuple[str, ...]] = field(default_factory=dict)
     speculative: bool = False
 
     def inner(self, speculative: bool | None = None) -> _Context:
@@ -637,6 +443,9 @@ def _kubectl(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bo
     rollout = "rollout" in head and _has_verb(head, frozenset({"restart", "undo", "pause", "resume"}))
     if _has_verb(head[1:], KUBECTL_VERBS) or rollout:
         hits.append(tuple(words))
+    if "exec" in head and not tail:
+        # The old form has no '--': 'kubectl exec -i pod sh'.
+        tail = _after_options(_after_options(head[head.index("exec") :], KUBECTL_EXEC_OPTIONS), KUBECTL_EXEC_OPTIONS)
     if "exec" in head and tail:
         carried, reads_stdin = classify(tail, ctx.inner())
         return hits + carried, reads_stdin
@@ -672,6 +481,19 @@ def _compose(words: list[str], args: list[str], ctx: _Context) -> tuple[list[tup
     return ([tuple(words)] if _has_verb(args, COMPOSE_VERBS) else []), reads_stdin
 
 
+def _expansions(words: list[str], variables: dict[str, tuple[str, ...]]) -> list[list[str]] | None:
+    """The words with each variable replaced by a value it may hold, latest first; None when there are too many."""
+    names = {match.group(1) for word in words if (match := VARIABLE_WORD.fullmatch(word))} & variables.keys()
+    if math.prod(len(variables[name]) for name in names) > MAX_EXPANSIONS:
+        return None
+    choices = itertools.product(*(reversed(variables[name]) for name in sorted(names)))
+    # A value the line does not show leaves the variable as it is written.
+    return [
+        _expand(words, {name: value for name, value in zip(sorted(names), values, strict=True) if value != "$"})
+        for values in choices
+    ]
+
+
 def _expand(words: list[str], variables: dict[str, str]) -> list[str]:
     """Words that are a variable set earlier in the line ('C1=...; $C1') replaced by its value.
 
@@ -703,7 +525,16 @@ def classify(
     words = list(argv)
     while words and (ASSIGNMENT.match(words[0]) or words[0] in LEADING_KEYWORDS):
         words.pop(0)  # an assignment's value is data, unless it is run later as a command
-    words = _expand(words, ctx.variables)
+    expansions = _expansions(words, ctx.variables)
+    if expansions is None:
+        return [tuple(words)], False
+    judged = [_classify(expansion, ctx, substituted) for expansion in expansions]
+    # A variable set under a condition may hold any of its values: the one that changes the most counts.
+    return max((hits for hits, _reads in judged), key=len), any(reads for _hits, reads in judged)
+
+
+def _classify(words: list[str], ctx: _Context, substituted: bool) -> tuple[list[tuple[str, ...]], bool]:
+    """classify() for one reading of a command's variables."""
     if not words or words[0] in DATA_KEYWORDS or words[0] in DECLARATIONS:
         return [], False  # loop and case headers, and declarations, hold data
     if ctx.depth > MAX_DEPTH:
@@ -721,6 +552,8 @@ def _judge(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool
         return ([] if ctx.speculative else [tuple(words)]), False
     if program in ("microk8s", "busybox") and len(words) > 1:
         words, program = words[1:], words[1]
+    if program in ("source", ".") and STDIN_FILES.intersection(words[1:2]):
+        return [], True
     payload: tuple[str, object] | None = None
     if program in WRAPPERS:
         payload = WRAPPERS[program](words)
@@ -756,47 +589,188 @@ def units(command: str, ctx: _Context | None = None) -> list[Unit] | None:
     """The simple commands of a line, in the order they run, each with its mutations; None if unparsable."""
     ctx = ctx or _Context()
     try:
-        prepared = _prepare(command)
-        segments = _split(prepared.text)
-    except (_Unparsable, ValueError):
+        prepared = prepare(command)
+        segments = split(prepared.text)
+    except (Unparsable, ValueError):
         return None
-    result: list[Unit] = []
-    judged: set[int] = set()
-    line = _Context(ctx.depth, dict(ctx.variables), ctx.speculative)
     for segment in segments:
-        _remember_assignments(segment.argv, line.variables)
+        _put_heredoc_in_place(segment, prepared.heredocs)
+    return _Line(prepared, segments, _Context(ctx.depth, dict(ctx.variables), ctx.speculative)).judge()
+
+
+class _Line:  # pylint: disable=too-few-public-methods,too-many-instance-attributes
+    """The judging of one parsed line, segment by segment."""
+
+    def __init__(self, prepared: Prepared, segments: list[Segment], ctx: _Context) -> None:
+        self.prepared, self.segments, self.ctx = prepared, segments, ctx
+        self.feeds = Feeds(segments, ctx.variables)
+        self.result: list[Unit] = []
+        self.judged: set[int] = set()  # the substitutions judged so far
+        self.parens = self.groups = 0  # how many are open
+        self.looped = 0  # the segments whose assignments a loop has brought forward
+        self.printed: dict[int, list[Unit]] = {}  # the units of each segment, whose output a shell may turn out to run
+
+    def judge(self) -> list[Unit]:
+        for index, segment in enumerate(self.segments):
+            self._look_ahead(index, segment)
+            _remember_assignments(segment.argv, self.ctx.variables, self._may_not_run(index, segment))
+            self._segment(index, segment)
+            _forget_values(segment.argv, self.ctx.variables)
+        for number in range(len(self.prepared.subs)):
+            if number not in self.judged:
+                self.result.extend(_substitution(self.prepared, number, self.ctx))
+        return self.result
+
+    def _look_ahead(self, index: int, segment: Segment) -> None:
+        """At the start of a loop, take in what its body sets: the next round starts with that."""
+        if index < self.looped or not LOOPS.intersection(segment.argv[: first_word(segment.argv) + 1]):
+            return
+        ends = [at for at in range(index, len(self.segments)) if self.segments[at].argv[:1] == ["done"]]
+        self.looped = max(ends, default=len(self.segments))
+        for later in self.segments[index : self.looped]:
+            _remember_assignments(later.argv, self.ctx.variables, may_not_run=True)
+
+    def _may_not_run(self, index: int, segment: Segment) -> bool:
+        """Whether an assignment here may not count for the rest of the line: conditional, or in a group or subshell."""
+        operators = "".join(segment.before)
+        self.parens = max(0, self.parens + operators.count("(") - operators.count(")"))
+        if segment.argv[:1] and segment.argv[0] in CLOSING:
+            self.groups = max(0, self.groups - 1)
+        self.groups += sum(word in OPENING for word in segment.argv[: first_word(segment.argv) + 1])
+        after = "".join(self.segments[index + 1].before) if index + 1 < len(self.segments) else ""
+        in_subshell = re.match(r"\|(?!\|)|&(?!&)", after) is not None
+        return self.parens > 0 or self.groups > 0 or in_subshell or any(sign in operators for sign in ("&&", "|"))
+
+    def _segment(self, index: int, segment: Segment) -> None:
         marks = [int(n) for token in segment.argv + segment.redirects for n in SUB_MARK.findall(token)]
-        for number in marks:
-            # A substitution runs before the command it is part of.
-            if number not in judged and number < len(prepared.subs):
-                judged.add(number)
-                result.extend(nested_units(prepared.subs[number], line.inner()))  # a subshell keeps the variables
-        hits, reads_stdin = classify(segment.argv, line, substituted=bool(marks))
-        result.append(Unit(tuple(segment.argv), hits, reads_stdin))
-        for token in segment.redirects:
-            for number in (int(n) for n in HEREDOC_MARK.findall(token)):
-                if number >= len(prepared.heredocs):
-                    continue
-                body = prepared.heredocs[number]
-                if reads_stdin:
-                    result.extend(nested_units(body.body, line.fresh()))
-                elif not body.quoted:
-                    for text in heredoc_substitutions(body.body):
-                        result.extend(nested_units(text, line.fresh()))
-    for number, text in enumerate(prepared.subs):
-        if number not in judged:
-            result.extend(nested_units(text, line.inner()))
-    return result
+        inner = self._substitutions(marks)
+        hits, reads_stdin = classify(segment.argv, self.ctx, substituted=bool(marks))
+        own = [Unit(tuple(segment.argv), hits)]
+        for text in _substituted(segment, self.prepared.heredocs, reads_stdin):
+            own.extend(nested_units(text, self.ctx.fresh()))
+        # What a segment holds shares its stdin: a substitution, or the body of a function defined on the line.
+        reads_stdin = reads_stdin or any(unit.reads_stdin for unit in inner)
+        if self.feeds.calls(index):
+            reads_stdin = reads_stdin or any(unit.reads_stdin for unit in self.result)
+        feed = self.feeds.into(index)
+        own[0].reads_stdin = reads_stdin and feed is None
+        for unit in inner:
+            unit.reads_stdin = unit.reads_stdin and feed is None  # else it reads what the segment is fed
+        self.printed[index] = own
+        self.result += inner + own
+        if not reads_stdin:
+            return
+        feed = self.feeds.replaced(index) if feed is None else feed
+        if feed is not None:
+            self._fed(index, feed)
+        for operator, text in segment.overridden:
+            if operator == "<<":  # zsh reads every heredoc, bash only the last
+                self.result.extend(nested_units(text, self.ctx.fresh()))
+
+    def _substitutions(self, marks: list[int]) -> list[Unit]:
+        """The commands substituted into a segment, which run before it."""
+        numbers = [n for n in dict.fromkeys(marks) if n not in self.judged and n < len(self.prepared.subs)]
+        self.judged.update(numbers)
+        return [unit for number in numbers for unit in _substitution(self.prepared, number, self.ctx)]
+
+    def _fed(self, index: int, feed: Feed) -> None:
+        """Judge what a segment's shell is fed; report the pipeline when the line does not show it."""
+        if feed is UNSEEN:
+            pipeline = self.feeds.pipeline(index)
+            self.result.append(Unit(pipeline, [pipeline]))
+        elif not feed.used:
+            feed.used = True  # the first shell to read a text uses it up
+            found = nested_units(feed.text, self.ctx.fresh())
+            # Not off the segment that reads it: what that one carries itself runs as well.
+            sources = feed.sources - {index}
+            _drop_repeats(found, [self.printed.get(source, []) for source in sources])
+            self.result.extend(found)
 
 
-def _remember_assignments(argv: list[str], variables: dict[str, str]) -> None:
-    """Record 'NAME=value' words that set a variable for the rest of the line (alone, or after export and the like)."""
-    words = argv[1:] if argv[:1] and argv[0] in DECLARATIONS else argv
+def _substitution(prepared: Prepared, number: int, line: _Context) -> list[Unit]:
+    """The commands of a substitution, judged in the line's variables, which a subshell keeps."""
+    found = nested_units(prepared.subs[number], line.inner())
+    if number in prepared.sinks and any(unit.reads_stdin for unit in found):
+        # '… > >(bash)': a shell runs what the command writes, which is not looked for.
+        try:
+            words = shlex.split(prepared.subs[number])
+        except ValueError:
+            words = [prepared.subs[number]]
+        shell = (">(", *words, ")")
+        return [*(Unit(unit.argv, unit.hits) for unit in found), Unit(shell, [shell])]
+    return found
+
+
+def _substituted(segment: Segment, heredocs: list[Heredoc], reads_stdin: bool) -> list[str]:
+    """The commands substituted into a segment's heredocs: the body is data, but what an unquoted one holds is run."""
+    numbers = [int(n) for token in segment.redirects for n in HEREDOC_MARK.findall(token)]
+    bodies = [heredocs[number] for number in numbers if number < len(heredocs) and not heredocs[number].quoted]
+    # The one a shell reads is judged whole, as its commands.
+    data = [body for body in bodies if not (reads_stdin and segment.stdin == ("<<", body.body))]
+    return [text for body in data for text in heredoc_substitutions(body.body)]
+
+
+def _put_heredoc_in_place(segment: Segment, heredocs: list[Heredoc]) -> None:
+    """Replace the mark a heredoc left in the segment's stdin by its body."""
+
+    def body(redirect: tuple[str, str]) -> tuple[str, str]:
+        mark = HEREDOC_MARK.fullmatch(redirect[1])
+        return ("<<", heredocs[int(mark.group(1))].body) if mark and int(mark.group(1)) < len(heredocs) else redirect
+
+    segment.stdin = body(segment.stdin) if segment.stdin else None
+    segment.overridden = [body(redirect) for redirect in segment.overridden]
+
+
+def _drop_repeats(found: list[Unit], sources: list[list[Unit]]) -> None:
+    """Take a change off the command that printed it, once the shell that runs it has it: it ran once."""
+    ran = [hit for unit in found for hit in unit.hits]
+    for unit in itertools.chain.from_iterable(sources):
+        kept = []
+        for hit in unit.hits:
+            if hit in ran:
+                ran.remove(hit)
+            else:
+                kept.append(hit)
+        if len(sources) == 1 and any(word.rsplit("/", 1)[-1] in ("echo", "printf") for word in unit.argv[:1]):
+            # Guesses at what an argument could run, which can be spelt otherwise than the text it printed
+            # ('umount /x\\n'). Each stands for one change that ran; one that did not is kept, to fail closed.
+            guesses = min(len(kept), len(ran))
+            del kept[:guesses], ran[:guesses]
+        unit.hits = kept
+
+
+def _forget_values(argv: list[str], variables: dict[str, tuple[str, ...]]) -> None:
+    """After 'source' or 'eval', any variable may hold something the line does not show."""
+    if {"source", ".", "eval"}.intersection(argv[first_word(argv) :][:1]):
+        for name, values in variables.items():
+            variables[name] = tuple(dict.fromkeys((*values, "$")))
+
+
+def _remember_assignments(argv: list[str], variables: dict[str, tuple[str, ...]], may_not_run: bool) -> None:
+    """Record 'NAME=value' words that set a variable for the rest of the line (alone, or after export and the like).
+
+    A variable keeps each value it may hold, with '$' for one the line does not show. No value is
+    forgotten because of a condition: 'A=stop; test && A=start; systemctl $A web'.
+    """
+    words = argv[first_word(argv) :]
+    program = [word for word in words if not ASSIGNMENT.match(word)]
+    if program and program[0] not in SETS_VARIABLES and program[:2] != ["printf", "-v"]:
+        program = []
+    for name in program[1:]:
+        if name in variables:
+            variables[name] = tuple(dict.fromkeys((*variables[name], "$")))
+    words = words[1:] if words[:1] and words[0] in DECLARATIONS else words
     names = [word for word in words if ASSIGNMENT.match(word)]
-    if words and len(names) == len([word for word in words if not word.startswith("-")]):
-        for word in names:
-            name, _sep, value = word.partition("=")
-            variables[name.rstrip("+").split("[", 1)[0]] = value
+    if not names or len(names) != len([word for word in words if not word.startswith("-")]):
+        return
+    for word in names:
+        target, _sep, value = word.partition("=")
+        name = target.rstrip("+").split("[", 1)[0]
+        before = variables.get(name, ())
+        values = tuple(old + value for old in before) or (value,) if target.endswith("+") else (value,)
+        keeps = may_not_run or "[" in target
+        # Not set before, it may still hold what the shell started with.
+        variables[name] = tuple(dict.fromkeys((*(before or "$"), *values))) if keeps else values
 
 
 def nested_units(text: str, ctx: _Context) -> list[Unit]:
