@@ -37,6 +37,7 @@ from program_writes import (
     PROGRAM_WRITES,
     UNPARSED_WRITES,
     kubectl_subcommand_writes,
+    sql_from_stdin,
     systemctl_subcommand_writes,
 )
 from shell_feeds import (
@@ -221,13 +222,15 @@ def _watch_payload(words: list[str]) -> tuple[str, object]:
     return ("argv", rest) if "-x" in words or "--exec" in words else ("shell", " ".join(rest))
 
 
-def _find_payload(words: list[str]) -> tuple[str, object] | None:
+def _find_payloads(words: list[str]) -> list[list[str]]:
+    """Every command a find runs: it may have several -exec."""
+    payloads = []
     for index, word in enumerate(words):
         if word in ("-exec", "-execdir", "-ok", "-okdir"):
             rest = words[index + 1 :]
             end = next((i for i, w in enumerate(rest) if w in (";", "+")), len(rest))
-            return ("argv", rest[:end])
-    return None
+            payloads.append(rest[:end])
+    return payloads
 
 
 def _env_payload(words: list[str]) -> tuple[str, object]:
@@ -333,7 +336,6 @@ def _ip(words: list[str]) -> bool:
 
 
 RULES: dict[str, Callable[[list[str]], bool]] = {
-    **PROGRAM_WRITES,
     "helm": _verbs("install upgrade uninstall rollback delete"),
     "systemctl": _systemctl,
     "service": lambda words: len(words) > 2 and words[2] in ("start", "stop", "restart", "reload"),
@@ -452,11 +454,29 @@ def _payload_hits(payload: tuple[str, object], ctx: _Context) -> tuple[list[tupl
     return classify(list(value), ctx.inner())  # type: ignore[arg-type]
 
 
+EMBEDDED_VARIABLE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
+
+
+def _readings(words: list[str], ctx: _Context) -> list[list[str]]:
+    """The words with the variables inside them ('$D/app.conf') replaced by each value the line gives them."""
+    found = {a or b for word in words for a, b in EMBEDDED_VARIABLE.findall(word)}
+    names = sorted(name for name in found if "$" not in ctx.variables.get(name, "$"))
+    if not names or math.prod(len(ctx.variables[name]) for name in names) > MAX_EXPANSIONS:
+        return [words]  # what is left of a variable counts as unknown
+    readings = []
+    for values in itertools.product(*(ctx.variables[name] for name in names)):
+        value_of = dict(zip(names, values, strict=True))
+        readings.append(
+            [EMBEDDED_VARIABLE.sub(lambda m, v=value_of: v.get(m[1] or m[2], m[0]), word) for word in words]
+        )
+    return readings
+
+
 def _kubectl(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool]:
     head, tail = (words[: words.index("--")], words[words.index("--") + 1 :]) if "--" in words else (words, [])
     hits: list[tuple[str, ...]] = []
     rollout = "rollout" in head and _has_verb(head, frozenset({"restart", "undo", "pause", "resume"}))
-    if _has_verb(head[1:], KUBECTL_VERBS) or rollout or kubectl_subcommand_writes(head):
+    if _has_verb(head[1:], KUBECTL_VERBS) or rollout or any(map(kubectl_subcommand_writes, _readings(head, ctx))):
         hits.append(tuple(words))
     if "exec" in head and not tail:
         # The old form has no '--': 'kubectl exec -i pod sh'.
@@ -498,9 +518,13 @@ def _compose(words: list[str], args: list[str], ctx: _Context) -> tuple[list[tup
 
 def _find(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool]:
     """find deletes by itself with -delete, and runs a command with -exec."""
-    payload = _find_payload(words)
-    carried, reads_stdin = _payload_hits(payload, ctx) if payload else ([], False)
-    return ([tuple(words)] if "-delete" in words else []) + carried, reads_stdin
+    hits = [tuple(words)] if "-delete" in words else []
+    reads_stdin = False
+    for payload in _find_payloads(words):
+        carried, reads = classify(payload, ctx.inner())
+        hits += carried
+        reads_stdin = reads_stdin or reads
+    return hits, reads_stdin
 
 
 # Programs that change a system themselves and also run a command they are given.
@@ -601,7 +625,13 @@ def _judge(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool
 
 def _plain(program: str, words: list[str], ctx: _Context) -> list[tuple[str, ...]]:
     """A program that is not a carrier: its own rule, and any argument it could run as a command."""
-    hits = [tuple(words)] if _program_rule(program, words) else []
+    if program in PROGRAM_WRITES:
+        changes = any(PROGRAM_WRITES[program](reading) for reading in _readings(words, ctx))
+        # In text that may be prose ('psql was down'), a client with no statement is just a word.
+        changes = changes or (not ctx.speculative and sql_from_stdin(words))
+    else:
+        changes = _program_rule(program, words)
+    hits = [tuple(words)] if changes else []
     for word in words[1:]:
         # A program may run an argument as a command; prose begins with an ordinary word and is not one.
         if any(char.isspace() for char in word) or SUBSTITUTION.search(word):

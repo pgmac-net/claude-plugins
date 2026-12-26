@@ -253,10 +253,63 @@ def test_find_is_judged_past_the_end_of_an_exec(command, changes):
         "install -d /etc/app /tmp/x",
         "adduser -S app",
         "rsync -a --link-dest /srv/old ./a host-a:/srv/new --max-size 10m",
+        # From the review of the first commit.
+        "psql -d app -f fix.sql",
+        "psql --file=fix.sql",
+        "psql -d app < fix.sql",
+        "psql <<EOF\nDROP TABLE a;\nEOF",
+        "cat fix.sql | mysql app",
+        "ssh host-a 'sudo -u postgres psql -f /tmp/fix.sql'",
+        "cp app.conf $DEST",
+        'cp app.conf "$DEST/app.conf"',
+        "D=/etc; cp app.conf $D/app.conf",
+        "D=/tmp; test -d /x && D=/etc; cp app.conf ${D}/app.conf",
+        "scp app.conf $DEST",
+        "curl -so /etc/app.conf http://api-a/app.conf",
+        "curl --output-dir /usr/local/bin -O http://api-a/tool",
+        "wget -O /usr/local/bin/tool http://api-a/tool",
+        "wget -P /etc/app http://api-a/app.conf",
+        "wget --directory-prefix=/etc/app http://api-a/app.conf",
+        r"""psql -c "\\copy a to program 'sh -c x'" """,
+        r"""psql -c "\\copy a to '/etc/app.conf'" """,
+        r"""psql -c "SELECT 1 \\g |sh" """,
+        r"psql -c '\setenv PAGER x'",
+        "mysql -e 'RESET MASTER'",
+        "mysql -e 'START REPLICA'",
+        "mysql -e '/*M! DROP TABLE a */'",
+        "mysql -e 'SET PERSIST_ONLY x = 1'",
+        "cp --target=/etc app.conf",
+        "cp --t /etc app.conf",
+        "psql --comm 'DROP TABLE a'",
+        "wget --meth=DELETE http://api-a/1",
+        "sysctl --writ x=1",
+        "rsync -a --remove-source-files host-a:/srv/a ./a",
+        "rsync --partial ./a host-a:/srv/a",
+        "find /srv -exec echo {} + -exec rm {} +",
     ],
 )
 def test_a_change_cannot_hide_behind_quoting_or_a_second_request(command):
     assert shell_mutations.is_mutation(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "psql --version",
+        "psql -l",
+        "D=/tmp/x; cp app.conf $D/app.conf",
+        "cp /etc/app.conf $HOME/x",
+        "cp a.png $CLAUDE_JOB_DIR/tmp/",
+        "curl -so $CLAUDE_JOB_DIR/tmp/x http://api-a/x",
+        "wget -O /tmp/x http://api-a/x",
+        "mysql -e 'SHOW STATUS\\\\G'",
+        "mysql -e 'START TRANSACTION; SELECT 1; COMMIT'",
+        "psql -c '\\\\copy a to stdout'",
+        "timeline.py add --text 'psql was down for an hour'",
+    ],
+)
+def test_reads_near_those_changes_still_pass(command):
+    assert not shell_mutations.is_mutation(command)
 
 
 def test_rules_stay_fast_on_long_arguments():

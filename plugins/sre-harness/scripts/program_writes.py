@@ -18,11 +18,14 @@ Rule = Callable[[list[str]], bool]
 # --------------------------------------------------------------------------- reading arguments
 
 
-def _arguments(words: list[str], short: str = "", long: str = "") -> Iterator[tuple[str, str]]:
+def _arguments(
+    words: list[str], short: str = "", long: str = "", abbreviates: bool = False
+) -> Iterator[tuple[str, str]]:
     """Each argument in order, as (option, value); the option is '' for an operand.
 
     `short` holds the option letters that take a value and `long` the long options that do. A short
-    option's value is the rest of its word, or the next word. Options may follow operands.
+    option's value is the rest of its word, or the next word. Options may follow operands. A program
+    that `abbreviates` takes any unique start of a long option (cp --target=/etc), as GNU getopt does.
     """
     takes_value = frozenset(long.split())
     rest = iter(words[1:])
@@ -31,6 +34,8 @@ def _arguments(words: list[str], short: str = "", long: str = "") -> Iterator[tu
             yield from (("", operand) for operand in rest)
         elif word.startswith("--"):
             name, joined, value = word.partition("=")
+            if abbreviates and name not in takes_value:
+                name = next((option for option in sorted(takes_value) if option.startswith(name)), name)
             yield name, value if joined or name not in takes_value else next(rest, "")
         elif word.startswith("-") and len(word) > 1:
             for at, letter in enumerate(word[1:], start=1):
@@ -40,6 +45,9 @@ def _arguments(words: list[str], short: str = "", long: str = "") -> Iterator[tu
                 yield f"-{letter}", ""
         else:
             yield "", word
+
+
+EXPANSION = re.compile(r"[$\x00`]")  # a variable or a substitution whose value is not in the line
 
 
 def _operands(words: list[str], short: str = "", long: str = "") -> list[str]:
@@ -57,14 +65,25 @@ SCRATCH_FOLDER = re.compile(
 REMOTE = re.compile(r"[^/:]+:|(scp|sftp|rsync)://")
 
 
+# Variables that name a scratch or home folder by convention.
+KNOWN_FOLDER = re.compile(r"\$\{?(HOME|TMPDIR|CLAUDE_JOB_DIR|OLDPWD|PWD)\}?(?=/|$)")
+
+
 def _system_path(path: str) -> bool:
+    """Whether a destination is in a system folder, or cannot be told from the line."""
+    if not path:
+        return False
+    if EXPANSION.search(KNOWN_FOLDER.sub("", path)):
+        return True
+    if KNOWN_FOLDER.match(path):
+        return ".." in path
     path = re.sub(r"^/+", "/", posixpath.normpath(path))
     return SYSTEM_FOLDER.match(path) is not None and SCRATCH_FOLDER.match(path) is None
 
 
 def _copy(words: list[str]) -> bool:
     """cp and install write to their last operand, or to the folder -t names."""
-    arguments = list(_arguments(words, "tSgmo", "--target-directory --suffix --group --mode --owner"))
+    arguments = list(_arguments(words, "tSgmo", "--target-directory --suffix --group --mode --owner", True))
     folders = [value for option, value in arguments if option in ("-t", "--target-directory")]
     operands = [value for option, value in arguments if not option]
     if any(option in ("-d", "--directory") for option, _value in arguments) and words[0].endswith("install"):
@@ -88,6 +107,8 @@ def _rsync(words: list[str]) -> bool:
     arguments = list(_arguments(words, "efBTM@", long + " --bwlimit --port --timeout --chown --chmod --out-format"))
     if any(option in ("-n", "--dry-run", "--list-only") for option, _value in arguments):
         return False
+    if any(option in ("--remove-source-files", "--remove-sent-files") for option, _value in arguments):
+        return True
     operands = [value for option, value in arguments if not option]
     return len(operands) > 1 and (REMOTE.match(operands[-1]) is not None or _system_path(operands[-1]))
 
@@ -122,6 +143,8 @@ def _curl_request(arguments: list[tuple[str, str]]) -> bool:
     options = {option for option, _value in arguments}
     if options & {"-K", "--config", "-T", "--upload-file", "-Q", "--quote"}:
         return True  # an upload, or a request that is in a file
+    if any(option in ("-o", "--output", "--output-dir") and _system_path(value) for option, value in arguments):
+        return True
     methods = [value for option, value in arguments if option in ("-X", "--request")]
     sends = any(re.fullmatch(r"-d|-F|--data.*|--json|--form.*", option) for option in options)
     method = methods[-1].upper() if methods else "POST" if sends and not options & {"-G", "--get"} else "GET"
@@ -133,7 +156,10 @@ def _curl_request(arguments: list[tuple[str, str]]) -> bool:
 
 def _wget(words: list[str]) -> bool:
     long = "--method --post-data --post-file --body-data --body-file --header --output-document --timeout --tries"
-    arguments = dict(_arguments(words, "OoaeitTwQPUlARDIX", long + " --user --password --user-agent"))
+    long += " --user --password --user-agent --directory-prefix"
+    arguments = dict(_arguments(words, "OoaeitTwQPUlARDIX", long, True))
+    if any(_system_path(arguments.get(name, "")) for name in ("-O", "--output-document", "-P", "--directory-prefix")):
+        return True
     if "--method" in arguments:
         return arguments["--method"].upper() not in READ_METHODS
     return bool(arguments.keys() & {"--post-data", "--post-file"})
@@ -141,53 +167,69 @@ def _wget(words: list[str]) -> bool:
 
 # --------------------------------------------------------------------------- databases
 
-EXPANSION = re.compile(r"[$\x00]")  # a variable, or where a substitution was taken out: its value is not in the line
-
-# Strings and comments, which hold no statement. MySQL runs what is in /*! … */, and reads '--1' as minus minus 1.
-SQL_NOISE = re.compile(r"'[^']*'|\"[^\"]*\"|--(?=\s|$)[^\n]*|/\*(?!!)[^*]{0,2000}\*/")
+# Strings and comments, which hold no statement. MySQL and MariaDB run what is in /*! … */ and /*M! … */,
+# and reads '--1' as minus minus 1.
+SQL_NOISE = re.compile(r"'[^']*'|\"[^\"]*\"|--(?=\s|$)[^\n]*|/\*(?!M?!)[^*]{0,2000}\*/")
 SQL_UNSURE = re.compile(r"[\\#]")  # escapes and '#' comments differ between databases, so quotes cannot be trusted
-SQL_READS = frozenset(
-    "select show explain with table values describe desc set reset begin start commit rollback end use".split()
-)
+SQL_READS = frozenset("select show explain with table values describe desc set begin commit rollback end use".split())
 SQL_WRITES = re.compile(
-    r"\b(insert|update|delete|merge|truncate|drop|alter|create|grant|revoke|into|global|persist|call"
+    r"\b(insert|update|delete|merge|truncate|drop|alter|create|grant|revoke|into|global|persist|persist_only|call"
     r"|pg_(terminate_backend|cancel_backend|reload_conf|rotate_logfile|promote|switch_wal|drop_\w+|create_\w+)"
     r"|set\s+password|setval|nextval|lo_\w+|dblink\w*|set_config)\b",
     re.IGNORECASE,
 )
-# psql's own commands that run a program, a file or the last result, or load data.
-PSQL_WRITES = re.compile(r"\\(!|i\b|ir\b|include|g\S|gexec|o\b|w\b|copy\b.*\bfrom\b|password|lo_)", re.DOTALL)
+# The clients' own backslash commands: any but these runs a program or a file, loads data or writes a file.
+CLIENT_COMMAND = re.compile(r"\\(?![\\'])([A-Za-z]+|.)([^\n;]*)")
+CLIENT_READS = re.compile(
+    r"d[A-Za-z]*|l|list|z|x|a|t|H|h|\?|G|q|c|connect|conninfo|echo|pset|timing|encoding|sf|sv|r|p"
+)
+
+
+def _client_command_writes(name: str, rest: str) -> bool:
+    if name == "g":
+        return bool(rest.strip())  # to a file or a program
+    if name == "copy":
+        return re.search(r"\bto\s+(stdout|pstdout)\b", rest, re.IGNORECASE) is None
+    return CLIENT_READS.fullmatch(name) is None
 
 
 def _sql_writes(text: str) -> bool:
+    if any(_client_command_writes(*match.groups()) for match in CLIENT_COMMAND.finditer(text)):
+        return True
     if text.lstrip().startswith("\\"):
-        return PSQL_WRITES.search(text) is not None
+        return False
     if not SQL_UNSURE.search(text):
         text = SQL_NOISE.sub(" ", text)
-    if PSQL_WRITES.search(text) or SQL_WRITES.search(text):
+    if SQL_WRITES.search(text) or EXPANSION.search(text):
         return True
-    first = [re.match(r"[\s(]*(\\?\w*)", statement) for statement in text.split(";")]
-    # A statement that starts with no known read is a write: VACUUM, REINDEX, one held in a variable.
-    words = {match.group(1).lower() for match in first if match}
-    return (
-        any(word not in SQL_READS and not word.startswith("\\") for word in words - {""})
-        or EXPANSION.search(text) is not None
-    )
+    text = re.sub(r"\bstart\s+transaction\b", "begin", text, flags=re.IGNORECASE)
+    # A statement that starts with no known read is a write: VACUUM, REINDEX, RESET MASTER, START REPLICA.
+    first = [match.group(1).lower() for part in text.split(";") if (match := re.match(r"[\s(]*(\w+)", part))]
+    return any(word not in SQL_READS for word in first)
 
 
-def _psql(words: list[str]) -> bool:
-    long = "--command --dbname --host --port --username --file --set --variable --output --field-separator --pset"
-    found = _arguments(words, "cdfFhLopPRTUv", long + " --log-file --record-separator --table-attr")
-    return any(_sql_writes(value) for option, value in found if option in ("-c", "--command"))
+def _sql_arguments(words: list[str]) -> list[tuple[str, str]]:
+    if words[0].rsplit("/", 1)[-1] == "psql":
+        long = "--command --dbname --host --port --username --file --set --variable --output --field-separator --pset"
+        return list(_arguments(words, "cdfFhLopPRTUv", long + " --log-file --record-separator --table-attr", True))
+    # A password is only ever attached to -p, so -p takes nothing from the next word.
+    long = "--execute --user --host --port --database --socket --defaults-file --defaults-extra-file"
+    return list(_arguments([word for word in words if not re.fullmatch(r"-p.+", word)], "euhPDS", long, True))
 
 
-def _mysql(words: list[str]) -> bool:
-    # -p and -u: a password is only ever attached to -p, so -p takes no value from the next word.
-    options = "--execute --user --host --port --database --socket --defaults-file --defaults-extra-file"
-    words = [word for word in words if not re.fullmatch(r"-p.+", word)]
-    return any(
-        _sql_writes(value) for option, value in _arguments(words, "euhPDS", options) if option in ("-e", "--execute")
-    )
+def _sql(words: list[str]) -> bool:
+    arguments = _sql_arguments(words)
+    if words[0].endswith("psql") and any(option in ("-f", "--file") for option, _value in arguments):
+        return True  # the statements are in a file
+    return any(_sql_writes(value) for option, value in arguments if option in ("-c", "--command", "-e", "--execute"))
+
+
+def sql_from_stdin(words: list[str]) -> bool:
+    """A database client given no statement reads them from stdin, where the line may not show them."""
+    if words[0].rsplit("/", 1)[-1] not in ("psql", "mysql", "mariadb"):
+        return False
+    given = {"-c", "--command", "-e", "--execute", "-f", "--file", "-l", "--list", "-V", "--version", "--help", "-?"}
+    return not given & {option for option, _value in _sql_arguments(words)}
 
 
 # --------------------------------------------------------------------------- hosts
@@ -201,8 +243,13 @@ def _crontab(words: list[str]) -> bool:
 
 def _sysctl(words: list[str]) -> bool:
     arguments = list(_arguments(words, "r", "--pattern"))
-    writes = {"-w", "--write", "-p", "--load", "--system"}
-    return any(option in writes or (not option and "=" in value) for option, value in arguments)
+    # Any start of a long option will do: '--wri' is --write.
+    return any(
+        option in ("-w", "-p")
+        or (len(option) > 2 and any(name.startswith(option) for name in ("--write", "--load", "--system")))
+        or (not option and "=" in value)
+        for option, value in arguments
+    )
 
 
 def _account(words: list[str]) -> bool:
@@ -293,8 +340,7 @@ PROGRAM_WRITES: dict[str, Rule] = {
     "rsync": _rsync,
     "curl": _curl,
     "wget": _wget,
-    "psql": _psql,
-    **dict.fromkeys(("mysql", "mariadb"), _mysql),
+    **dict.fromkeys(("psql", "mysql", "mariadb"), _sql),
     "crontab": _crontab,
     "sysctl": _sysctl,
     **dict.fromkeys(
