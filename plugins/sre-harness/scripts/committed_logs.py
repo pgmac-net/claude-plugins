@@ -62,6 +62,17 @@ def _git(checkout: Path, *args: str) -> bytes | None:
     return done.stdout if done.returncode == 0 else None
 
 
+def default_branch(checkout: Path) -> str:
+    """The audit repository's default branch as this checkout knows it, such as origin/main."""
+    found = _git(checkout, "rev-parse", "--abbrev-ref", "origin/HEAD")
+    return found.decode().strip() if found else "origin/main"
+
+
+def stem(target: Path) -> str:
+    """What a log's file, images folder and charts page have in common: the incident id, or that and the log id."""
+    return target.name.removesuffix(".jsonl")
+
+
 def at_ref(checkout: Path, ref: str, directory: Path, incident_id: str) -> list[CommittedLog]:
     """Every log of the incident in a directory at a ref, the plain name first. Empty when there is none."""
     # A ref and a directory from site.yaml and git itself; '--' keeps either from being read as an option.
@@ -96,7 +107,7 @@ class Place:
 
     @property
     def stem(self) -> str:
-        return self.target.name.removesuffix(".jsonl")
+        return stem(self.target)
 
 
 def place(checkout: Path, remote_head: str, directory: Path, incident_id: str, pinned: bool | None) -> Place:

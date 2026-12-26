@@ -544,16 +544,14 @@ def audit_checkout(doc: dict[str, Any], site_root: Path) -> Path:
     return Path(local).expanduser()
 
 
-def _remote_head(checkout: Path) -> str:
-    return _git(checkout, "rev-parse", "--abbrev-ref", "origin/HEAD") if _has_origin_head(checkout) else "origin/main"
-
-
 def _others_or_none(incident_id: str, doc: dict[str, Any], site_root: Path) -> list[committed_logs.CommittedLog]:
     """The incident's committed logs, or none when the audit repository cannot be read: verify still works then."""
     try:
         checkout = audit_checkout(doc, site_root)
         _git(checkout, "fetch", "--quiet", "origin")
-        return committed_logs.at_ref(checkout, _remote_head(checkout), Path(doc["audit"]["path"]), incident_id)
+        return committed_logs.at_ref(
+            checkout, committed_logs.default_branch(checkout), Path(doc["audit"]["path"]), incident_id
+        )
     except SiteError:
         return []
 
@@ -662,6 +660,15 @@ def _open_pull_request(
     ).strip()
 
 
+def _placed_triage(
+    earlier: dict[str, Any], doc: dict[str, Any], checkout: Path, where: tuple[str, bool], notes: list[str]
+) -> dict[str, Any]:
+    """_placed() for the triage a promoted incident began as: its state with its place; its notes join 'notes'."""
+    place, own = _placed(earlier, doc, checkout, *where)
+    notes += [f"{earlier['id']}: {note}" for note in own]
+    return {**earlier, "place": place}
+
+
 def cmd_commit(args: argparse.Namespace, state: dict[str, Any], doc: dict[str, Any], site_root: Path) -> int:
     incident_id = state["id"]
     if args.offline and sre_common.from_chat():
@@ -683,10 +690,10 @@ def cmd_commit(args: argparse.Namespace, state: dict[str, Any], doc: dict[str, A
 
     checkout = audit_checkout(doc, site_root)
     _git(checkout, "fetch", "--quiet", "origin")
-    remote_head = _remote_head(checkout)
-    if earlier is not None:
-        earlier = {**earlier, "place": _placed(earlier, doc, checkout, remote_head, args.offline)[0]}
+    remote_head = committed_logs.default_branch(checkout)
     place, notes = _placed(state, doc, checkout, remote_head, args.offline)
+    if earlier is not None:
+        earlier = _placed_triage(earlier, doc, checkout, (remote_head, args.offline), notes)
     landed = {"incident": incident_id, "branch": place.branch, "file": str(place.target), "notes": notes}
     if cleared is not None:
         _check_cleared_triage(state, cleared, checkout, (remote_head, place.target.parent / f"{cleared}.jsonl"))
@@ -745,12 +752,14 @@ def _push_log(
             _git(tree, "add", str(target))
             images = _add_images(tree, target, state["id"])
             charts = _add_charts(tree, target, state["id"], timezone)
-            message = f"audit: {_stem(target)} ({result['records']} records{', amended' if amend else ''})"
+            message = (
+                f"audit: {committed_logs.stem(target)} ({result['records']} records{', amended' if amend else ''})"
+            )
             message += f"\n\nhead: {result['head']}"
             if images:
                 message += f"\nimages shown in chat: {images} (beside the log, named by sha256)"
             if charts:
-                message += f"\ncharts page: {charts} image(s) in {_stem(target)}.charts.md"
+                message += f"\ncharts page: {charts} image(s) in {committed_logs.stem(target)}.charts.md"
             if earlier is not None:
                 before = earlier["place"].target
                 shutil.copyfile(audit_hook.spool_path(earlier["id"]), tree / before)
@@ -800,11 +809,6 @@ def _api_commit(tree: Path, repo: str, where: tuple[str, bool], message: str) ->
         raise SiteError(f"the audit commit was refused by GitHub: {messages}")
 
 
-def _stem(target: Path) -> str:
-    """What a log's file, images folder and charts page have in common: the incident id, or that and the log id."""
-    return target.name.removesuffix(".jsonl")
-
-
 def _add_images(tree: Path, target: Path, incident_id: str) -> int:
     """Commit the images the gateway posted for this incident beside its log, as <id>.images/<sha256>.<type>.
 
@@ -814,7 +818,7 @@ def _add_images(tree: Path, target: Path, incident_id: str) -> int:
     source = image_files.incident_images_dir(incident_id)
     if not source.is_dir() or source.is_symlink():
         return 0
-    folder = target.parent / f"{_stem(target)}.images"
+    folder = target.parent / f"{committed_logs.stem(target)}.images"
     count = 0
     for path in sorted(source.iterdir()):
         data = image_files.named_by_content(path)
@@ -835,7 +839,7 @@ def _add_charts(tree: Path, target: Path, incident_id: str, timezone: str) -> in
     rendered again on every commit, --amend included: it is derived from the records, not a record itself.
     Returns how many images the page lists; 0 when there is no page.
     """
-    folder = target.parent / f"{_stem(target)}.images"
+    folder = target.parent / f"{committed_logs.stem(target)}.images"
     for path in chart_records.kept_charts(incident_id).values():
         data = image_files.named_by_content(path)
         if data is None or (tree / folder / path.name).exists():
@@ -844,10 +848,10 @@ def _add_charts(tree: Path, target: Path, incident_id: str, timezone: str) -> in
         (tree / folder / path.name).write_bytes(data)
         _git(tree, "add", str(folder / path.name))
     found = chart_records.entries(incident_id)
-    page = chart_records.render_page(incident_id, timezone, _stem(target))
+    page = chart_records.render_page(incident_id, timezone, committed_logs.stem(target))
     if page is None:
         return 0
-    name = target.parent / f"{_stem(target)}.charts.md"
+    name = target.parent / f"{committed_logs.stem(target)}.charts.md"
     (tree / name).write_text(page, encoding="utf-8")
     _git(tree, "add", str(name))
     return len(found)
@@ -927,14 +931,6 @@ def _git_show(cwd: Path, ref: str, path: Path) -> bytes | None:
 def _has_local_branch(checkout: Path, branch: str) -> bool:
     try:
         _git(checkout, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
-    except SiteError:
-        return False
-    return True
-
-
-def _has_origin_head(checkout: Path) -> bool:
-    try:
-        _git(checkout, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD")
     except SiteError:
         return False
     return True
