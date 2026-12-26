@@ -13,7 +13,7 @@ uv run <scripts>/timeline.py due --incident example-7; date -u
 
 Each session keeps its own limits. A question still cannot write a record, and an unattended triage cannot close, promote or commit one.
 
-New on the allow-list, all reads: `alerts.py check`, `autonomy.py list`, `budget.py nagios`, `catalog_sync.py --check` and `--check-live`, `stpa.py check` and `findings`, `trends.py`, `incident.py show` (the same as `status`), and `--help` of each script but `security_triage.py`.
+New on the allow-list, all reads: `autonomy.py list`, `budget.py nagios`, `catalog_sync.py --check` and `--check-live`, `stpa.py check` and `findings`, `trends.py`, `incident.py show` (the same as `status`), and `--help` of each script but `security_triage.py`.
 
 ## What still asks
 

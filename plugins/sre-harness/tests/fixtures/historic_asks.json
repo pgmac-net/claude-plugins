@@ -811,7 +811,7 @@
  },
  {
   "command": "gh issue view 623 -R example-net/sitename13 --json number,title,state,body,comments 2>&1 | head -c 6000",
-  "auto_approved": false,
+  "auto_approved": true,
   "mutates": false
  },
  {

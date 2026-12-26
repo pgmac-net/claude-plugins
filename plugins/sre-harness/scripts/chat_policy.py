@@ -65,7 +65,6 @@ HARNESS_CALLS = (
     # does. Its 'draw' subcommand is the gateway's and is not allowed.
     "timeline_graphic.py render",
     # Reads (homelabia#730). The other subcommands and modes of these scripts write files or history.
-    "alerts.py check",
     "autonomy.py list",
     "budget.py nagios",
     "catalog_sync.py --check",
@@ -112,6 +111,8 @@ HARNESS_DENIED_OPTIONS = (
 # (--server, or -s bundled with other short flags) or act as another identity;
 # kube_read.py, above, checks each argument and is the read path. Anything
 # else from these becomes an approval request.
+# gh is here though its --jq filter can read its environment, where the image's
+# shim puts the token: the shim refuses a filter that names env (homelabia#734).
 READ_ONLY_BASH = (
     "gh issue view",
     "gh issue list",

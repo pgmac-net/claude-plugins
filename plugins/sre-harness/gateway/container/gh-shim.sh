@@ -7,7 +7,36 @@
 # and git, whose credential helper is `gh auth git-credential`. The token is never printed.
 #
 # With no token file (a site without the App) GH_TOKEN from the environment is used, if set.
+#
+# A --jq filter can read gh's environment (env, $ENV), and so the token. Some gh reads run without an
+# approver, and a filter can write the token in a form no redaction knows, so a filter that names either is
+# refused for every call (homelabia#734). jq has no other way to spell them. Any short cluster with a 'q' and
+# the word after it are taken as a filter, which can only refuse too much.
 set -eu
+
+names_env() {
+    case " $1 " in
+        *[!A-Za-z0-9_]env[!A-Za-z0-9_]* | *[!A-Za-z0-9_]ENV[!A-Za-z0-9_]*) return 0 ;;
+    esac
+    return 1
+}
+
+filter_next=0
+for arg in "$@"; do
+    is_filter="${filter_next}"
+    filter_next=0
+    case "${arg}" in
+        --jq) filter_next=1 ;;
+        --jq=*) is_filter=1 ;;
+        --*) ;;
+        -*q*) is_filter=1 filter_next=1 ;;
+    esac
+    # -qenv: the name follows the option's own letter.
+    if [ "${is_filter}" = 1 ] && { names_env "${arg}" || names_env "${arg#-*q}"; }; then
+        echo "gh: a --jq filter may not read the environment (env, \$ENV)" >&2
+        exit 5
+    fi
+done
 
 token_file="${SRE_GITHUB_TOKEN_FILE:-/run/sre-github/token}"
 if [ -s "${token_file}" ]; then

@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import chat_policy
+import gh_reads
 import tool_policy
 from read_options import GETOPT, Call, Refused, getopt
 from shell_scan import DEV_NULL, GLOB, Word, scanned, split
@@ -380,6 +381,8 @@ PROGRAMS: dict[str, Spec] = {
     "sed": Spec(_sed),
     "systemctl": Spec(_systemctl, paths=False),
     "git": Spec(_git, recursive=_always),
+    # Its arguments name nothing on this machine.
+    "gh": Spec(gh_reads.check, paths=False),
     "echo": Spec(paths=False),
     "printf": Spec(_printf, paths=False),
 }
