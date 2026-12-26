@@ -33,6 +33,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from program_writes import (
+    PROGRAM_WRITES,
+    UNPARSED_WRITES,
+    kubectl_subcommand_writes,
+    systemctl_subcommand_writes,
+)
 from shell_feeds import (
     ASSIGNMENT,
     CLOSING,
@@ -82,6 +88,7 @@ MUTATING = tuple(
         r"\btee\b|\bsed\s+(-\S{0,8}i|--in-place)",
         # A pipe into a shell with no script: what it ran is not in the line (homelabia#737).
         r"\|&?\s*(sudo\s+(-\S+\s+){0,5})?(\S{1,40}/)?(ba|z|da|k|a|mk|c|tc)?sh(\s+-\S+){0,5}\s*($|[;&|)\n])",
+        *UNPARSED_WRITES,
     )
 )
 # Where a command can start inside text that is not valid shell: the start, or after an operator or quote.
@@ -260,7 +267,6 @@ WRAPPERS: dict[str, Callable[[list[str]], tuple[str, object] | None]] = {
     "watch": _watch_payload,
     "ssh": _ssh_payload,
     "su": _su_payload,
-    "find": _find_payload,
 }
 
 
@@ -298,6 +304,15 @@ def _sed(words: list[str]) -> bool:
     )
 
 
+SYSTEMCTL_VERBS = frozenset(
+    "start stop restart reload enable disable kill mask unmask reboot poweroff halt shutdown isolate".split()
+)
+
+
+def _systemctl(words: list[str]) -> bool:
+    return _has_verb(words[1:], SYSTEMCTL_VERBS) or systemctl_subcommand_writes(words)
+
+
 def _terraform(words: list[str]) -> bool:
     if _has_verb(words[1:], frozenset("apply destroy import taint untaint".split())):
         return True
@@ -318,10 +333,9 @@ def _ip(words: list[str]) -> bool:
 
 
 RULES: dict[str, Callable[[list[str]], bool]] = {
+    **PROGRAM_WRITES,
     "helm": _verbs("install upgrade uninstall rollback delete"),
-    "systemctl": _verbs(
-        "start stop restart reload enable disable kill mask unmask reboot poweroff halt shutdown isolate"
-    ),
+    "systemctl": _systemctl,
     "service": lambda words: len(words) > 2 and words[2] in ("start", "stop", "restart", "reload"),
     "crictl": _verbs("rm rmp rmi stop stopp kill"),
     "ctr": _verbs("rm rmp rmi stop stopp kill"),
@@ -442,7 +456,7 @@ def _kubectl(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bo
     head, tail = (words[: words.index("--")], words[words.index("--") + 1 :]) if "--" in words else (words, [])
     hits: list[tuple[str, ...]] = []
     rollout = "rollout" in head and _has_verb(head, frozenset({"restart", "undo", "pause", "resume"}))
-    if _has_verb(head[1:], KUBECTL_VERBS) or rollout:
+    if _has_verb(head[1:], KUBECTL_VERBS) or rollout or kubectl_subcommand_writes(head):
         hits.append(tuple(words))
     if "exec" in head and not tail:
         # The old form has no '--': 'kubectl exec -i pod sh'.
@@ -480,6 +494,17 @@ def _compose(words: list[str], args: list[str], ctx: _Context) -> tuple[list[tup
         if hits:
             return hits, reads_stdin
     return ([tuple(words)] if _has_verb(args, COMPOSE_VERBS) else []), reads_stdin
+
+
+def _find(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool]:
+    """find deletes by itself with -delete, and runs a command with -exec."""
+    payload = _find_payload(words)
+    carried, reads_stdin = _payload_hits(payload, ctx) if payload else ([], False)
+    return ([tuple(words)] if "-delete" in words else []) + carried, reads_stdin
+
+
+# Programs that change a system themselves and also run a command they are given.
+CARRIERS = {"kubectl": _kubectl, "docker": _docker, "find": _find}
 
 
 def _expansions(words: list[str], variables: dict[str, tuple[str, ...]]) -> list[list[str]] | None:
@@ -556,6 +581,8 @@ def _judge(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool
         return ([] if ctx.speculative else [tuple(words)]), False
     if program in ("microk8s", "busybox") and len(words) > 1:
         words, program = words[1:], words[1]
+    if program.startswith("-"):
+        program = "find"  # the splitter ends a command at '\\;', so this is the rest of a 'find … -exec … \\; -delete'
     if program in ("source", ".") and STDIN_FILES.intersection(words[1:2]):
         return [], True
     payload: tuple[str, object] | None = None
@@ -563,8 +590,8 @@ def _judge(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool
         payload = WRAPPERS[program](words)
     elif program in SHELLS:
         payload = _shell_payload(words)
-    elif program in ("kubectl", "docker"):
-        return (_kubectl if program == "kubectl" else _docker)(words, ctx)
+    elif program in CARRIERS:
+        return CARRIERS[program](words, ctx)
     elif program == "docker-compose":
         return _compose(words, words[1:], ctx)
     else:
