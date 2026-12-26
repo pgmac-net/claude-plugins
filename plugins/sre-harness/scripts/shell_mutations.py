@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from program_writes import (
+    KNOWN_FOLDERS,
     PROGRAM_WRITES,
     UNPARSED_WRITES,
     find_writes,
@@ -440,8 +441,12 @@ class _Context:
         return _Context(self.depth + 1, self.variables, self.speculative if speculative is None else speculative)
 
     def fresh(self, speculative: bool | None = None) -> _Context:
-        """For a new shell (ssh's remote side, sh -c, a heredoc fed to a shell): no variables carried over."""
-        return _Context(self.depth + 1, {}, self.speculative if speculative is None else speculative)
+        """For a new shell (ssh's remote side, sh -c, a heredoc fed to a shell): no variables carried over.
+
+        A folder such as HOME that the line has set may be exported, so there it is unknown.
+        """
+        unknown = {name: ("$",) for name in KNOWN_FOLDERS & self.variables.keys()}
+        return _Context(self.depth + 1, unknown, self.speculative if speculative is None else speculative)
 
 
 def _payload_hits(payload: tuple[str, object], ctx: _Context) -> tuple[list[tuple[str, ...]], bool]:
@@ -579,7 +584,9 @@ def classify(
     ctx = ctx or _Context()
     words = list(argv)
     while words and (ASSIGNMENT.match(words[0]) or words[0] in LEADING_KEYWORDS):
-        words.pop(0)  # an assignment's value is data, unless it is run later as a command
+        name = words.pop(0).partition("=")[0]  # its value is data, unless it is run later as a command
+        if name in KNOWN_FOLDERS:
+            ctx = _Context(ctx.depth, {**ctx.variables, name: ("$",)}, ctx.speculative)
     expansions = _expansions(words, ctx.variables)
     if expansions is None:
         return [tuple(words)], False
@@ -871,8 +878,8 @@ def _remember_assignments(argv: list[str], variables: dict[str, tuple[str, ...]]
     if program and program[0] not in SETS_VARIABLES and program[:2] != ["printf", "-v"]:
         program = []
     for name in program[1:]:
-        if name in variables:
-            variables[name] = tuple(dict.fromkeys((*variables[name], "$")))
+        if name in variables or name in KNOWN_FOLDERS:
+            variables[name] = tuple(dict.fromkeys((*variables.get(name, ()), "$")))
     words = words[1:] if words[:1] and words[0] in DECLARATIONS else words
     names = [word for word in words if ASSIGNMENT.match(word)]
     if not names or len(names) != len([word for word in words if not word.startswith("-")]):

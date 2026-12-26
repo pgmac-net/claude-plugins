@@ -18,6 +18,9 @@ Rule = Callable[[list[str]], bool]
 # --------------------------------------------------------------------------- reading arguments
 
 
+WHOLE_FLAGS = frozenset({"--hsts"})  # flags that are also the start of an option with a value (wget --hsts-file)
+
+
 def _arguments(
     words: list[str], short: str = "", long: str = "", abbreviates: bool = False
 ) -> Iterator[tuple[str, str]]:
@@ -34,7 +37,7 @@ def _arguments(
             yield from (("", operand) for operand in rest)
         elif word.startswith("--"):
             name, joined, value = word.partition("=")
-            if abbreviates and name not in takes_value:
+            if abbreviates and name not in takes_value and name not in WHOLE_FLAGS:
                 name = next((option for option in sorted(takes_value) if option.startswith(name)), name)
             yield name, value if joined or name not in takes_value else next(rest, "")
         elif word.startswith("-") and len(word) > 1:
@@ -66,6 +69,7 @@ REMOTE = re.compile(r"[^/:]+:|(scp|sftp|rsync)://")
 
 
 # Variables that name a scratch or home folder by convention, when the line does not set them itself.
+KNOWN_FOLDERS = frozenset({"HOME", "TMPDIR", "CLAUDE_JOB_DIR"})
 KNOWN_FOLDER = re.compile(r"\$\{?(HOME|TMPDIR|CLAUDE_JOB_DIR)\}?(?=/|$)")
 
 
@@ -217,7 +221,12 @@ def _copy_reads(rest: str) -> bool:
     r"""Whether a \copy only prints: its one target is stdout, outside any quotes."""
     bare = re.sub(r"'[^']*'|\"[^\"]*\"", " q ", rest)
     words = re.findall(r"\w+", bare.lower())
-    return COPY_OUT.fullmatch(bare) is not None and words.count("to") == 1 and "program" not in words
+    return (
+        COPY_OUT.fullmatch(bare) is not None
+        and words.count("to") == 1
+        and "program" not in words
+        and not (SQL_WRITES.search(bare) or EXPANSION.search(rest))
+    )
 
 
 def _client_command_writes(name: str, rest: str) -> bool:
@@ -234,16 +243,27 @@ def _sql_writes(text: str, psql: bool) -> bool:
     if psql and text.lstrip().startswith("\\") and "\n" not in text.strip():
         return False  # psql reads the whole argument as that command; mysql goes on to the SQL after it
     text = re.sub(r"^\s*\\[A-Za-z]+", " ", text)
-    if not SQL_UNSURE.search(text):
+    unsure = SQL_UNSURE.search(text) is not None
+    if not unsure:
         text = SQL_NOISE.sub(" ", text)
     if SQL_WRITES.search(text) or EXPANSION.search(text):
         return True
     text = re.sub(r"\bstart\s+transaction\b", "begin", text, flags=re.IGNORECASE)
     # A statement that starts with no known read is a write: VACUUM, REINDEX, RESET MASTER, START REPLICA.
-    first = [
-        match.group(1).lower() for part in re.split(r";|\\[A-Za-z]+", text) if (match := re.match(r"[\s(]*(\w+)", part))
-    ]
-    return any(word not in SQL_READS for word in first)
+    for part in re.split(r";|\\[A-Za-z]+", text):
+        first = re.match(r"[\s(]*(\w*)", part)
+        word = first.group(1).lower() if first else ""
+        if word and word not in SQL_READS:
+            return True
+        if not word and unsure and part.strip():
+            return True  # it starts with a comment that could not be taken out
+    return False
+
+
+def _mysql_name(word: str) -> str:
+    """mysql reads --init_command and --loose-init-command as --init-command."""
+    name, joined, value = word.partition("=")
+    return re.sub(r"^--loose-", "--", name.replace("_", "-")) + joined + value if name.startswith("--") else word
 
 
 def _sql_arguments(words: list[str]) -> list[tuple[str, str]]:
@@ -252,7 +272,8 @@ def _sql_arguments(words: list[str]) -> list[tuple[str, str]]:
         return list(_arguments(words, "cdfFhLopPRTUv", long + " --log-file --record-separator --table-attr", True))
     # A password is only ever attached to -p, so -p takes nothing from the next word.
     long = "--init-command --execute --user --host --port --database --socket --defaults-file --defaults-extra-file"
-    return list(_arguments([word for word in words if not re.fullmatch(r"-p.+", word)], "euhPDS", long, True))
+    words = [_mysql_name(word) for word in words if not re.fullmatch(r"-p.+", word)]
+    return list(_arguments(words, "euhPDS", long, True))
 
 
 def _sql(words: list[str]) -> bool:
@@ -264,7 +285,7 @@ def _sql(words: list[str]) -> bool:
         if psql and option in ("-o", "--output", "-L", "--log-file"):
             if value.lstrip().startswith("|") or system_path(value):
                 return True
-        if not psql and option in ("--pager", "--tee", "--init-command"):
+        if not psql and re.match(r"--(init|pag|tee)", option):
             return True  # a program, a file or a statement of their own
         if option in ("-c", "--command", "-e", "--execute") and _sql_writes(value, psql):
             return True
