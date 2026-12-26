@@ -33,6 +33,7 @@ A command after `\;` in a `find` was not judged, so `find … -exec echo {} \; -
 ## Not seen
 
 - A redirect into a system folder: `echo x > /etc/app.conf`.
+- A copy to a relative path after `cd /etc`.
 - `gh` writes outside the list above, such as `gh secret set` and `gh repo edit`.
 
 ## Effect on a site

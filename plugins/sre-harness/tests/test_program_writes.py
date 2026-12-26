@@ -253,6 +253,44 @@ def test_find_is_judged_past_the_end_of_an_exec(command, changes):
         "install -d /etc/app /tmp/x",
         "adduser -S app",
         "rsync -a --link-dest /srv/old ./a host-a:/srv/new --max-size 10m",
+        # From the review of the second commit.
+        r"mysql -e 'SELECT 1 \G \! touch x'",
+        "mysql -e 'SELECT 1\\G\nsystem touch x'",
+        "mysql -f app < fix.sql",
+        "mysql -c app < fix.sql",
+        "psql -e app < fix.sql",
+        "mysql --pager='sh' -e 'SELECT 1'",
+        "mysql --tee=/etc/x -e 'SELECT 1'",
+        "mysql --init-command='DROP TABLE a' -e 'SELECT 1'",
+        "psql -c \"\\copy a to program 'x to stdout'\"",
+        "psql -c \"\\copy a from '/tmp/to stdout'\"",
+        "psql -c \"\\copy (select 1) to '/etc/x' (a) to stdout\"",
+        "HOME=/etc; cp app.conf $HOME/app.conf",
+        "; ".join(f"test -e {n} && HOME=/x{n}" for n in range(70)) + "; cp app.conf $HOME/app.conf",
+        "HOME=$(pick); cp app.conf $HOME/app.conf",
+        "test -d /x && HOME=$X; cp app.conf ${HOME}/app.conf",
+        "cd /etc; cp app.conf $PWD/app.conf",
+        "curl -D /etc/x http://api-a/x",
+        "curl -sc /etc/x http://api-a/x",
+        "curl --trace-ascii /etc/x http://api-a/x",
+        "curl --stderr /etc/x http://api-a/x",
+        "wget -o /etc/x http://api-a/x",
+        "wget --append-output=/etc/x http://api-a/x",
+        "wget -O /etc/x -O /tmp/x http://api-a/x",
+        "wget -e post_data=x http://api-a/x",
+        "psql -c \"SELECT 1 --'\n; DROP TABLE a; --'\"",
+        "psql -c \"SELECT 1 /* /* */ ' */; DROP TABLE a; --'\"",
+        r"mysql -e '\W DROP TABLE a'",
+        r"mysql -e '\W; VACUUM'",
+        "psql -c '\\d\nDROP TABLE a'",
+        "psql -o '|sh' -c 'SELECT 1'",
+        "psql -o /etc/app.conf -c 'SELECT 1'",
+        "psql --output=/etc/app.conf -c 'SELECT 1'",
+        "psql -L /etc/app.log -c 'SELECT 1'",
+        "sysctl -f /tmp/x.conf",
+        "find /srv -fprint /etc/app.list",
+        "find /srv -exec echo {} \\; -fprintf /etc/app.list '%p'",
+        "D=/etc; find /srv -fls $D/app.list",
         # From the review of the first commit.
         "psql -d app -f fix.sql",
         "psql --file=fix.sql",
@@ -296,6 +334,14 @@ def test_a_change_cannot_hide_behind_quoting_or_a_second_request(command):
     "command",
     [
         "psql --version",
+        "psql -c '\\\\copy (select a from b) to stdout with csv'",
+        "curl -D /tmp/h -c /tmp/jar http://api-a/x",
+        "curl -D - -so /dev/null http://api-a/x",
+        "wget -e robots=off -qO- http://api-a/x",
+        "psql -o /tmp/out -c 'SELECT 1'",
+        r"mysql -e '\W SELECT 1'",
+        "find /srv -fprint /tmp/list",
+        'psql -c "SELECT 1 -- update this later"',
         "psql -l",
         "D=/tmp/x; cp app.conf $D/app.conf",
         "cp /etc/app.conf $HOME/x",
@@ -314,7 +360,7 @@ def test_reads_near_those_changes_still_pass(command):
 
 def test_rules_stay_fast_on_long_arguments():
     started = time.monotonic()
-    for text in ("/*" * 9000, "'" * 19000, "-- " * 6000, "(" * 19000, "\\copy " * 2700):
+    for text in ("/*" * 9000, "\\\\G" * 6000, "'" * 19000, "-- " * 6000, "(" * 19000, "\\copy " * 2700):
         shell_mutations.is_mutation(f'psql -c "{text}"')
     shell_mutations.is_mutation("curl " + "http://a/api/v1/" * 1100 + " -d x")
     shell_mutations.is_mutation("kubectl debug " * 1300 + "'")

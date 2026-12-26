@@ -65,11 +65,11 @@ SCRATCH_FOLDER = re.compile(
 REMOTE = re.compile(r"[^/:]+:|(scp|sftp|rsync)://")
 
 
-# Variables that name a scratch or home folder by convention.
-KNOWN_FOLDER = re.compile(r"\$\{?(HOME|TMPDIR|CLAUDE_JOB_DIR|OLDPWD|PWD)\}?(?=/|$)")
+# Variables that name a scratch or home folder by convention, when the line does not set them itself.
+KNOWN_FOLDER = re.compile(r"\$\{?(HOME|TMPDIR|CLAUDE_JOB_DIR)\}?(?=/|$)")
 
 
-def _system_path(path: str) -> bool:
+def system_path(path: str) -> bool:
     """Whether a destination is in a system folder, or cannot be told from the line."""
     if not path:
         return False
@@ -88,12 +88,12 @@ def _copy(words: list[str]) -> bool:
     operands = [value for option, value in arguments if not option]
     if any(option in ("-d", "--directory") for option, _value in arguments) and words[0].endswith("install"):
         folders = operands  # install -d makes every folder it is given
-    return any(_system_path(path) for path in folders or operands[-1:])
+    return any(system_path(path) for path in folders or operands[-1:])
 
 
 def _scp(words: list[str]) -> bool:
     operands = _operands(words, "cDFiJloPSX")
-    return len(operands) > 1 and (REMOTE.match(operands[-1]) is not None or _system_path(operands[-1]))
+    return len(operands) > 1 and (REMOTE.match(operands[-1]) is not None or system_path(operands[-1]))
 
 
 def _rsync(words: list[str]) -> bool:
@@ -110,7 +110,15 @@ def _rsync(words: list[str]) -> bool:
     if any(option in ("--remove-source-files", "--remove-sent-files") for option, _value in arguments):
         return True
     operands = [value for option, value in arguments if not option]
-    return len(operands) > 1 and (REMOTE.match(operands[-1]) is not None or _system_path(operands[-1]))
+    return len(operands) > 1 and (REMOTE.match(operands[-1]) is not None or system_path(operands[-1]))
+
+
+def find_writes(words: list[str]) -> bool:
+    """find deletes what it matched, or writes its list to a system folder."""
+    lists = ("-fprint", "-fprint0", "-fprintf", "-fls")
+    return "-delete" in words or any(
+        word in lists and system_path(target) for word, target in zip(words, words[1:], strict=False)
+    )
 
 
 # --------------------------------------------------------------------------- web requests
@@ -120,7 +128,12 @@ READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 QUERY_URL = re.compile(
     r"(https?://)?[^/?#]+(/[^?#]*)?/api/v1/(query|query_range|query_exemplars|series|labels)([?#].*)?"
 )
+CURL_FILES = frozenset(
+    "-o --output --output-dir -D --dump-header -c --cookie-jar --trace --trace-ascii --stderr --etag-save --libcurl"
+    " --hsts --alt-svc".split()
+)
 CURL_LONG = (
+    "--trace --trace-ascii --stderr --etag-save --etag-compare --libcurl --hsts --alt-svc "
     "--request --data --data-raw --data-binary --data-ascii --data-urlencode --json --form --form-string --upload-file"
     " --config --header --user --user-agent --output --write-out --max-time --connect-timeout --url --cookie"
     " --cookie-jar --cacert --cert --key --resolve --connect-to --retry --retry-delay --retry-max-time --referer"
@@ -143,7 +156,7 @@ def _curl_request(arguments: list[tuple[str, str]]) -> bool:
     options = {option for option, _value in arguments}
     if options & {"-K", "--config", "-T", "--upload-file", "-Q", "--quote"}:
         return True  # an upload, or a request that is in a file
-    if any(option in ("-o", "--output", "--output-dir") and _system_path(value) for option, value in arguments):
+    if any(option in CURL_FILES and system_path(value) for option, value in arguments):
         return True
     methods = [value for option, value in arguments if option in ("-X", "--request")]
     sends = any(re.fullmatch(r"-d|-F|--data.*|--json|--form.*", option) for option in options)
@@ -154,15 +167,26 @@ def _curl_request(arguments: list[tuple[str, str]]) -> bool:
     return method != "POST" or not urls or not all(QUERY_URL.fullmatch(url) for url in urls)
 
 
+WGET_FILES = frozenset(
+    "-O --output-document -P --directory-prefix -o --output-file -a --append-output --save-cookies --hsts-file"
+    " --warc-file".split()
+)
+
+
 def _wget(words: list[str]) -> bool:
-    long = "--method --post-data --post-file --body-data --body-file --header --output-document --timeout --tries"
-    long += " --user --password --user-agent --directory-prefix"
-    arguments = dict(_arguments(words, "OoaeitTwQPUlARDIX", long, True))
-    if any(_system_path(arguments.get(name, "")) for name in ("-O", "--output-document", "-P", "--directory-prefix")):
-        return True
-    if "--method" in arguments:
-        return arguments["--method"].upper() not in READ_METHODS
-    return bool(arguments.keys() & {"--post-data", "--post-file"})
+    long = "--method --post-data --post-file --body-data --body-file --header --timeout --tries --user --password"
+    long += " --user-agent --execute " + " ".join(sorted(WGET_FILES))
+    methods = []
+    for option, value in _arguments(words, "OoaeitTwQPUlARDIX", long, True):
+        if option in WGET_FILES and system_path(value):
+            return True
+        if option in ("-e", "--execute") and not value.strip().startswith("robots"):
+            return True  # a line of wget's own configuration, which can set any of the options here
+        if option in ("--post-data", "--post-file"):
+            return True
+        if option == "--method":
+            methods.append(value.upper())
+    return any(method not in READ_METHODS for method in methods)
 
 
 # --------------------------------------------------------------------------- databases
@@ -170,7 +194,9 @@ def _wget(words: list[str]) -> bool:
 # Strings and comments, which hold no statement. MySQL and MariaDB run what is in /*! … */ and /*M! … */,
 # and reads '--1' as minus minus 1.
 SQL_NOISE = re.compile(r"'[^']*'|\"[^\"]*\"|--(?=\s|$)[^\n]*|/\*(?!M?!)[^*]{0,2000}\*/")
-SQL_UNSURE = re.compile(r"[\\#]")  # escapes and '#' comments differ between databases, so quotes cannot be trusted
+# Escapes, '#' comments, '--' with no space after it and nested comments differ between databases. Where one of
+# them appears, what is quoted cannot be told, so nothing is taken out.
+SQL_UNSURE = re.compile(r"[\\#]|--(?=\S)|/\*[^*]*/\*")
 SQL_READS = frozenset("select show explain with table values describe desc set begin commit rollback end use".split())
 SQL_WRITES = re.compile(
     r"\b(insert|update|delete|merge|truncate|drop|alter|create|grant|revoke|into|global|persist|persist_only|call"
@@ -179,32 +205,44 @@ SQL_WRITES = re.compile(
     re.IGNORECASE,
 )
 # The clients' own backslash commands: any but these runs a program or a file, loads data or writes a file.
-CLIENT_COMMAND = re.compile(r"\\(?![\\'])([A-Za-z]+|.)([^\n;]*)")
+# What follows is only looked at, not taken, so a second command on the same line is found too.
+CLIENT_COMMAND = re.compile(r"\\(?![\\'])([A-Za-z]+|.)(?=([^\n;]{0,1000}))")
 CLIENT_READS = re.compile(
-    r"d[A-Za-z]*|l|list|z|x|a|t|H|h|\?|G|q|c|connect|conninfo|echo|pset|timing|encoding|sf|sv|r|p"
+    r"d[A-Za-z]*|l|list|z|x|a|t|H|h|\?|G|W|q|c|connect|conninfo|echo|pset|timing|encoding|sf|sv|r|p"
 )
+COPY_OUT = re.compile(r"\s*(\(.*\)|[\w.]+(\s*\([^()]*\))?)\s*\bto\s+p?stdout\b.*", re.IGNORECASE | re.DOTALL)
+
+
+def _copy_reads(rest: str) -> bool:
+    r"""Whether a \copy only prints: its one target is stdout, outside any quotes."""
+    bare = re.sub(r"'[^']*'|\"[^\"]*\"", " q ", rest)
+    words = re.findall(r"\w+", bare.lower())
+    return COPY_OUT.fullmatch(bare) is not None and words.count("to") == 1 and "program" not in words
 
 
 def _client_command_writes(name: str, rest: str) -> bool:
     if name == "g":
         return bool(rest.strip())  # to a file or a program
     if name == "copy":
-        return re.search(r"\bto\s+(stdout|pstdout)\b", rest, re.IGNORECASE) is None
+        return not _copy_reads(rest)
     return CLIENT_READS.fullmatch(name) is None
 
 
-def _sql_writes(text: str) -> bool:
+def _sql_writes(text: str, psql: bool) -> bool:
     if any(_client_command_writes(*match.groups()) for match in CLIENT_COMMAND.finditer(text)):
         return True
-    if text.lstrip().startswith("\\"):
-        return False
+    if psql and text.lstrip().startswith("\\") and "\n" not in text.strip():
+        return False  # psql reads the whole argument as that command; mysql goes on to the SQL after it
+    text = re.sub(r"^\s*\\[A-Za-z]+", " ", text)
     if not SQL_UNSURE.search(text):
         text = SQL_NOISE.sub(" ", text)
     if SQL_WRITES.search(text) or EXPANSION.search(text):
         return True
     text = re.sub(r"\bstart\s+transaction\b", "begin", text, flags=re.IGNORECASE)
     # A statement that starts with no known read is a write: VACUUM, REINDEX, RESET MASTER, START REPLICA.
-    first = [match.group(1).lower() for part in text.split(";") if (match := re.match(r"[\s(]*(\w+)", part))]
+    first = [
+        match.group(1).lower() for part in re.split(r";|\\[A-Za-z]+", text) if (match := re.match(r"[\s(]*(\w+)", part))
+    ]
     return any(word not in SQL_READS for word in first)
 
 
@@ -213,23 +251,37 @@ def _sql_arguments(words: list[str]) -> list[tuple[str, str]]:
         long = "--command --dbname --host --port --username --file --set --variable --output --field-separator --pset"
         return list(_arguments(words, "cdfFhLopPRTUv", long + " --log-file --record-separator --table-attr", True))
     # A password is only ever attached to -p, so -p takes nothing from the next word.
-    long = "--execute --user --host --port --database --socket --defaults-file --defaults-extra-file"
+    long = "--init-command --execute --user --host --port --database --socket --defaults-file --defaults-extra-file"
     return list(_arguments([word for word in words if not re.fullmatch(r"-p.+", word)], "euhPDS", long, True))
 
 
 def _sql(words: list[str]) -> bool:
     arguments = _sql_arguments(words)
-    if words[0].endswith("psql") and any(option in ("-f", "--file") for option, _value in arguments):
-        return True  # the statements are in a file
-    return any(_sql_writes(value) for option, value in arguments if option in ("-c", "--command", "-e", "--execute"))
+    psql = words[0].endswith("psql")
+    for option, value in arguments:
+        if psql and option in ("-f", "--file"):
+            return True  # the statements are in a file
+        if psql and option in ("-o", "--output", "-L", "--log-file"):
+            if value.lstrip().startswith("|") or system_path(value):
+                return True
+        if not psql and option in ("--pager", "--tee", "--init-command"):
+            return True  # a program, a file or a statement of their own
+        if option in ("-c", "--command", "-e", "--execute") and _sql_writes(value, psql):
+            return True
+    return False
+
+
+NO_STDIN = {
+    "psql": frozenset("-c --command -f --file -l --list -V --version --help -?".split()),
+    "mysql": frozenset("-e --execute -V --version --help -?".split()),  # here -f is --force and -c is --comments
+}
+NO_STDIN["mariadb"] = NO_STDIN["mysql"]
 
 
 def sql_from_stdin(words: list[str]) -> bool:
     """A database client given no statement reads them from stdin, where the line may not show them."""
-    if words[0].rsplit("/", 1)[-1] not in ("psql", "mysql", "mariadb"):
-        return False
-    given = {"-c", "--command", "-e", "--execute", "-f", "--file", "-l", "--list", "-V", "--version", "--help", "-?"}
-    return not given & {option for option, _value in _sql_arguments(words)}
+    given = NO_STDIN.get(words[0].rsplit("/", 1)[-1])
+    return given is not None and not given & {option for option, _value in _sql_arguments(words)}
 
 
 # --------------------------------------------------------------------------- hosts
@@ -245,7 +297,7 @@ def _sysctl(words: list[str]) -> bool:
     arguments = list(_arguments(words, "r", "--pattern"))
     # Any start of a long option will do: '--wri' is --write.
     return any(
-        option in ("-w", "-p")
+        option in ("-w", "-p", "-f")
         or (len(option) > 2 and any(name.startswith(option) for name in ("--write", "--load", "--system")))
         or (not option and "=" in value)
         for option, value in arguments
@@ -323,7 +375,7 @@ def kubectl_subcommand_writes(head: list[str]) -> bool:
     operands = _operands(head, "nscv", KUBECTL_OPTIONS)
     if operands[:1] == ["cp"]:
         # Into a pod, or over a system file here. A copy out of a pod only reads it.
-        return len(operands) > 2 and (":" in operands[2] or _system_path(operands[2]))
+        return len(operands) > 2 and (":" in operands[2] or system_path(operands[2]))
     if operands[:1] == ["certificate"]:
         return operands[1:2] in (["approve"], ["deny"])
     return bool(KUBECTL_WRITES.intersection(operands[:1]))

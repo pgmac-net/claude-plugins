@@ -36,6 +36,7 @@ from pathlib import Path
 from program_writes import (
     PROGRAM_WRITES,
     UNPARSED_WRITES,
+    find_writes,
     kubectl_subcommand_writes,
     sql_from_stdin,
     systemctl_subcommand_writes,
@@ -460,12 +461,16 @@ EMBEDDED_VARIABLE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 def _readings(words: list[str], ctx: _Context) -> list[list[str]]:
     """The words with the variables inside them ('$D/app.conf') replaced by each value the line gives them."""
     found = {a or b for word in words for a, b in EMBEDDED_VARIABLE.findall(word)}
-    names = sorted(name for name in found if "$" not in ctx.variables.get(name, "$"))
-    if not names or math.prod(len(ctx.variables[name]) for name in names) > MAX_EXPANSIONS:
-        return [words]  # what is left of a variable counts as unknown
+    names = sorted(found & ctx.variables.keys())
+    if not names:
+        return [words]
+    choices = [ctx.variables[name] or ("$",) for name in names]
+    if math.prod(map(len, choices)) > MAX_EXPANSIONS:
+        choices = [("$",)] * len(names)  # too many to try: all of them unknown
     readings = []
-    for values in itertools.product(*(ctx.variables[name] for name in names)):
-        value_of = dict(zip(names, values, strict=True))
+    for values in itertools.product(*choices):
+        # A value the line sets but does not show ("$") is marked as unknown, whatever the variable is called.
+        value_of = {name: "\x00" if value == "$" else value for name, value in zip(names, values, strict=True)}
         readings.append(
             [EMBEDDED_VARIABLE.sub(lambda m, v=value_of: v.get(m[1] or m[2], m[0]), word) for word in words]
         )
@@ -517,8 +522,8 @@ def _compose(words: list[str], args: list[str], ctx: _Context) -> tuple[list[tup
 
 
 def _find(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool]:
-    """find deletes by itself with -delete, and runs a command with -exec."""
-    hits = [tuple(words)] if "-delete" in words else []
+    """find deletes or writes a file by itself, and runs a command with -exec."""
+    hits = [tuple(words)] if any(map(find_writes, _readings(words, ctx))) else []
     reads_stdin = False
     for payload in _find_payloads(words):
         carried, reads = classify(payload, ctx.inner())
