@@ -77,7 +77,7 @@ uv run scripts/timeline.py export     # markdown, for the review
 uv run scripts/incident.py close      # resolved; the issue stays open for a person to close
 ```
 
-Timeline entry types: `discovery`, `action`, `decision`, `milestone`, `update`, `handover`, `summary`. Each is one comment with a hidden marker line and a line people read. Comments typed by a person are kept as notes. A marker is honoured only from the tracker repository's owner, members and collaborators, or a login listed under `incident.responders`; from anyone else it is kept as a flagged note, so a stranger commenting on a public tracker cannot forge an entry or its time.
+Timeline entry types: `discovery`, `action`, `decision`, `milestone`, `update`, `handover`, `summary`. Each is one comment with a hidden marker line and a line people read. Comments typed by a person are kept as notes. A marker is honoured only from the tracker repository's owner, members and collaborators, or a login listed under `incident.responders`; from anyone else it is kept as a flagged note, so a stranger commenting on a public tracker cannot forge an entry or its time. When the gateway writes as a GitHub App, list the App there with its `[bot]` suffix (`<app name>[bot]`), or its entries are notes too.
 
 **Audit log.** While an incident is open, a hook records every tool call the session attempts and completes: inputs redacted, file content and tool output as size and SHA-256 only, each line chained to the one before. It records nothing outside an incident and never blocks a tool call. Approvals are added explicitly; agents without hooks self-report, and are marked so.
 
