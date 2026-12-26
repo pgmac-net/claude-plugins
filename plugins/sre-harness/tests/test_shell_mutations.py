@@ -213,6 +213,60 @@ class TestGroupedOptions:
         assert not audit.is_mutation(command)
 
 
+# Ways to write each program's options, which must never hide the command after them (homelabia#739).
+OPTION_SPELLINGS = {
+    "docker exec {} app-x": ["-i=false", "-t=false", "-it=true", "-u=root", "-iuroot", "-itu root", "-w /srv", "-we"],
+    "docker compose exec {} app-x": ["-T=false", "-t=false", "-Tu root", "-Turoot", "--index 2", "--index=2"],
+    "nsenter {}": [
+        "-n/proc/1/ns/net",
+        "-m/proc/1/ns/mnt",
+        "-t 1 -n",
+        "-t1 -m",
+        "-at 1",
+        "-t 1 -m -u -i -n -p",
+        "-nnet",
+        "-r/srv/root -w/srv/root",
+        "--target 1 --net=/proc/1/ns/net",
+        "-S 0 -G 0",
+    ],
+    "sudo {}": ["-n", "-nu app", "-nuapp", "-u app -g app", "-Hu app", "--user=app", "--user app", "-n --"],
+    "ls | xargs {}": [
+        "-0",
+        "-r",
+        "-0r",
+        "-n1",
+        "-n 1",
+        "-0n 1",
+        "-I{}",
+        "-0I {}",
+        "-i",
+        "-i{}",
+        "-is",
+        "-l",
+        "-l1",
+        "-P 4",
+    ],
+    "timeout {} 5": ["-k 5", "-k5", "-s KILL", "-sKILL", "--signal=KILL", "--foreground"],
+    "nice {}": ["-n 5", "-n5", "--adjustment=5"],
+    "ionice {}": ["-c 2 -n 7", "-c2 -n7", "-tc 2"],
+    "env {}": ["-i", "-u NAME", "-iu NAME", "-uNAME", "A=1"],
+    "stdbuf {}": ["-oL", "-o L", "-oL -eL"],
+    "flock {} /run/x.lock": ["-n", "-w 5", "-nE 3", "-xw 5"],
+    "watch {}": ["-d", "-n 5", "-n5", "-dn 5", "-d=permanent", "-x"],
+    "ssh {} host-a": ["-T", "-To BatchMode=yes", "-oBatchMode=yes", "-p 22", "-p22", "-tt", "-i /srv/key"],
+}
+
+
+@pytest.mark.parametrize(
+    ("carrier", "options"),
+    [(carrier, options) for carrier, spellings in OPTION_SPELLINGS.items() for options in spellings],
+)
+def test_the_command_after_the_options_is_judged(carrier, options):
+    changes = shell_mutations.changes(f"{carrier.format(options)} umount /mnt/x")
+    assert [hit for _argv, hit in changes] == [("umount", "/mnt/x")]
+    assert not audit.is_mutation(f"{carrier.format(options)} df umount")
+
+
 class TestContainerVerbs:
     @pytest.mark.parametrize("verb", sorted(shell_mutations.DOCKER_VERBS))
     def test_docker(self, verb):
