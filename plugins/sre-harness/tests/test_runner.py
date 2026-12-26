@@ -602,7 +602,10 @@ class TestCommitAfterTheTriageWasCleared:
 
     def test_a_triage_still_held_locally_is_committed_beside_it(self, repo, capsys):
         triage, public = self.promoted(capsys)
+        capsys.readouterr()
         assert self.commit(public) == 0
+        notes = json.loads(capsys.readouterr().out)["notes"]
+        assert any(note.startswith(f"{triage}: WARNING") for note in notes), "the triage's own notes are passed on"
         assert self.git(repo, "show", f"origin/audit/{public}:audit/{triage}.jsonl")
         assert audit_hook.is_closed(triage) and audit_hook.is_closed(public)
 

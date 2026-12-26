@@ -47,12 +47,13 @@ from typing import Any
 
 import audit_hook
 import chart_records
+import committed_logs
 import github_app
 import image_files
+import log_pins
 import redact
 import shell_mutations
 import sre_common
-import timeline
 from sre_common import SiteError, guarded, load_site
 
 KINDS = ("approval", "denial", "decision", "command", "note")
@@ -196,6 +197,29 @@ class _Credit:
         return False
 
 
+def _judged_calls(entries: list[tuple[str, dict[str, Any]]]) -> set[int]:
+    """The record that stands for each captured tool call: its attempt, or its completion where it has none.
+
+    The hook binds a session when its attach call completes, so that call has no attempt. What else it did
+    would otherwise never be looked at (homelabia#732).
+    """
+    waiting: dict[tuple[Any, ...], int] = {}
+    judged = set()
+    for index, (_line, record) in enumerate(entries):
+        event = record.get("event")
+        if event not in ("attempt", "complete"):
+            continue
+        key = (record.get("session"), record.get("tool"), json.dumps(record.get("input"), sort_keys=True))
+        if event == "attempt":
+            waiting[key] = waiting.get(key, 0) + 1
+            judged.add(index)
+        elif waiting.get(key):
+            waiting[key] -= 1
+        else:
+            judged.add(index)
+    return judged
+
+
 def _call_windows(entries: list[tuple[str, dict[str, Any]]]) -> dict[int, list[int]]:
     """For each hook-captured Bash attempt, the self-reported approvals logged before it completed.
 
@@ -243,6 +267,7 @@ def unauthorised_mutations(entries: list[tuple[str, dict[str, Any]]]) -> list[di
         if record.get("event") == "approval" and record.get("via") == "chat" and record.get("tool_use_id")
     }
     windows = _call_windows(entries)
+    judged = _judged_calls(entries)
     claimed: set[int] = set()
     credit = _Credit()
     found = []
@@ -251,12 +276,12 @@ def unauthorised_mutations(entries: list[tuple[str, dict[str, Any]]]) -> list[di
         if index in claimed or (event == "approval" and record.get("via") == "chat"):
             continue
         approved_input = approved_calls.get(record.get("tool_use_id"))
-        if event == "attempt" and approved_input == json.dumps(record.get("input"), sort_keys=True):
+        if index in judged and approved_input == json.dumps(record.get("input"), sort_keys=True):
             continue
         if event == "approval" and record.get("command"):
             credit.add(record)
             continue
-        if record.get("tool") == "Bash" and event == "attempt":
+        if record.get("tool") == "Bash" and index in judged:
             command = str((record.get("input") or {}).get("command", ""))
         elif event == "command":
             command = str(record.get("command", ""))
@@ -313,8 +338,9 @@ def state_dir_access(entries: list[tuple[str, dict[str, Any]]]) -> list[dict[str
     has a reason to touch them during an incident.
     """
     found = []
-    for _line, record in entries:
-        if record.get("event") != "attempt":
+    judged = _judged_calls(entries)
+    for index, (_line, record) in enumerate(entries):
+        if index not in judged:
             continue
         text = json.dumps(record.get("input") or {})
         if STATE_ACCESS.search(text) and not HARNESS_SCRIPT.search(text):
@@ -330,51 +356,6 @@ def leftover_secrets(entries: list[tuple[str, dict[str, Any]]]) -> list[dict[str
         if labels:
             found.append({"line": number, "looks_like": sorted(set(labels))})
     return found
-
-
-def check_anchors(
-    state: dict[str, Any], entries: list[tuple[str, dict[str, Any]]], responders: list[str] | None
-) -> dict[str, Any]:
-    """Compare the log with the head hashes pinned in the incident's timeline comments.
-
-    A log whose first record is a genesis record written after a pin cannot hold the records that pin
-    names: it is a new chain started later (a re-spool after commit, homelabia#281), not a damaged copy
-    of the pinned one. That mismatch is marked 'new_chain' and says so.
-    """
-    mismatches = []
-    checked = 0
-    started = _chain_start(entries)
-    for entry in timeline.fetch(state, responders):
-        pin = entry.get("audit_anchor")
-        if not pin:
-            continue
-        checked += 1
-        count = pin["records"]
-        if count > len(entries):
-            problem = f"timeline pinned {count} records; the log has {len(entries)}"
-        elif hashlib.sha256(entries[count - 1][0].encode()).hexdigest() != pin["head"]:
-            problem = f"record {count} is not the one pinned in the timeline"
-        else:
-            continue
-        if started is not None and started > sre_common.parse_utc(entry["at"]):
-            problem = (
-                f"a new chain started at {sre_common.iso_utc(started)} ({len(entries)} records), after the timeline "
-                f"pinned {count} records at {entry['at']}: this log is not the one that was pinned"
-            )
-            mismatches.append({"at": entry["at"], "problem": problem, "new_chain": True})
-        else:
-            mismatches.append({"at": entry["at"], "problem": problem})
-    return {"anchors_checked": checked, "anchor_mismatches": mismatches}
-
-
-def _chain_start(entries: list[tuple[str, dict[str, Any]]]) -> datetime | None:
-    """When a log's chain began: its first record's time, if that record is a genesis record."""
-    if not entries or entries[0][1].get("prev") != audit_hook.GENESIS:
-        return None
-    try:
-        return sre_common.parse_utc(str(entries[0][1].get("ts")))
-    except ValueError:
-        return None
 
 
 def closed_message(incident_id: str) -> str:
@@ -531,11 +512,12 @@ def cmd_show(_args: argparse.Namespace, state: dict[str, Any], _doc: dict[str, A
     return 0
 
 
-def cmd_verify(args: argparse.Namespace, state: dict[str, Any], doc: dict[str, Any], _root: Path) -> int:
+def cmd_verify(args: argparse.Namespace, state: dict[str, Any], doc: dict[str, Any], site_root: Path) -> int:
     entries = read_log(state["id"])
     result = verify(entries)
     if args.check_anchors:
-        result.update(check_anchors(state, entries, doc["incident"].get("responders")))
+        others = _others_or_none(state["id"], doc, site_root)
+        result.update(log_pins.check_anchors(state, entries, doc["incident"].get("responders"), others))
     print(json.dumps(result, indent=2))
     return 0 if result["chain_intact"] and not result.get("anchor_mismatches") else 1
 
@@ -562,6 +544,18 @@ def audit_checkout(doc: dict[str, Any], site_root: Path) -> Path:
     return Path(local).expanduser()
 
 
+def _others_or_none(incident_id: str, doc: dict[str, Any], site_root: Path) -> list[committed_logs.CommittedLog]:
+    """The incident's committed logs, or none when the audit repository cannot be read: verify still works then."""
+    try:
+        checkout = audit_checkout(doc, site_root)
+        _git(checkout, "fetch", "--quiet", "origin")
+        return committed_logs.at_ref(
+            checkout, committed_logs.default_branch(checkout), Path(doc["audit"]["path"]), incident_id
+        )
+    except SiteError:
+        return []
+
+
 def release_capture(incident_id: str) -> None:
     """Stop capture for this incident. The 'active' marker goes only when no other incident is live."""
     audit_dir = audit_hook.state_dir() / "audit"
@@ -569,8 +563,8 @@ def release_capture(incident_id: str) -> None:
     audit_hook.release_active_marker()
 
 
-def _commit_ready(state: dict[str, Any], doc: dict[str, Any], offline: bool) -> dict[str, Any]:
-    """Verify one incident's log for commit; raise if it must not be committed."""
+def _commit_ready(state: dict[str, Any]) -> dict[str, Any]:
+    """Verify one incident's log for commit; raise if it must not be committed. Its pins come next (log_pins.ready)."""
     incident_id = state["id"]
     entries = read_log(incident_id)
     result = verify(entries)
@@ -584,23 +578,6 @@ def _commit_ready(state: dict[str, Any], doc: dict[str, Any], offline: bool) -> 
             f"{incident_id}: line(s) {lines} of the log still look like they hold a secret; not publishing it. "
             "Run audit.py verify, show the person, and rotate anything real"
         )
-    if not offline:
-        pinned = check_anchors(state, entries, doc["incident"].get("responders"))
-        mismatches = pinned["anchor_mismatches"]
-        if mismatches and all(item.get("new_chain") for item in mismatches):
-            raise SiteError(
-                f"{incident_id}: {mismatches[0]['problem']}. This spool began after the pin, so it is not a damaged "
-                "copy of the pinned log: that log is usually already committed on the audit repository's default "
-                "branch. Not committing this spool. A person can drop it, after that log is checked against "
-                "the pins, with "
-                f"incident.py gc --incident {incident_id} --discard-spool, or reopen with "
-                f"incident.py attach {incident_id} --reopen to continue the committed log"
-            )
-        if mismatches:
-            raise SiteError(
-                f"{incident_id}: the log does not match {len(pinned['anchor_mismatches'])} head hash(es) pinned in "
-                "the timeline; not committing. Run audit.py verify --check-anchors"
-            )
     return result
 
 
@@ -643,12 +620,53 @@ def _check_cleared_triage(state: dict[str, Any], triage: str, checkout: Path, wh
             f"not committing, because {triage}'s log could not be found. Do not attach {triage} to get past this: "
             "that can start capture for it again"
         )
-    lines = [line for line in merged.splitlines() if line.strip()]
-    if len(lines) < count or hashlib.sha256(lines[count - 1]).hexdigest() != head:
+    if committed_logs.find(committed_logs.at_ref(checkout, ref, path.parent, triage), count, head) is None:
         raise SiteError(
             f"{state['id']}: {path} on {ref} does not hold the {count} records, ending at head {head}, that "
             f"{triage} had when it was promoted; not committing"
         )
+
+
+def _placed(
+    state: dict[str, Any], doc: dict[str, Any], checkout: Path, remote_head: str, offline: bool
+) -> tuple[committed_logs.Place, list[str]]:
+    """Check one log's pins and find where it goes: (place, notes for the person who merges it)."""
+    incident_id = state["id"]
+    directory = Path(doc["audit"]["path"])
+    pinned = None
+    if not offline:
+        others = committed_logs.at_ref(checkout, remote_head, directory, incident_id)
+        pinned = log_pins.ready(state, read_log(incident_id), doc, others)
+    place = committed_logs.place(
+        checkout, remote_head, directory, incident_id, pinned and pinned["anchors_checked"] > 0
+    )
+    notes = log_pins.pin_notes(pinned)
+    if place.stem != incident_id:
+        notes.insert(0, f"This is a second log of {incident_id}, kept on another machine than {incident_id}.jsonl.")
+    return place, notes
+
+
+def _open_pull_request(
+    repo: str, place: committed_logs.Place, state: dict[str, Any], result: dict[str, Any], notes: list[str]
+) -> str:
+    body = (
+        f"Audit log for incident {state['id']} ({state.get('url', '')}). "
+        f"{result['records']} records; hash chain intact; head {result['head']}; "
+        f"{len(result['attempts_without_completion'])} attempt(s) without completion; "
+        f"{len(result['unauthorised_mutations'])} mutation(s) with no approval or Tier 2 claim.\n\n"
+    ) + "\n".join(f"- {note}" for note in notes)
+    return sre_common.run_gh(
+        ["pr", "create", "--repo", repo, "--head", place.branch, "--title", f"audit: {place.stem}", "--body", body]
+    ).strip()
+
+
+def _placed_triage(
+    earlier: dict[str, Any], doc: dict[str, Any], checkout: Path, where: tuple[str, bool], notes: list[str]
+) -> dict[str, Any]:
+    """_placed() for the triage a promoted incident began as: its state with its place; its notes join 'notes'."""
+    place, own = _placed(earlier, doc, checkout, *where)
+    notes += [f"{earlier['id']}: {note}" for note in own]
+    return {**earlier, "place": place}
 
 
 def cmd_commit(args: argparse.Namespace, state: dict[str, Any], doc: dict[str, Any], site_root: Path) -> int:
@@ -667,58 +685,44 @@ def cmd_commit(args: argparse.Namespace, state: dict[str, Any], doc: dict[str, A
     # A promoted incident began as an unattended triage: its log is the first part of this one's, and goes with it.
     earlier, cleared = _promoted_triage(state)
     if earlier is not None:
-        _commit_ready(earlier, doc, args.offline)
-    result = _commit_ready(state, doc, args.offline)
+        _commit_ready(earlier)
+    result = _commit_ready(state)
 
     checkout = audit_checkout(doc, site_root)
-    remote_head = (
-        _git(checkout, "rev-parse", "--abbrev-ref", "origin/HEAD") if _has_origin_head(checkout) else "origin/main"
-    )
-    branch = f"audit/{incident_id}"
     _git(checkout, "fetch", "--quiet", "origin")
-    target = Path(doc["audit"]["path"]) / f"{incident_id}.jsonl"
+    remote_head = committed_logs.default_branch(checkout)
+    place, notes = _placed(state, doc, checkout, remote_head, args.offline)
+    if earlier is not None:
+        earlier = _placed_triage(earlier, doc, checkout, (remote_head, args.offline), notes)
+    landed = {"incident": incident_id, "branch": place.branch, "file": str(place.target), "notes": notes}
     if cleared is not None:
-        _check_cleared_triage(state, cleared, checkout, (remote_head, target.parent / f"{cleared}.jsonl"))
+        _check_cleared_triage(state, cleared, checkout, (remote_head, place.target.parent / f"{cleared}.jsonl"))
     spool = audit_hook.spool_path(incident_id).read_bytes()
-    found = _already_committed(args.amend, checkout, (remote_head, branch, target), spool, (state, earlier))
+    found = _already_committed(args.amend, checkout, (remote_head, place.branch, place.target), spool, (state, earlier))
     if found is not None:
         if found["status"] == "pending" and not args.no_pr:
-            found["pull_request"] = _pull_request_or_blank(doc, branch)
-        print(json.dumps({"incident": incident_id, "branch": branch, "file": str(target), **found}))
+            found["pull_request"] = _pull_request_or_blank(doc, place.branch)
+        print(json.dumps({**landed, **found}))
         return 0
-    if _has_local_branch(checkout, branch):
+    if _has_local_branch(checkout, place.branch):
         # Every earlier run leaves its local branch behind; the remote branch, if any, is the record.
-        _git(checkout, "branch", "-D", branch)
-    amend = args.amend and _git_show(checkout, f"origin/{branch}", target) is not None
-    base = f"origin/{branch}" if amend else remote_head
+        _git(checkout, "branch", "-D", place.branch)
+    amend = args.amend and _git_show(checkout, f"origin/{place.branch}", place.target) is not None
+    base = f"origin/{place.branch}" if amend else remote_head
     timezone = (doc.get("incident") or {}).get("timezone") or "UTC"
     repo = doc["repos"][doc["audit"]["repo"]]["repo"]
-    _push_log(checkout, (base, branch, target), (state, earlier), result, (amend, timezone, repo))
+    _push_log(checkout, (base, place.branch, place.target), (state, earlier), result, (amend, timezone, repo))
 
     url = ""
     if amend:
         # The pull request already exists and the push has happened: its link is only a courtesy.
-        url = "" if args.no_pr else _pull_request_or_blank(doc, branch)
+        url = "" if args.no_pr else _pull_request_or_blank(doc, place.branch)
     elif not args.no_pr:
-        url = sre_common.run_gh(
-            [
-                "pr", "create", "--repo", doc["repos"][doc["audit"]["repo"]]["repo"], "--head", branch,
-                "--title", f"audit: {incident_id}",
-                "--body", f"Audit log for incident {incident_id} ({state.get('url', '')}). "
-                f"{result['records']} records; hash chain intact; head {result['head']}; "
-                f"{len(result['attempts_without_completion'])} attempt(s) without completion; "
-                f"{len(result['unauthorised_mutations'])} mutation(s) with no approval or Tier 2 claim.",
-            ]
-        ).strip()  # fmt: skip
+        url = _open_pull_request(repo, place, state, result, notes)
     if earlier is not None:
         release_capture(earlier["id"])
     release_capture(incident_id)
-    status = "amended" if amend else "committed"
-    print(
-        json.dumps(
-            {"incident": incident_id, "branch": branch, "file": str(target), "pull_request": url, "status": status}
-        )
-    )
+    print(json.dumps({**landed, "pull_request": url, "status": "amended" if amend else "committed"}))
     return 0
 
 
@@ -748,14 +752,16 @@ def _push_log(
             _git(tree, "add", str(target))
             images = _add_images(tree, target, state["id"])
             charts = _add_charts(tree, target, state["id"], timezone)
-            message = f"audit: {state['id']} ({result['records']} records{', amended' if amend else ''})"
+            message = (
+                f"audit: {committed_logs.stem(target)} ({result['records']} records{', amended' if amend else ''})"
+            )
             message += f"\n\nhead: {result['head']}"
             if images:
                 message += f"\nimages shown in chat: {images} (beside the log, named by sha256)"
             if charts:
-                message += f"\ncharts page: {charts} image(s) in {state['id']}.charts.md"
+                message += f"\ncharts page: {charts} image(s) in {committed_logs.stem(target)}.charts.md"
             if earlier is not None:
-                before = target.parent / f"{earlier['id']}.jsonl"
+                before = earlier["place"].target
                 shutil.copyfile(audit_hook.spool_path(earlier["id"]), tree / before)
                 _git(tree, "add", str(before))
                 _add_images(tree, before, earlier["id"])
@@ -812,7 +818,7 @@ def _add_images(tree: Path, target: Path, incident_id: str) -> int:
     source = image_files.incident_images_dir(incident_id)
     if not source.is_dir() or source.is_symlink():
         return 0
-    folder = target.parent / f"{incident_id}.images"
+    folder = target.parent / f"{committed_logs.stem(target)}.images"
     count = 0
     for path in sorted(source.iterdir()):
         data = image_files.named_by_content(path)
@@ -833,7 +839,7 @@ def _add_charts(tree: Path, target: Path, incident_id: str, timezone: str) -> in
     rendered again on every commit, --amend included: it is derived from the records, not a record itself.
     Returns how many images the page lists; 0 when there is no page.
     """
-    folder = target.parent / f"{incident_id}.images"
+    folder = target.parent / f"{committed_logs.stem(target)}.images"
     for path in chart_records.kept_charts(incident_id).values():
         data = image_files.named_by_content(path)
         if data is None or (tree / folder / path.name).exists():
@@ -842,10 +848,10 @@ def _add_charts(tree: Path, target: Path, incident_id: str, timezone: str) -> in
         (tree / folder / path.name).write_bytes(data)
         _git(tree, "add", str(folder / path.name))
     found = chart_records.entries(incident_id)
-    page = chart_records.render_page(incident_id, timezone)
+    page = chart_records.render_page(incident_id, timezone, committed_logs.stem(target))
     if page is None:
         return 0
-    name = target.parent / f"{incident_id}.charts.md"
+    name = target.parent / f"{committed_logs.stem(target)}.charts.md"
     (tree / name).write_text(page, encoding="utf-8")
     _git(tree, "add", str(name))
     return len(found)
@@ -925,14 +931,6 @@ def _git_show(cwd: Path, ref: str, path: Path) -> bytes | None:
 def _has_local_branch(checkout: Path, branch: str) -> bool:
     try:
         _git(checkout, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
-    except SiteError:
-        return False
-    return True
-
-
-def _has_origin_head(checkout: Path) -> bool:
-    try:
-        _git(checkout, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD")
     except SiteError:
         return False
     return True

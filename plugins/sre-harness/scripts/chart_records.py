@@ -409,8 +409,11 @@ def _entry(number: int, record: dict[str, Any], incident_id: str, timezone: str)
     return lines
 
 
-def render_page(incident_id: str, timezone: str = "UTC") -> str | None:
-    """The charts page of an incident, or None when it has no charts or shared images."""
+def render_page(incident_id: str, timezone: str = "UTC", stem: str | None = None) -> str | None:
+    """The charts page of an incident, or None when it has no charts or shared images.
+
+    'stem' names the images folder it links to, when that is not the incident id (a second log, ADR 0045).
+    """
     found = entries(incident_id)
     if not found:
         return None
@@ -428,5 +431,5 @@ def render_page(incident_id: str, timezone: str = "UTC") -> str | None:
         "",
     ]
     for number, record in enumerate(found, start=1):
-        lines += _entry(number, record, incident_id, timezone)
+        lines += _entry(number, record, stem or incident_id, timezone)
     return "\n".join(lines).rstrip() + "\n"

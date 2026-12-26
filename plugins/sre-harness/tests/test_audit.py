@@ -13,6 +13,7 @@ from pathlib import Path
 
 import audit
 import audit_hook
+import log_pins
 import pytest
 import redact
 import sre_common
@@ -560,7 +561,7 @@ class TestAuditCli:  # pylint: disable=too-many-public-methods
         path.unlink()
         audit_hook.append("catalog-5", {"v": 1, "ts": "2026-11-21T00:00:00Z", "incident": "catalog-5", "event": "x"})
         pinned = [{"type": "action", "at": "2026-11-20T00:00:00Z", "audit_anchor": {"records": 53, "head": "a" * 64}}]
-        monkeypatch.setattr(audit.timeline, "fetch", lambda _state, _responders=None: pinned)
+        monkeypatch.setattr(timeline, "fetch", lambda _state, _responders=None: pinned)
         assert audit.main(["commit", "--no-pr"]) == 2
         err = capsys.readouterr().err
         assert "a new chain started at 2026-11-21T00:00:00Z (1 records)" in err
@@ -571,7 +572,7 @@ class TestAuditCli:  # pylint: disable=too-many-public-methods
     def test_a_damaged_log_keeps_the_plain_mismatch_wording(self, monkeypatch, capsys):
         first_ts = log("catalog-5")[0]["ts"]
         pinned = [{"type": "action", "at": first_ts, "audit_anchor": {"records": 1, "head": "a" * 64}}]
-        monkeypatch.setattr(audit.timeline, "fetch", lambda _state, _responders=None: pinned)
+        monkeypatch.setattr(timeline, "fetch", lambda _state, _responders=None: pinned)
         assert audit.main(["commit", "--no-pr"]) == 2
         err = capsys.readouterr().err
         assert "does not match 1 head hash(es)" in err and "new chain" not in err
@@ -668,11 +669,13 @@ class TestHardening:
         count, head = audit_hook.head("incidents-7")
         pinned_at = audit.read_log("incidents-7")[-1][1]["ts"]
         pinned = [{"type": "action", "at": pinned_at, "audit_anchor": {"records": count, "head": head}}]
-        monkeypatch.setattr(audit.timeline, "fetch", lambda _state, _responders=None: pinned)
+        monkeypatch.setattr(timeline, "fetch", lambda _state, _responders=None: pinned)
         state_doc = {"id": "incidents-7"}
-        assert audit.check_anchors(state_doc, audit.read_log("incidents-7"), None) == {
+        assert log_pins.check_anchors(state_doc, audit.read_log("incidents-7"), None) == {
             "anchors_checked": 1,
+            "anchors_by_name": 0,
             "anchor_mismatches": [],
+            "other_logs": {},
         }
         # Rewrite the whole log without the deletion, recomputing the chain so it looks intact.
         path = audit_hook.spool_path("incidents-7")
@@ -681,7 +684,7 @@ class TestHardening:
         audit_hook.handle(call("PreToolUse", tool_input={"command": "ls"}))
         entries = audit.read_log("incidents-7")
         assert audit.verify(entries)["chain_intact"] is True
-        problems = audit.check_anchors(state_doc, entries, None)["anchor_mismatches"]
+        problems = log_pins.check_anchors(state_doc, entries, None)["anchor_mismatches"]
         assert len(problems) == 1 and "not the one pinned" in problems[0]["problem"]
 
     def test_timeline_marker_carries_and_parses_the_anchor(self):

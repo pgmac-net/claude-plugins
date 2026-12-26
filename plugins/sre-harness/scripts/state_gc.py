@@ -36,6 +36,8 @@ from typing import Any
 
 import audit
 import audit_hook
+import committed_logs
+import log_pins
 import sre_common
 from sre_common import INCIDENT_ID, SiteError
 
@@ -138,29 +140,53 @@ def preserved(incident_id: str, doc: dict[str, Any], site_root: Path, fetched: s
     ref = default_ref(checkout)
     if ref is None:
         return "the audit repository has no fetched default branch to compare with"
-    path = f"{doc['audit']['path']}/{incident_id}.jsonl"
-    code, remote = _git_bytes(checkout, "show", f"{ref}:{path}")
-    if code != 0:
-        branch = ref.removeprefix("refs/remotes/")
+    directory = Path(doc["audit"]["path"])
+    branch = ref.removeprefix("refs/remotes/")
+    logs = committed_logs.at_ref(checkout, ref, directory, incident_id)
+    spool = audit_hook.spool_path(incident_id).read_bytes()
+    if any(log.data == spool for log in logs):
+        return None
+    if not logs:
+        path = directory / f"{incident_id}.jsonl"
         return f"{path} is not on {branch} yet: the audit pull request has not merged, or has not been fetched"
-    if remote != audit_hook.spool_path(incident_id).read_bytes():
-        return f"{path} on {ref.removeprefix('refs/remotes/')} differs from the local spool"
-    return None
+    same = committed_logs.by_id(logs, committed_logs.id_of(spool))
+    if same is None:
+        # Another machine's log merged first; this one is a second log with a file of its own (ADR 0045).
+        return (
+            f"{logs[0].path} on {branch} differs from the local spool: it is another log, and this one is not there yet"
+        )
+    return f"{same.path} on {branch} differs from the local spool"
 
 
-def merged_log(incident_id: str, doc: dict[str, Any], site_root: Path, fetch: bool = True) -> tuple[bytes | None, str]:
-    """(bytes of the incident's log on the audit repository's default branch or None, branch name or reason)."""
+def merged_logs(
+    incident_id: str, doc: dict[str, Any], site_root: Path, fetch: bool = True
+) -> tuple[list[committed_logs.CommittedLog], str]:
+    """(the incident's logs on the audit repository's default branch, branch name or why there are none)."""
     try:
         checkout = audit.audit_checkout(doc, site_root)
     except SiteError as exc:
-        return None, str(exc)
+        return [], str(exc)
     if fetch:
         _git_bytes(checkout, "fetch", "--quiet", "origin")
     ref = default_ref(checkout)
     if ref is None:
-        return None, "the audit repository has no fetched default branch to compare with"
-    code, data = _git_bytes(checkout, "show", f"{ref}:{doc['audit']['path']}/{incident_id}.jsonl")
-    return (data if code == 0 else None), ref.removeprefix("refs/remotes/")
+        return [], "the audit repository has no fetched default branch to compare with"
+    logs = committed_logs.at_ref(checkout, ref, Path(doc["audit"]["path"]), incident_id)
+    return logs, ref.removeprefix("refs/remotes/")
+
+
+def merged_log(incident_id: str, doc: dict[str, Any], site_root: Path, fetch: bool = True) -> tuple[bytes | None, str]:
+    """(bytes of this machine's merged log or None, branch name or reason).
+
+    Of several logs it is the one this machine's tombstone names, by record count and head. With no
+    tombstone, or one that names none of them, it is the first committed.
+    """
+    logs, where = merged_logs(incident_id, doc, site_root, fetch)
+    if not logs:
+        return None, where
+    kept = _read_json(audit_hook.retired_path(incident_id))
+    own = committed_logs.find(logs, int(kept.get("records") or 0), str(kept.get("head") or ""))
+    return (own or logs[0]).data, where
 
 
 def retire(incident_id: str, log: bytes, how: str) -> None:
@@ -359,15 +385,31 @@ def dropped(spool: bytes, merged: bytes) -> list[dict[str, Any]]:
     return [_summary(line) for line in extra.decode("utf-8", errors="replace").splitlines() if line.strip()]
 
 
-def merged_blocker(incident_id: str, doc: dict[str, Any], merged: bytes) -> str | None:
-    """Why the merged log cannot be trusted as the record, or None: chain intact and every timeline pin matches."""
+def merged_blocker(
+    incident_id: str, doc: dict[str, Any], merged: bytes, spool: bytes, logs: list[committed_logs.CommittedLog]
+) -> str | None:
+    """Why the spool may not be dropped, or None.
+
+    The merged log's chain must be intact and match its timeline pins. A spool the timeline has pinned is not
+    a leftover but another machine's log of the incident, with a record nothing else holds: commit it (ADR 0045).
+    """
     entries = [(line, json.loads(line)) for line in merged.decode("utf-8").splitlines() if line.strip()]
     if not audit.verify(entries)["chain_intact"]:
         return "the merged log's hash chain is broken; keep the spool and investigate"
     repo, number = sre_common.split_incident_id(incident_id, doc)
-    anchors = audit.check_anchors(
-        {"id": incident_id, "repo": repo, "number": number}, entries, doc["incident"].get("responders")
-    )
+    issue = {"id": incident_id, "repo": repo, "number": number}
+    responders = doc["incident"].get("responders")
+    if committed_logs.by_id(logs, committed_logs.id_of(spool)) is None:
+        own = [(line, json.loads(line)) for line in spool.decode("utf-8").splitlines() if line.strip()]
+        pinned = log_pins.check_anchors(issue, own, responders, logs)
+        # A pin that names this spool counts even where it no longer matches: a damaged record is not a leftover.
+        held = max(pinned["anchors_by_name"], pinned["anchors_checked"] - len(pinned["anchor_mismatches"]))
+        if held:
+            return (
+                f"the timeline has pinned {held} of its entries to this spool, so it is a second log of the incident, "
+                f"not a leftover: commit it with audit.py commit --incident {incident_id}"
+            )
+    anchors = log_pins.check_anchors(issue, entries, responders, logs)
     if anchors["anchor_mismatches"]:
         problems = "; ".join(item["problem"] for item in anchors["anchor_mismatches"])
         return f"the merged log does not match the timeline's pinned hashes ({problems})"
@@ -393,12 +435,15 @@ def discard_spool(
     if not spool_file.is_file():
         result["reason"] = "there is no local spool to discard"
         return result
-    merged, where = merged_log(incident_id, doc, site_root, policy.fetch)
+    logs, where = merged_logs(incident_id, doc, site_root, policy.fetch)
+    # The merged log this spool continues, if any: pins past its end name records only the spool holds.
+    same = committed_logs.by_id(logs, committed_logs.id_of(spool_file.read_bytes()))
+    merged = same.data if same else merged_log(incident_id, doc, site_root, fetch=False)[0]
     if merged is None:
         result["reason"] = f"the committed log is not on the audit repository's default branch ({where}); keep it"
         return result
     try:
-        blocker = merged_blocker(incident_id, doc, merged)
+        blocker = merged_blocker(incident_id, doc, merged, spool_file.read_bytes(), logs)
     except (SiteError, ValueError) as exc:
         blocker = f"could not check the merged log: {exc}"
     if blocker:

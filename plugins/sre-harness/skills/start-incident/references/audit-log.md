@@ -68,11 +68,15 @@ uv run <plugin root>/scripts/audit.py commit --incident <incident id>
 
 `incident.py close` and `dismiss` print the **close-out** steps still to do, worked out from the real state: commit the log, a person merges its pull request, a person closes the tracking issue, then `incident.py gc --apply`. Follow that list.
 
-It verifies the chain, compares the log with the hashes pinned in the timeline, scans it once more for anything secret-shaped, copies the log to the site's private audit location on a branch `audit/<incident id>`, pushes, opens a pull request, and stops capture. It uses a temporary worktree and leaves the checkout as it found it. It refuses to commit a broken chain, a log that does not match its pinned hashes, or a log with a leftover secret. Report any of those to the person; do not work around them, and do not edit the log to make the check pass.
+It verifies the chain, compares the log with the hashes pinned in the timeline, scans it once more for anything secret-shaped, copies the log to the site's private audit location on a branch `audit/<incident id>` (a second log's branch adds its log id), pushes, opens a pull request, and stops capture. It uses a temporary worktree and leaves the checkout as it found it. It refuses to commit a broken chain, a log that does not match its pinned hashes, or a log with a leftover secret. Report any of those to the person; do not work around them, and do not edit the log to make the check pass.
 
 Running it again is safe. If the same log is already on the default branch it says `preserved`; if it is on the audit branch waiting for its pull request it says `pending`; either way it exits 0 and makes sure capture has stopped. If the log has changed since it was pushed, it refuses rather than overwrite an audit record; `--amend` pushes the new log to the same branch as a new commit, and is for a person to decide.
 
 A log already on the default branch is only ever **extended**: the spool must start with exactly the merged bytes (a reopened incident's continuation), or commit refuses with `not overwriting an audit record`. `--offline` does not skip this. When the spool's chain began after a pin in the timeline, the refusal says `a new chain started at <ts> … after the timeline pinned <n> records`: that is a spool started after the log was committed, not lost or tampered records. See "Afterwards: local state" for what to do with it.
+
+**An incident worked from two machines has two logs** (ADR 0045), for example the gateway's and a laptop's. Run `audit.py commit` on each machine, in any order. The first committed is `<incident id>.jsonl`; a later one is `<incident id>.<log id>.jsonl`, on its own branch with its own pull request. Each timeline entry names the log it pins, so only a log's own pins can refuse it. The `notes` in the output, repeated in the pull request, say how many pins were compared. Pass on any `WARNING`: no pin names this log, or a pin names a log that is not committed yet. `--offline` cannot commit a second log.
+
+Attach in a call of its own, and record the approval before the change. Capture starts when the attach call completes, so an approval cannot come before a change made in that same call, and `verify` reports it.
 
 `audit.py commit` refuses an incident that is not resolved, because committing stops capture and the gateway then refuses every approval for that incident. Run `incident.py close --incident <id>` first. `--unresolved` overrides this and is for a person to decide.
 
@@ -86,7 +90,7 @@ Scripts called without `--incident` act on the machine's *current* incident, the
 
 `incident.py attach` to an incident that is already known keeps its local state and only refreshes what the issue says. A resolved incident stays resolved; `attach --reopen` reopens it and records that as a timeline decision. With no local state (cleared by `gc`, or another machine), an issue body whose Phase is `Resolved` is attached as resolved, with the resolved time taken from the body's `Resolved:` line. If its audit log is already committed, no capture starts: the output has `"bind": null` and no `active` marker is written. That holds after `gc` too: a resolved incident with no local state whose log is on the audit repository's default branch is retired on attach.
 
-`attach --reopen` of a committed or retired incident continues its log: if `gc` already removed the spool, it is restored byte for byte from the audit repository's default branch, then a `reopened` record is added that names the committed length and head. A later `audit.py commit` appends to the merged log. If the committed log cannot be read, or a stray spool started after the commit is in the way, reopen refuses.
+`attach --reopen` of a committed or retired incident continues its log: if `gc` already removed the spool, it is restored byte for byte from the audit repository's default branch (this machine's own log, if there are several), then a `reopened` record is added that names the committed length and head. A later `audit.py commit` appends to the merged log. If the committed log cannot be read, or a stray spool started after the commit is in the way, reopen refuses.
 
 ## Afterwards: local state
 
@@ -101,7 +105,7 @@ uv run <plugin root>/scripts/incident.py gc --incident <id> --discard-spool     
 uv run <plugin root>/scripts/incident.py gc --incident <id> --discard-spool --apply
 ```
 
-It needs exactly one `--incident`, a resolved incident, and the committed log on the audit repository's default branch with an intact chain that matches every hash pinned in the timeline. It retires the incident and deletes its local state; the merged log is never touched. It is refused from chat. If the dropped records matter (real approvals), reopen instead and record them again in the continued log.
+It needs exactly one `--incident`, a resolved incident, and the committed log on the audit repository's default branch with an intact chain that matches every hash pinned in the timeline. It refuses a log the timeline has pinned: that is another machine's log of the incident, to be committed. It retires the incident and deletes its local state; the merged log is never touched. It is refused from chat. If the dropped records matter (real approvals), reopen instead and record them again in the continued log.
 
 ## Limits to state honestly
 
