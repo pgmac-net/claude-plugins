@@ -200,6 +200,37 @@ async def test_neither_a_request_nor_its_copy_has_a_link_preview():
         assert sent["unfurl_links"] is False and sent["unfurl_media"] is False
 
 
+class PrivateClient(RecordingClient):
+    def __init__(self, refuse_blocks=False):
+        super().__init__()
+        self.refuse_blocks = refuse_blocks
+
+    async def chat_postEphemeral(self, **kwargs):  # noqa: N802  pylint: disable=invalid-name
+        self.calls.append(kwargs)
+        if self.refuse_blocks and "blocks" in kwargs:
+            raise SlackApiError("refused", {"ok": False, "error": "invalid_blocks"})
+
+
+async def test_a_private_reply_is_formatted_and_cannot_mention():
+    chat = adapter()
+    chat._client = PrivateClient()  # pylint: disable=protected-access
+    await chat.tell(Place("C1"), "U1", f"**Health** {FORGED} <!here>")
+    (sent,) = chat._client.calls  # pylint: disable=protected-access
+    assert (sent["channel"], sent["user"]) == ("C1", "U1")
+    assert sent["blocks"][0]["type"] == "markdown" and "**Health**" in sent["blocks"][0]["text"]
+    assert sent["text"].startswith("*Health*")
+    for text in (sent["text"], sent["blocks"][0]["text"]):
+        assert "<@" not in text and "<!" not in text
+
+
+async def test_a_private_reply_falls_back_to_text_when_its_block_is_refused():
+    chat = adapter()
+    chat._client = PrivateClient(refuse_blocks=True)  # pylint: disable=protected-access
+    await chat.tell(Place("C1"), "U1", "**Health**")
+    first, second = chat._client.calls  # pylint: disable=protected-access
+    assert "blocks" in first and "blocks" not in second and second["text"] == "*Health*"
+
+
 class ThreadClient(RecordingClient):
     def __init__(self, error):
         super().__init__()

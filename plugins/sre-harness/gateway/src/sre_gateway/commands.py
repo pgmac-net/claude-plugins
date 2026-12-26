@@ -139,6 +139,8 @@ def incident_help(alerts: bool, security: bool) -> str:
         "- `/incident release <id>`: the same as `/sre release`.",
         "- `/incident help`: this.",
         "",
+        "Mentioning the bot in the hub does the same: `status`, `help` and the others above are read as commands, "
+        "and anything else starts an incident.",
         "In a conversation, `status` on its own gives the gateway's view of that conversation.",
         "All but help are for listed responders. To ask without opening an incident: `/sre help`.",
     ]
