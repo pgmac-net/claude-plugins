@@ -767,6 +767,14 @@ def is_mutation(command: str) -> bool:
     return any(unit.hits for unit in found)
 
 
+def changes(command: str) -> list[tuple[tuple[str, ...], tuple[str, ...]]] | None:
+    """The changes a line makes, each as (the command it is in, its own words); None if it cannot be told."""
+    found = None if len(command) > MAX_CLASSIFY else units(command)
+    if found is None:
+        return None if is_mutation(command) else []
+    return [(unit.argv, hit) for unit in found for hit in unit.hits]
+
+
 def approval_call(argv: tuple[str, ...]) -> tuple[bool, str | None]:
     """Whether a simple command records an approval with audit.py, and the command it names if written literally."""
     words = list(argv)
