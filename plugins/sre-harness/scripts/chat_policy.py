@@ -24,7 +24,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-import audit
+import shell_mutations
 
 SCRIPTS = Path(__file__).resolve().parent
 
@@ -337,7 +337,7 @@ def _bash_prefix_problem(prefix: str, wildcard: bool) -> str | None:
             "a rule ending in a wildcard needs at least two words, so it cannot cover a whole program",
         ),
         (
-            audit.is_mutation(prefix),
+            shell_mutations.is_mutation(prefix),
             "the command prefix looks like a mutation; approve it per call, or list it in Tier 2",
         ),
         (
