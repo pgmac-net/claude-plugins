@@ -219,6 +219,8 @@ COPY_OUT = re.compile(r"\s*(\(.*\)|[\w.]+(\s*\([^()]*\))?)\s*\bto\s+p?stdout\b.*
 
 def _copy_reads(rest: str) -> bool:
     r"""Whether a \copy only prints: its one target is stdout, outside any quotes."""
+    if SQL_UNSURE.search(rest) or "/*" in rest:
+        return False  # where a quote ends cannot be told
     bare = re.sub(r"'[^']*'|\"[^\"]*\"", " q ", rest)
     words = re.findall(r"\w+", bare.lower())
     return (
@@ -285,7 +287,7 @@ def _sql(words: list[str]) -> bool:
         if psql and option in ("-o", "--output", "-L", "--log-file"):
             if value.lstrip().startswith("|") or system_path(value):
                 return True
-        if not psql and re.match(r"--(init|pag|tee)", option):
+        if not psql and re.match(r"--(init|pag|te)", option):
             return True  # a program, a file or a statement of their own
         if option in ("-c", "--command", "-e", "--execute") and _sql_writes(value, psql):
             return True

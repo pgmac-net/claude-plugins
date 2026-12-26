@@ -253,6 +253,15 @@ def test_find_is_judged_past_the_end_of_an_exec(command, changes):
         "install -d /etc/app /tmp/x",
         "adduser -S app",
         "rsync -a --link-dest /srv/old ./a host-a:/srv/new --max-size 10m",
+        # homelabia#742
+        "mysql --te=/etc/x -e 'SELECT 1'",
+        "mysql --te /etc/x -e 'SELECT 1'",
+        r"""psql -c "\copy (WITH a AS (SELECT E'\''), b AS (DELETE FROM t RETURNING 'x') TABLE b) to stdout" """,
+        "psql -c \"\\copy (SELECT 1 /* ' */, 2 FROM (DELETE FROM t) /* ' */) to stdout\"",
+        "HOME+=/x bash -c 'cp app.conf $HOME/app.conf'",
+        "HOME[0]=/etc bash -c 'cp app.conf $HOME/app.conf'",
+        "export HOME=/etc OTHER; bash -c 'cp app.conf $HOME/app.conf'",
+        "export HOME; HOME=/etc; bash -c 'cp app.conf $HOME/app.conf'",
         # From the review of the third commit.
         "psql -c '/* x */ VACUUM a --x'",
         "psql -c 'SELECT 1 --x\n; /* x */ VACUUM a'",
@@ -355,6 +364,9 @@ def test_a_change_cannot_hide_behind_quoting_or_a_second_request(command):
     "command",
     [
         "psql --version",
+        "mysql --table -e 'SELECT 1'",
+        "mysql --password=x -e 'SELECT 1'",
+        "psql -c \"\\\\copy (select 'delete', b from c) to stdout\"",
         "psql -c '\\\\copy (select a from b) to stdout with csv'",
         "curl -D /tmp/h -c /tmp/jar http://api-a/x",
         "curl -D - -so /dev/null http://api-a/x",

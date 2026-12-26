@@ -625,6 +625,30 @@ class TestFedShells:
         assert time.monotonic() - started < 5
 
 
+class TestDeclaredVariables:
+    """A declaration may list names with and without a value (homelabia#742)."""
+
+    @pytest.mark.parametrize("keyword", ["export", "declare -x", "typeset", "readonly", "local", "export --"])
+    @pytest.mark.parametrize("names", ["A=stop B", "B A=stop", "A=stop $X", "B A=stop C=x D", 'A=stop "$@"'])
+    def test_the_value_is_followed_whatever_else_is_declared(self, keyword, names):
+        assert shell_mutations.is_mutation(f"{keyword} {names}; systemctl $A web")
+        assert not shell_mutations.is_mutation(f"{keyword} {names.replace('stop', 'status')}; systemctl $A web")
+
+    @pytest.mark.parametrize(
+        ("line", "change"),
+        [
+            ("A=stop; export A B; systemctl $A web", True),
+            ("export A=stop B; export A=status C; systemctl $A web", False),
+            ("test -e x && export A=stop B; systemctl $A web", True),
+            ("A=st; export A+=op B; systemctl $A web", True),
+            # Set for one command only, so not for the next.
+            ("A=stop echo x; systemctl $A web", False),
+        ],
+    )
+    def test_the_last_value_counts(self, line, change):
+        assert shell_mutations.is_mutation(line) == change
+
+
 class TestPairing:
     @staticmethod
     def entries(*records: dict) -> list[tuple[str, dict]]:
