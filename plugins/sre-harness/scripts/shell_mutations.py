@@ -33,6 +33,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from program_writes import (
+    KNOWN_FOLDERS,
+    PROGRAM_WRITES,
+    UNPARSED_WRITES,
+    find_writes,
+    kubectl_subcommand_writes,
+    sql_from_stdin,
+    systemctl_subcommand_writes,
+)
 from shell_feeds import (
     ASSIGNMENT,
     CLOSING,
@@ -82,6 +91,7 @@ MUTATING = tuple(
         r"\btee\b|\bsed\s+(-\S{0,8}i|--in-place)",
         # A pipe into a shell with no script: what it ran is not in the line (homelabia#737).
         r"\|&?\s*(sudo\s+(-\S+\s+){0,5})?(\S{1,40}/)?(ba|z|da|k|a|mk|c|tc)?sh(\s+-\S+){0,5}\s*($|[;&|)\n])",
+        *UNPARSED_WRITES,
     )
 )
 # Where a command can start inside text that is not valid shell: the start, or after an operator or quote.
@@ -214,13 +224,15 @@ def _watch_payload(words: list[str]) -> tuple[str, object]:
     return ("argv", rest) if "-x" in words or "--exec" in words else ("shell", " ".join(rest))
 
 
-def _find_payload(words: list[str]) -> tuple[str, object] | None:
+def _find_payloads(words: list[str]) -> list[list[str]]:
+    """Every command a find runs: it may have several -exec."""
+    payloads = []
     for index, word in enumerate(words):
         if word in ("-exec", "-execdir", "-ok", "-okdir"):
             rest = words[index + 1 :]
             end = next((i for i, w in enumerate(rest) if w in (";", "+")), len(rest))
-            return ("argv", rest[:end])
-    return None
+            payloads.append(rest[:end])
+    return payloads
 
 
 def _env_payload(words: list[str]) -> tuple[str, object]:
@@ -260,7 +272,6 @@ WRAPPERS: dict[str, Callable[[list[str]], tuple[str, object] | None]] = {
     "watch": _watch_payload,
     "ssh": _ssh_payload,
     "su": _su_payload,
-    "find": _find_payload,
 }
 
 
@@ -298,6 +309,15 @@ def _sed(words: list[str]) -> bool:
     )
 
 
+SYSTEMCTL_VERBS = frozenset(
+    "start stop restart reload enable disable kill mask unmask reboot poweroff halt shutdown isolate".split()
+)
+
+
+def _systemctl(words: list[str]) -> bool:
+    return _has_verb(words[1:], SYSTEMCTL_VERBS) or systemctl_subcommand_writes(words)
+
+
 def _terraform(words: list[str]) -> bool:
     if _has_verb(words[1:], frozenset("apply destroy import taint untaint".split())):
         return True
@@ -319,9 +339,7 @@ def _ip(words: list[str]) -> bool:
 
 RULES: dict[str, Callable[[list[str]], bool]] = {
     "helm": _verbs("install upgrade uninstall rollback delete"),
-    "systemctl": _verbs(
-        "start stop restart reload enable disable kill mask unmask reboot poweroff halt shutdown isolate"
-    ),
+    "systemctl": _systemctl,
     "service": lambda words: len(words) > 2 and words[2] in ("start", "stop", "restart", "reload"),
     "crictl": _verbs("rm rmp rmi stop stopp kill"),
     "ctr": _verbs("rm rmp rmi stop stopp kill"),
@@ -423,8 +441,12 @@ class _Context:
         return _Context(self.depth + 1, self.variables, self.speculative if speculative is None else speculative)
 
     def fresh(self, speculative: bool | None = None) -> _Context:
-        """For a new shell (ssh's remote side, sh -c, a heredoc fed to a shell): no variables carried over."""
-        return _Context(self.depth + 1, {}, self.speculative if speculative is None else speculative)
+        """For a new shell (ssh's remote side, sh -c, a heredoc fed to a shell): no variables carried over.
+
+        A folder such as HOME that the line has set may be exported, so there it is unknown.
+        """
+        unknown = {name: ("$",) for name in KNOWN_FOLDERS & self.variables.keys()}
+        return _Context(self.depth + 1, unknown, self.speculative if speculative is None else speculative)
 
 
 def _payload_hits(payload: tuple[str, object], ctx: _Context) -> tuple[list[tuple[str, ...]], bool]:
@@ -438,11 +460,33 @@ def _payload_hits(payload: tuple[str, object], ctx: _Context) -> tuple[list[tupl
     return classify(list(value), ctx.inner())  # type: ignore[arg-type]
 
 
+EMBEDDED_VARIABLE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
+
+
+def _readings(words: list[str], ctx: _Context) -> list[list[str]]:
+    """The words with the variables inside them ('$D/app.conf') replaced by each value the line gives them."""
+    found = {a or b for word in words for a, b in EMBEDDED_VARIABLE.findall(word)}
+    names = sorted(found & ctx.variables.keys())
+    if not names:
+        return [words]
+    choices = [ctx.variables[name] or ("$",) for name in names]
+    if math.prod(map(len, choices)) > MAX_EXPANSIONS:
+        choices = [("$",)] * len(names)  # too many to try: all of them unknown
+    readings = []
+    for values in itertools.product(*choices):
+        # A value the line sets but does not show ("$") is marked as unknown, whatever the variable is called.
+        value_of = {name: "\x00" if value == "$" else value for name, value in zip(names, values, strict=True)}
+        readings.append(
+            [EMBEDDED_VARIABLE.sub(lambda m, v=value_of: v.get(m[1] or m[2], m[0]), word) for word in words]
+        )
+    return readings
+
+
 def _kubectl(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool]:
     head, tail = (words[: words.index("--")], words[words.index("--") + 1 :]) if "--" in words else (words, [])
     hits: list[tuple[str, ...]] = []
     rollout = "rollout" in head and _has_verb(head, frozenset({"restart", "undo", "pause", "resume"}))
-    if _has_verb(head[1:], KUBECTL_VERBS) or rollout:
+    if _has_verb(head[1:], KUBECTL_VERBS) or rollout or any(map(kubectl_subcommand_writes, _readings(head, ctx))):
         hits.append(tuple(words))
     if "exec" in head and not tail:
         # The old form has no '--': 'kubectl exec -i pod sh'.
@@ -480,6 +524,21 @@ def _compose(words: list[str], args: list[str], ctx: _Context) -> tuple[list[tup
         if hits:
             return hits, reads_stdin
     return ([tuple(words)] if _has_verb(args, COMPOSE_VERBS) else []), reads_stdin
+
+
+def _find(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool]:
+    """find deletes or writes a file by itself, and runs a command with -exec."""
+    hits = [tuple(words)] if any(map(find_writes, _readings(words, ctx))) else []
+    reads_stdin = False
+    for payload in _find_payloads(words):
+        carried, reads = classify(payload, ctx.inner())
+        hits += carried
+        reads_stdin = reads_stdin or reads
+    return hits, reads_stdin
+
+
+# Programs that change a system themselves and also run a command they are given.
+CARRIERS = {"kubectl": _kubectl, "docker": _docker, "find": _find}
 
 
 def _expansions(words: list[str], variables: dict[str, tuple[str, ...]]) -> list[list[str]] | None:
@@ -525,7 +584,9 @@ def classify(
     ctx = ctx or _Context()
     words = list(argv)
     while words and (ASSIGNMENT.match(words[0]) or words[0] in LEADING_KEYWORDS):
-        words.pop(0)  # an assignment's value is data, unless it is run later as a command
+        name = words.pop(0).partition("=")[0]  # its value is data, unless it is run later as a command
+        if name in KNOWN_FOLDERS:
+            ctx = _Context(ctx.depth, {**ctx.variables, name: ("$",)}, ctx.speculative)
     expansions = _expansions(words, ctx.variables)
     if expansions is None:
         return [tuple(words)], False
@@ -556,6 +617,8 @@ def _judge(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool
         return ([] if ctx.speculative else [tuple(words)]), False
     if program in ("microk8s", "busybox") and len(words) > 1:
         words, program = words[1:], words[1]
+    if program.startswith("-"):
+        program = "find"  # the splitter ends a command at '\\;', so this is the rest of a 'find … -exec … \\; -delete'
     if program in ("source", ".") and STDIN_FILES.intersection(words[1:2]):
         return [], True
     payload: tuple[str, object] | None = None
@@ -563,8 +626,8 @@ def _judge(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool
         payload = WRAPPERS[program](words)
     elif program in SHELLS:
         payload = _shell_payload(words)
-    elif program in ("kubectl", "docker"):
-        return (_kubectl if program == "kubectl" else _docker)(words, ctx)
+    elif program in CARRIERS:
+        return CARRIERS[program](words, ctx)
     elif program == "docker-compose":
         return _compose(words, words[1:], ctx)
     else:
@@ -574,7 +637,13 @@ def _judge(words: list[str], ctx: _Context) -> tuple[list[tuple[str, ...]], bool
 
 def _plain(program: str, words: list[str], ctx: _Context) -> list[tuple[str, ...]]:
     """A program that is not a carrier: its own rule, and any argument it could run as a command."""
-    hits = [tuple(words)] if _program_rule(program, words) else []
+    if program in PROGRAM_WRITES:
+        changes = any(PROGRAM_WRITES[program](reading) for reading in _readings(words, ctx))
+        # In text that may be prose ('psql was down'), a client with no statement is just a word.
+        changes = changes or (not ctx.speculative and sql_from_stdin(words))
+    else:
+        changes = _program_rule(program, words)
+    hits = [tuple(words)] if changes else []
     for word in words[1:]:
         # A program may run an argument as a command; prose begins with an ordinary word and is not one.
         if any(char.isspace() for char in word) or SUBSTITUTION.search(word):
@@ -809,8 +878,8 @@ def _remember_assignments(argv: list[str], variables: dict[str, tuple[str, ...]]
     if program and program[0] not in SETS_VARIABLES and program[:2] != ["printf", "-v"]:
         program = []
     for name in program[1:]:
-        if name in variables:
-            variables[name] = tuple(dict.fromkeys((*variables[name], "$")))
+        if name in variables or name in KNOWN_FOLDERS:
+            variables[name] = tuple(dict.fromkeys((*variables.get(name, ()), "$")))
     words = words[1:] if words[:1] and words[0] in DECLARATIONS else words
     names = [word for word in words if ASSIGNMENT.match(word)]
     if not names or len(names) != len([word for word in words if not word.startswith("-")]):
