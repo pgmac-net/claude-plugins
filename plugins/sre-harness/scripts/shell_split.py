@@ -259,29 +259,28 @@ def _finished(segments: list[Segment]) -> list[Segment]:
     return kept
 
 
-def heredoc_substitutions(body: str) -> list[str]:
-    """The commands substituted into an unquoted heredoc body, where quotes are plain text."""
-    found, i = [], 0
+def heredoc_substitutions(body: str) -> tuple[list[str], str]:
+    """The commands substituted into an unquoted heredoc body, where quotes are plain text; and what is left of it."""
+    found, rest, i = [], [], 0
     while i < len(body):
         if body[i] == "\\":
+            rest.append(body[i : i + 2])
             i += 2
             continue
         try:
             if body.startswith("$((", i):
+                rest.append("$((")
                 i += 3
                 continue
-            if body.startswith("$(", i):
-                end = _close(body, i + 1)
-                found.append(body[i + 2 : end])
-                i = end + 1
-                continue
-            if body[i] == "`":
-                end = _backquote_end(body, i)
-                found.append(body[i + 1 : end])
+            if body.startswith("$(", i) or body[i] == "`":
+                start, end = (i + 1, _backquote_end(body, i)) if body[i] == "`" else (i + 2, _close(body, i + 1))
+                found.append(body[start:end])
+                rest.append("x")
                 i = end + 1
                 continue
         except Unparsable:
             found.append(body[i:])  # fail closed: the rest is judged as a command
             break
+        rest.append(body[i])
         i += 1
-    return found
+    return found, "".join(rest)

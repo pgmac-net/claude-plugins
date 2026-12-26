@@ -650,12 +650,15 @@ class _Line:  # pylint: disable=too-few-public-methods,too-many-instance-attribu
         inner = self._substitutions(marks)
         hits, reads_stdin = classify(segment.argv, self.ctx, substituted=bool(marks))
         own = [Unit(tuple(segment.argv), hits)]
-        for heredoc in _heredocs(segment, self.prepared.heredocs):
-            if reads_stdin and ("<<", _passed_on(heredoc)) in (segment.stdin, *segment.overridden):
-                own.extend(_hidden_substitutions(heredoc, self.ctx))  # the rest is judged with the commands it reads
-            else:
-                for text in heredoc_substitutions(heredoc.body):
-                    own.extend(nested_units(text, self.ctx.fresh()))
+        for number, heredoc in _heredocs(segment, self.prepared.heredocs):
+            texts, rest = heredoc_substitutions(heredoc.body)
+            ran = [unit for text in texts for unit in nested_units(text, self.ctx.inner())]
+            if number not in (segment.fed if reads_stdin else segment.fed[-1:]):
+                inner += ran
+                continue
+            # A shell that reads the heredoc, itself or through a pipe, may show the same changes again.
+            inner += self._hidden(heredoc, ran, rest)
+            own += [] if reads_stdin else ran
         # What a segment holds shares its stdin: a substitution, or the body of a function defined on the line.
         reads_stdin = reads_stdin or any(unit.reads_stdin for unit in inner)
         if self.feeds.calls(index):
@@ -677,6 +680,33 @@ class _Line:  # pylint: disable=too-few-public-methods,too-many-instance-attribu
                 shell = tuple(segment.argv)
                 found = [Unit(shell, [shell])] if body is None else nested_units(body, self.ctx.fresh())
                 self.result.extend(found)
+
+    def _hidden(self, heredoc: Heredoc, units_found: list[Unit], rest: str) -> list[Unit]:
+        """Take out the changes substituted into a heredoc that its text, judged as commands, does not show.
+
+        The outer shell runs '$(…)' also where the shell that reads the heredoc sees a comment or quotes.
+        """
+        ran = _hits(units_found)
+        if not ran:
+            return []
+
+        def judged(body: str) -> list[tuple[str, ...]]:
+            text = _passed_on(Heredoc(body, quoted=False))
+            found = _hits(nested_units(self.feeds.body(text) or text.replace(LIVE, ""), self.ctx.fresh()))
+            return [hit for hit in found if hit in ran]
+
+        shown = judged(heredoc.body)
+        missing = len(ran) + len(judged(rest)) - len(shown)
+        hidden = [hit for hit in ran if hit not in shown]
+        hidden += [hit for hit in ran if hit in shown][: max(0, missing - len(hidden))]
+        taken = []
+        for unit in units_found:
+            for hit in list(unit.hits):
+                if hit in hidden:
+                    hidden.remove(hit)
+                    unit.hits.remove(hit)
+                    taken.append(Unit(unit.argv, [hit]))
+        return taken
 
     def _substitutions(self, marks: list[int]) -> list[Unit]:
         """The commands substituted into a segment, which run before it."""
@@ -712,33 +742,14 @@ def _substitution(prepared: Prepared, number: int, line: _Context) -> list[Unit]
     return found
 
 
-def _heredocs(segment: Segment, heredocs: list[Heredoc]) -> list[Heredoc]:
-    """The heredocs of a segment that are not quoted: the shell runs what is substituted into them."""
+def _heredocs(segment: Segment, heredocs: list[Heredoc]) -> list[tuple[int, Heredoc]]:
+    """The heredocs of a segment that are not quoted, by number: the shell runs what is substituted into them."""
     numbers = [int(n) for token in segment.redirects for n in HEREDOC_MARK.findall(token)]
-    return [heredocs[number] for number in numbers if number < len(heredocs) and not heredocs[number].quoted]
+    return [(n, heredocs[n]) for n in numbers if n < len(heredocs) and not heredocs[n].quoted]
 
 
-def _hits(text: str, ctx: _Context) -> list[tuple[str, ...]]:
-    return [hit for unit in nested_units(text, ctx.fresh()) for hit in unit.hits]
-
-
-def _hidden_substitutions(heredoc: Heredoc, ctx: _Context) -> list[Unit]:
-    """The changes substituted into a heredoc that its text, judged as commands, does not show.
-
-    The outer shell runs '$(…)' also where the shell that reads the heredoc sees a comment or quotes.
-    """
-    texts = heredoc_substitutions(heredoc.body)
-    ran = [hit for text in texts for hit in _hits(text, ctx)]
-    if not ran:
-        return []
-    without = heredoc.body
-    for text in texts:
-        without = without.replace(f"$({text})", "x", 1).replace(f"`{text}`", "x", 1)
-    shown = _hits(_passed_on(heredoc).replace(LIVE, ""), ctx)
-    missing = len(ran) + len(_hits(_passed_on(Heredoc(without, quoted=False)).replace(LIVE, ""), ctx)) - len(shown)
-    hidden = [hit for hit in ran if hit not in shown]
-    hidden += [hit for hit in ran if hit in shown][: max(0, missing - len(hidden))]
-    return [Unit(hit, [hit]) for hit in hidden]
+def _hits(units_found: list[Unit]) -> list[tuple[str, ...]]:
+    return [hit for unit in units_found for hit in unit.hits]
 
 
 def _passed_on(heredoc: Heredoc) -> str:
@@ -755,10 +766,11 @@ def _put_heredoc_in_place(segment: Segment, heredocs: list[Heredoc]) -> None:
         mark = HEREDOC_MARK.fullmatch(redirect[1])
         if mark is None or int(mark.group(1)) >= len(heredocs):
             return redirect
+        segment.fed.append(int(mark.group(1)))
         return ("<<", _passed_on(heredocs[int(mark.group(1))]))
 
-    segment.stdin = body(segment.stdin) if segment.stdin else None
     segment.overridden = [body(redirect) for redirect in segment.overridden]
+    segment.stdin = body(segment.stdin) if segment.stdin else None
 
 
 def _drop_repeats(found: list[Unit], sources: list[list[Unit]]) -> None:

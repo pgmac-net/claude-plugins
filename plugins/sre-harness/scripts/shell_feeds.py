@@ -52,7 +52,7 @@ HIDDEN_ESCAPE = re.compile(r"\\[0-7xuUcabefrvE]")
 
 
 @dataclass
-class Segment:
+class Segment:  # pylint: disable=too-many-instance-attributes
     """One simple command: its words, what it redirects to, what redirects its stdin, and the operators before it."""
 
     argv: list[str] = field(default_factory=list)
@@ -60,6 +60,7 @@ class Segment:
     stdin: tuple[str, str] | None = None
     before: list[str] = field(default_factory=list)
     overridden: list[tuple[str, str]] = field(default_factory=list)  # earlier redirects of stdin, which zsh reads too
+    fed: list[int] = field(default_factory=list)  # the numbers of the heredocs on its stdin
     writes_elsewhere: bool = False  # its stdout is redirected
     marked: list[str] = field(default_factory=list)  # argv with LIVE before each '$' the shell expands
 
