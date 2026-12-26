@@ -18,6 +18,12 @@ One function reads options for all these programs, so the first fix covers `ssh`
 
 There is nothing new to run or configure. `verify` may list changes it did not list before.
 
+## Fixed in 0.55.24
+
+Ticket: pgmac-net/homelabia#739 (gateway 0.39.47). 0.55.23 read a value attached to an option as more options, so it lost the command after `nsenter -n/proc/1/ns/net` and `docker exec -i=false app`. Reading a group now stops at the first character that is not a letter or digit, and at an option whose value can only be attached, such as nsenter's `-n`.
+
+A test now runs many spellings of the options of every carrier that uses the shared parser, and checks that the exact command after them is found.
+
 ## Measured on past logs
 
 No verdict changed from 0.55.22 on the 2,574 unique commands in 52 merged logs, or on the 66 in the laptop's incidents#122 log.

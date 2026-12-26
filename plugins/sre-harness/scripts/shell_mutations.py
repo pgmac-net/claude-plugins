@@ -317,7 +317,21 @@ def heredoc_substitutions(body: str) -> list[str]:
 # --------------------------------------------------------------------------- wrappers and carriers
 
 
-def _after_options(words: list[str], takes_value: frozenset[str], skip: int = 0) -> list[str]:
+def _takes_next(word: str, takes_value: frozenset[str], attached_only: str = "") -> bool:
+    """Whether a group of short options ends in one whose value is the next word.
+
+    Reading stops at the first option that takes a value, at one whose value can only be attached,
+    and at anything that is not an option letter: the rest is a value (-i=false, -n/proc/1/ns/net).
+    """
+    for at, letter in enumerate(word[1:], start=1):
+        if letter in attached_only or not letter.isalnum():
+            return False
+        if f"-{letter}" in takes_value:
+            return at == len(word) - 1
+    return False
+
+
+def _after_options(words: list[str], takes_value: frozenset[str], skip: int = 0, attached_only: str = "") -> list[str]:
     """The words after a program's options and its first `skip` operands.
 
     In a group of short options, the first that takes a value ends it: the value is the rest of
@@ -330,12 +344,8 @@ def _after_options(words: list[str], takes_value: frozenset[str], skip: int = 0)
             i += 1
             break
         if word.startswith("-") and len(word) > 1:
-            if word.startswith("--"):
-                takes_next = word in takes_value
-            else:
-                valued = next((at for at, letter in enumerate(word[1:], start=1) if f"-{letter}" in takes_value), 0)
-                takes_next = valued == len(word) - 1
-            i += 2 if takes_next else 1
+            long = word.startswith("--")
+            i += 2 if (word in takes_value if long else _takes_next(word, takes_value, attached_only)) else 1
             continue
         break
     return words[i + skip :]
@@ -416,9 +426,9 @@ def _env_payload(words: list[str]) -> tuple[str, object]:
     return ("argv", _after_options(words, frozenset("-u --unset -C --chdir".split())))
 
 
-def _argv(takes_value: str = "", skip: int = 0) -> Callable[[list[str]], tuple[str, object]]:
+def _argv(takes_value: str = "", skip: int = 0, attached_only: str = "") -> Callable[[list[str]], tuple[str, object]]:
     options = frozenset(takes_value.split())
-    return lambda words: ("argv", _after_options(words, options, skip))
+    return lambda words: ("argv", _after_options(words, options, skip, attached_only))
 
 
 WRAPPERS: dict[str, Callable[[list[str]], tuple[str, object] | None]] = {
@@ -439,8 +449,10 @@ WRAPPERS: dict[str, Callable[[list[str]], tuple[str, object] | None]] = {
     "unbuffer": _argv(),
     "chroot": _argv("--userspec --groups", skip=1),
     "flock": _argv("-w -E --timeout --conflict-exit-code", skip=1),
-    "nsenter": _argv("-t --target -S --setuid -G --setgid"),
-    "xargs": _argv("-I -n -P -L -d -E -s -a --arg-file --max-args --max-procs --max-chars --delimiter"),
+    "nsenter": _argv("-t --target -S --setuid -G --setgid", attached_only="muinpCUTrw"),
+    "xargs": _argv(
+        "-I -n -P -L -d -E -s -a --arg-file --max-args --max-procs --max-chars --delimiter", attached_only="iel"
+    ),
     "watch": _watch_payload,
     "ssh": _ssh_payload,
     "su": _su_payload,
