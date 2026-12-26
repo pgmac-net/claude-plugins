@@ -19,6 +19,8 @@ A failed mint is retried with backoff (30 s up to 5 min), and the previous token
 
 With no token file the shim uses `GH_TOKEN` if one is set, so a site without the App can still run. Scrubbing needs no new code: installation tokens are `ghs_…`, which the redaction patterns already match, so every rotated token is scrubbed by pattern. `/run/sre-github/**` is a denied read in the chat policy, beside `/run/secrets/**`.
 
+A `gh --jq` filter can read `gh`'s environment, and can write the token in a form no pattern matches. The shim refuses a filter that names `env` or `ENV`, for every call (added by homelabia#734).
+
 **Every commit goes through the API, and GitHub signs it.** A local commit pushed with an App token is unsigned: an App cannot hold a signing key. A commit made with GraphQL `createCommitOnBranch` is signed by GitHub as the App and shows Verified. Under the gateway:
 - `audit.py commit` stages the log, images and charts page in its worktree, as before. When `origin` is on GitHub, it creates the branch with the REST API and makes one `createCommitOnBranch` holding every staged file, with `expectedHeadOid` set to the worktree's head. When `origin` is anywhere else, it still commits and pushes.
 - The create-pir skill's Ship step uses `scripts/gh_commit.py`. It commits named files from the working tree onto a branch other than the default, creating the branch from the base when needed. It refuses paths outside the checkout, links, read-only sessions, unattended triage, and, in a security conversation, any repository not listed as private. The classifier counts it as a mutation, so it needs an approval, as `git push` does.

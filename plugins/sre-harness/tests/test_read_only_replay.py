@@ -5,7 +5,8 @@ judge refused the command anyway, and kept only where scrubbing did not change t
 the verdict the judge gave the real command in the real site; `mutates` is what audit.is_mutation said, with
 its one false positive (a grep whose pattern held "rm ") corrected by hand. Every auto-approved entry was
 read by hand before this was recorded. Three globs that passed then ask since homelabia#723,
-and five harness reads, piped or joined by ';', pass. Those were read by hand too.
+and five harness reads, piped or joined by ';', pass. Those were read by hand too,
+as was the one gh read that passes since homelabia#734.
 """
 
 from __future__ import annotations
