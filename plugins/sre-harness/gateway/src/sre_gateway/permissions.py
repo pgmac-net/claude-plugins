@@ -69,7 +69,13 @@ class Permissions:
             # No approval request for a question: it is read-only for life (ADR 0022).
             self.log_question(session, "refused", tool, tool_input, tool_use_id)
             return PermissionAnswer(False, QUESTION_REFUSAL)
-        link = await link_to(self.chat, session.last_text) if session.last_text is not None else None
+        said = None
+        if self.broker.unaskable(session.conv.incident, tool, tool_input) is None:
+            # Taken before anything is awaited: a message is linked from one request only (homelabia#735). A call
+            # refused unasked leaves it for the agent's next try.
+            said, session.last_text = session.last_text, None
+            session.asks += 1
+        link = await link_to(self.chat, said) if said is not None else None
         indicator = session.indicator
         if indicator is not None:
             await indicator.waiting()

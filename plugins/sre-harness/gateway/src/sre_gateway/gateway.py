@@ -687,13 +687,17 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
 
     async def _run_turn(self, session: Session, message: str) -> None:
         assert session.driver is not None  # noqa: S101 - _ensure_driver ran
+        session.last_text = None  # what was said in an earlier turn explains nothing asked for in this one
         async with contextlib.aclosing(session.driver.turn(message)) as events:
             async for event in events:
                 await self._on_event(session, event)
 
     async def _on_event(self, session: Session, event: object) -> None:  # noqa: PLR0912  # pylint: disable=too-many-branches
         if isinstance(event, Text):
-            session.last_text = await self._say(session.place, event.text)
+            asks = session.asks
+            posted = await self._say(session.place, event.text)
+            if asks == session.asks:  # else a request was made while it was being posted, and the next is not about it
+                session.last_text = posted
         elif isinstance(event, Notice):
             session.last_problem, session.noticed = event.text, True
             self.vitals.note_turn(event.text)

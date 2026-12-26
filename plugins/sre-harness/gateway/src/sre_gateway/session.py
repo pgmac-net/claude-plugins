@@ -86,7 +86,9 @@ class Session:  # pylint: disable=too-many-instance-attributes
     sid: str = ""
     # The agent reported a problem in the turn under way.
     noticed: bool = False
+    # The agent's last message in this turn that no approval request has linked to, and how many requests were made.
     last_text: Posted | None = None
+    asks: int = 0
     last_problem: str | None = None
     calls: dict[str, ToolCall] = field(default_factory=dict)
     # The directory the agent's shell started in, and the calls that may have moved it since. A refused call never

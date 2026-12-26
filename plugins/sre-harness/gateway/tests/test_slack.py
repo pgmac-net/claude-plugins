@@ -146,7 +146,7 @@ def test_a_request_with_no_statement_and_no_description_says_so():
     assert "No statement of intent was given." in header
     with_link = ApprovalView("r1", "Edit", "{}", "https://chat.example.com/x", 300)
     header = slack_requests.request_blocks(with_link, "", buttons=True)[0]["text"]["text"]
-    assert "No statement" not in header and "statement of the command" in header
+    assert "No statement" not in header and "The agent's last message before this" in header
 
 
 APPROVERS = ("U" + "0APPROVE1", "U" + "0APPROVE2")

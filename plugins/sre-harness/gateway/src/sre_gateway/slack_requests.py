@@ -32,7 +32,7 @@ def request_blocks(
     if answer_at:
         header += f"\n<{answer_at}|Answer it in the channel>"
     if view.statement_link:
-        header += f"\n<{view.statement_link}|The agent's statement of the command and its blast radius>"
+        header += f"\n<{view.statement_link}|The agent's last message before this>"
     elif not view.description:
         header += "\nNo statement of intent was given."
     blocks: list[dict[str, Any]] = [
