@@ -294,6 +294,14 @@ class FakeTracker:
             raise RuntimeError("gh failed")
         self.comments.append((incident, body))
 
+    # Typed timeline entries: (incident, type, text).
+    entries: list[tuple[str, str, str]] = field(default_factory=list)
+
+    async def entry(self, incident: str, entry_type: str, text: str, _timezone: str) -> None:
+        if self.fail:
+            raise RuntimeError("gh failed")
+        self.entries.append((incident, entry_type, text))
+
     async def is_closed(self, incident: str) -> bool:
         return incident in self.closed
 
@@ -343,6 +351,12 @@ class FakeDriver:
             if isinstance(item, TurnEnd):  # a turn ends once, as the real driver's does
                 return
         yield TurnEnd(self.session_id)
+
+    async def interrupt(self) -> None:
+        """Counted; does nothing unless the test gives an 'interrupt' to call."""
+        self.log["interrupts"] = self.log.get("interrupts", 0) + 1
+        if "interrupt" in self.log:
+            self.log["interrupt"]()
 
     async def stop(self) -> None:
         self.log["stops"] = self.log.get("stops", 0) + 1

@@ -50,6 +50,29 @@ class Settings:  # pylint: disable=too-many-instance-attributes
     read_only: ReadOnlyRules | None = None
 
 
+class Relayed(str):
+    """A message for the agent that no person wrote, such as a new alert. It never restarts a stopped agent."""
+
+    __slots__ = ()
+
+
+@dataclass
+class Stop:
+    """A responder's stop of the turn under way, from the request until the agent has stopped."""
+
+    by: str
+    # What the agent was doing, in words for people.
+    doing: str
+    # The calls not finished at the request, and any made after it.
+    calls: dict[str, ToolCall]
+    # Calls whose approval request was withdrawn.
+    withdrawn: frozenset[str] = frozenset()
+    # The result of each call that ended after the request: whether it was an error.
+    ended: dict[str, bool] = field(default_factory=dict)
+    # The agent did not end its turn when asked, so the turn was cancelled.
+    forced: bool = False
+
+
 @dataclass
 class Session:  # pylint: disable=too-many-instance-attributes
     conv: Conversation
@@ -72,6 +95,11 @@ class Session:  # pylint: disable=too-many-instance-attributes
     shell_moves: set[str] = field(default_factory=set)
     refused_calls: set[str] = field(default_factory=set)
     worker: asyncio.Task | None = None
+    # The worker has taken a message and is not done with it: the agent is starting or working.
+    handling: bool = False
+    # The agent's turn, and the stop a responder has asked for.
+    turn: asyncio.Task | None = None
+    stopping: Stop | None = None
     release_after_turn: bool = False
     # Messages kept while the agent could not start; they go to it ahead of the next one.
     held: list[str] = field(default_factory=list)
@@ -100,6 +128,26 @@ class Session:  # pylint: disable=too-many-instance-attributes
     @property
     def place(self) -> Place:
         return Place(self.conv.channel, self.conv.thread)
+
+
+def channel_session(sessions: Mapping[str, Session], channel: str) -> Session | None:
+    """The conversation that has this channel to itself."""
+    for session in sessions.values():
+        conv = session.conv
+        if not conv.archived and conv.channel == channel and conv.thread is None and not session.question:
+            return session
+    return None
+
+
+def session_by_id(sessions: Mapping[str, Session], wanted: str) -> Session | None:
+    """The open conversation with this incident id or short id."""
+    wanted = wanted.lower()
+    for session in sessions.values():
+        if session.conv.archived:
+            continue
+        if wanted in (session.sid.lower(), (session.conv.incident or "").lower()):
+            return session
+    return None
 
 
 def open_sessions(sessions: Mapping[str, Session], drill: bool) -> list[Session]:

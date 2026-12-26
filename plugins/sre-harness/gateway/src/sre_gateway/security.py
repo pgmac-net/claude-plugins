@@ -297,6 +297,21 @@ class SecurityDesk:  # pylint: disable=too-many-instance-attributes
         self.pause_strikes = 0
         self.paused_until = None
 
+    def give_up(self, token: str, refs: list[str]) -> bool:
+        """A responder stopped this batch's session: its issues are theirs now, so no session is started for them.
+
+        They are listed as given up on, and like any such issue may be tried again after GIVE_UP_DAYS. Whether
+        there were any.
+        """
+        self.tools.discard(token)
+        if self.spent.pop(token, None) is None or not refs:
+            return False  # a drill uses no attempt
+        for ref in refs:
+            self.state.attempts[ref] = harness.security_triage.MAX_ATTEMPTS
+        self.state.gave_up += [ref for ref in refs if ref not in self.state.gave_up]
+        self.state.save()
+        return True
+
     def pause(self, error: str) -> str:
         """A session never read its batch: no session starts for a while. Returns the hub notice."""
         self.pause_strikes += 1
@@ -724,13 +739,24 @@ class SecurityTriage:  # pylint: disable=too-many-instance-attributes
         batch = harness.security_triage.read_batch(conv.triage_token)
         done = harness.security_triage.submitted(conv.triage_token)
         desk.running.discard(conv.triage_token)
-        notice = self._settle(conv.triage_token, None if conv.triage_token in desk.tools else session.last_problem)
-        harness.security_triage.close_batch(conv.triage_token, conv.incident)
+        left = [issue.ref for issue in batch.issues if issue.ref not in done] if batch else []
+        stopped, notice, given_up = session.stopping is not None, None, False
+        if stopped:
+            given_up = desk.give_up(conv.triage_token, left)
+        else:
+            notice = self._settle(conv.triage_token, None if conv.triage_token in desk.tools else session.last_problem)
+        harness.security_triage.close_batch(conv.triage_token, conv.incident, stopped=stopped)
         # Parked rather than left idle: a message here resumes it, and the slot is free until then.
         session.release_after_turn = True
-        left = [issue.ref for issue in batch.issues if issue.ref not in done] if batch else []
         if left:
-            await self.say(session.place, f"No triage comment was left on: {', '.join(left)}")
+            text = f"No triage comment was left on: {', '.join(left)}"
+            if given_up:
+                text += (
+                    f". Because this triage was stopped, no other starts for them for {GIVE_UP_DAYS} days. "
+                    "To have them looked at sooner, write here: the agent resumes, and asks an approver before it "
+                    "comments on each."
+                )
+            await self.say(session.place, text)
         if not conv.incident:
             conv.ended = True
             self.save()

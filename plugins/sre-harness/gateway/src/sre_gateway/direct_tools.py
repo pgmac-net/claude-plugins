@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import signal
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +23,9 @@ log = logging.getLogger(__name__)
 
 TOOL_OUTPUT_LIMIT = 32_000
 BASH_TIMEOUT = 120.0
+# How long a command that is being ended has to clean up before it is killed.
+KILL_GRACE = 3.0
+KILL_POLL = 0.05
 MCP_TIMEOUT = 60.0
 AUDIT_TIMEOUT = 5.0
 READ_LINE_LIMIT = 200
@@ -296,6 +300,35 @@ def _read_skill(args: dict[str, Any], plugin_root: Path) -> tuple[str, bool]:
         return _text_result(f"Could not read skill {name}: {exc}", True)
 
 
+def _signal_group(group: int, number: int) -> bool:
+    """Signal a command's process group; False when it is gone, or is not one the gateway may signal."""
+    if group <= 1 or group == os.getpgrp():
+        return False
+    try:
+        os.killpg(group, number)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
+async def _end_group(group: int) -> None:
+    """End every process of a command: ask, then after KILL_GRACE kill what is left.
+
+    The group's id cannot be used again while one of its processes lives, so it is looked at again right
+    before each signal. A process another user owns (sudo) cannot be signalled, and is left.
+    """
+    left = KILL_GRACE
+    running = _signal_group(group, signal.SIGTERM)
+    try:
+        while running and left > 0:
+            await asyncio.sleep(KILL_POLL)
+            left -= KILL_POLL
+            running = _signal_group(group, 0)
+    finally:
+        if running:
+            _signal_group(group, signal.SIGKILL)
+
+
 async def _bash(args: dict[str, Any], cwd: Path, env: dict[str, str]) -> tuple[str, bool]:
     command = args.get("command")
     if not isinstance(command, str) or not command.strip():
@@ -310,15 +343,18 @@ async def _bash(args: dict[str, Any], cwd: Path, env: dict[str, str]) -> tuple[s
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
+            # A session, so a process group, of its own: ending the command ends all it started, and only that.
+            start_new_session=True,
         )
     except OSError as exc:
         return _text_result(f"bash could not start: {exc}", True)
     try:
         output, _ = await asyncio.wait_for(process.communicate(), BASH_TIMEOUT)
+    except asyncio.CancelledError:
+        await _end_group(process.pid)
+        raise
     except TimeoutError:
-        process.kill()
-        with contextlib.suppress(Exception):
-            await process.communicate()
+        await _end_group(process.pid)
         return _text_result(f"Command timed out after {BASH_TIMEOUT:.0f}s", True)
     text = output.decode("utf-8", "replace")
     if process.returncode:

@@ -569,11 +569,23 @@ def bind_batch(token: str, incident: str) -> None:
         _write(token, {**_read(token), "incident": incident})
 
 
-def close_batch(token: str, incident: str | None) -> None:
-    """End a session's right to submit. Once a responder joins, update may change what it submitted."""
+def close_batch(token: str, incident: str | None, stopped: bool = False) -> None:
+    """End a session's right to submit. Once a responder joins, update may change what it submitted.
+
+    One a responder stopped (homelabia#721) may still submit, after they join it, on an issue it had not reached.
+    The joined session's rules put each such call to an approver.
+    """
     with contextlib.suppress(SiteError):
         data = _read(token)
-        _write(token, {**data, "closed": True, "incident": incident or data.get("incident")})
+        _write(
+            token,
+            {
+                **data,
+                "closed": True,
+                "stopped": stopped or bool(data.get("stopped")),
+                "incident": incident or data.get("incident"),
+            },
+        )
 
 
 def remove_batch(token: str) -> None:
@@ -743,7 +755,8 @@ def cmd_submit(args: argparse.Namespace, doc: dict[str, Any]) -> int:
     """Post the triage comment on one issue of the session's batch."""
     batch = session_batch()
     data = _read(batch.token)
-    if data.get("closed"):
+    cut_short = data.get("stopped") and not sre_common.triage_token() and args.issue not in data["submitted"]
+    if data.get("closed") and not cut_short:
         raise SiteError("this triage's turn is over; a responder's session changes a comment with 'update'")
     issue = in_batch(batch, args.issue, doc)
     check_fields(args, issue)

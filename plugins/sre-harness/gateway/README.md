@@ -57,6 +57,7 @@ The gateway answers these itself. No agent is started or asked, so they work whe
 | `/sre status`, `/incident status` | Shows the status to you only, in any channel | Responders |
 | `/sre status share`, `/incident status share` | Posts the same text in the hub | Responders |
 | `/sre release <id>`, `/incident release <id>` | Stops one idle agent to free its slot | Responders |
+| `/incident stop [<id>]`, `/sre stop [<id>]`, or `stop` as a whole message | Ends the turn of a working agent | Responders |
 | `/incident model [<model>\|default]` | In an incident's channel: shows its model and the choices, or switches. Elsewhere: `/incident model <id> [<model>]` | Responders |
 | `/incident usage [<id>]` | Tokens and cost the incident has used, by model, and what the provider says remains | Responders |
 | `/sre help`, `/incident help`, or either command alone | Shows the usage to you only. It holds no site data | Anyone |
@@ -74,7 +75,18 @@ Sources are read at the same time, for at most 10 seconds each, and one that fai
 
 **A shared status shows incident titles**, including security incidents', to everyone in the hub. The hub is already told each title when an incident opens. It also shows the share of each limit used, as the limit warnings do. Under Models, a conversation that the rest of the page does not name, such as a security triage whose agent is stopped, is only counted.
 
-**Release.** The id is the one status shows: the incident id, or a short one such as `a2` for a conversation with no record. A short id is never given to another conversation until the gateway restarts. Only an idle agent is released: one that is working, starting, waiting for an approval or has a message queued is refused, because stopping a turn part way can leave a command's outcome unknown. An incident's conversation is told who released its agent, and its next message resumes the same session. A question ends. Nothing about the incident changes.
+**Release.** The id is the one status shows: the incident id, or a short one such as `a2` for a conversation with no record. A short id is never given to another conversation until the gateway restarts. Only an idle agent is released: one that is working, starting, waiting for an approval or has a message queued is refused, because its turn is not over. `stop` ends one. An incident's conversation is told who released its agent, and its next message resumes the same session. A question ends. Nothing about the incident changes.
+
+**Stop** (homelabia#721). Ends what a working agent is doing: a model call, a command, or a wait for an approval. In its conversation, send `stop` (or `!stop`, or mention the bot with `stop`) as the whole message, or type `/incident stop`; from anywhere else, `/incident stop <id>`. `/incident stop button on the pump is broken` still starts an incident, but one unknown word after `stop` is taken for a mistyped id. To an agent that is not working, `stop` is an ordinary message. Anyone but a responder gets a private refusal, and nothing changes.
+
+1. Pending approval requests are withdrawn, before anything else and without waiting for the chat. They cannot be approved after, not even by a click already on its way that the agent has not been told of.
+2. The agent is asked to end its turn and its command. If it has not in 15 seconds, the turn is cancelled. Then its process is stopped, with whatever it had running in the background on the gateway's host.
+3. The audit log gets a `stop` record: who, and for each open call whether it never ran, finished, was interrupted, or was cut off with its outcome unknown. The timeline gets an entry naming the responder. **Nothing already done is undone, and a command on another host (over ssh, say) may go on there.**
+4. Messages that were waiting go to the agent together, after a note about the stop. With none it stays stopped until a responder writes: an alert, a retry, failover or a gateway restart does not start it. Alerts that arrive are kept for it. A question with nothing waiting ends.
+
+A stopped unattended triage that had opened no record is over, and its alerts are not triaged again by a retry. A stopped urgent **security triage** gives up the issues it had left no comment on: no session starts for them for 7 days. The notice names them. To have them looked at sooner, write in the conversation: the agent resumes, and may still comment on each, with an approval request per comment.
+
+An agent sees an ordinary message only when its turn ends, so to redirect one at once, send the message and then `stop`.
 
 **A mistyped command opens no incident**, because its record may be public. Under `/incident`, these are answered to the asker only: `release` alone, `release` and one word that is no id, more words after `release <id>`, and any two words that end in the id of a current conversation, such as `relase <id>`. Only the exact `release <id>` releases. A longer description that starts with the word, such as `/incident release pipeline is failing`, still starts an incident, and `drill` is always a drill.
 

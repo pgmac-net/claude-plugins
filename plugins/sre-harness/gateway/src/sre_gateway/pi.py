@@ -406,6 +406,11 @@ class PiDriver:  # pylint: disable=too-many-instance-attributes
             for event in events:
                 yield event
 
+    async def interrupt(self) -> None:
+        reply = await self._command({"type": "abort"})
+        if not reply.get("success"):
+            raise RuntimeError(f"Pi refused to abort: {reply.get('error', 'unknown error')}")
+
     def _turn_end(self, error: str | None, used: list[Any]) -> TurnEnd:
         counted = bool(used[3])
         return TurnEnd(

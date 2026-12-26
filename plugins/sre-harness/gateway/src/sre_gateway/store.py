@@ -55,6 +55,9 @@ class Conversation:  # pylint: disable=too-many-instance-attributes  # a persist
     charts_fallback: bool = False
     charts_titled: bool = False  # its title was set (homelabia#482): once, so a person's rename stays
     image_links: dict[str, str] = field(default_factory=dict)
+    # A responder stopped the agent and nobody has written since: the note its next message starts with
+    # (homelabia#721). While it is set, only a responder's message starts the agent.
+    stopped: str = ""
     # The model this conversation runs on, chosen by a responder or by failover (homelabia#657, ADR 0041), and
     # the agent it belongs to; None runs the gateway default. Kept across restarts.
     model: str | None = None

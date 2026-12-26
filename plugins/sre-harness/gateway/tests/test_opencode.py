@@ -6,6 +6,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import os
 import socket
 from types import SimpleNamespace
 
@@ -650,3 +651,126 @@ async def test_each_command_starts_in_the_site_root(fake_api, tmp_path):
         await driver.stop()
     first, second = [event.text.strip() for event in events if isinstance(event, ToolOutput)]
     assert first == "/" and second not in ("", "/")
+
+
+# --- a responder stops the turn (homelabia#721) -------------------------------------------------
+
+
+async def interrupted_after(driver, message, when):
+    """The events of a turn interrupted once 'when' says so of what has happened so far."""
+    events = []
+
+    async def read():
+        async for event in driver.turn(message):
+            events.append(event)
+
+    turn = asyncio.create_task(read())
+    async with asyncio.timeout(5):
+        while not when(events):
+            await asyncio.sleep(0.01)
+        await driver.interrupt()
+        await turn
+    return events
+
+
+async def gone(pid_file):
+    """Wait for the process a file names to be gone: a killed one is there until it is reaped."""
+    async with asyncio.timeout(2):
+        while True:
+            try:
+                os.kill(int(pid_file.read_text()), 0)
+            except ProcessLookupError:
+                return
+            await asyncio.sleep(0.01)
+
+
+def open_calls(history):
+    asked = {call["id"] for item in history for call in item.get("tool_calls") or []}
+    return asked - {item.get("tool_call_id") for item in history}
+
+
+async def test_interrupt_ends_a_running_command_its_children_and_leaves_a_usable_history(fake_api, tmp_path):
+    command = f"(trap '' TERM; echo $BASHPID > {tmp_path}/child; sleep 60) & echo $$ > {tmp_path}/pid; wait"
+    calls = [call("bash", {"command": command, "description": "a long command"}), call("ls", {}, "call-2")]
+    driver, ask = await started(fake_api, tmp_path, [response("", calls)])
+    pids = [tmp_path / "pid", tmp_path / "child"]
+    events = await interrupted_after(
+        driver, "go", lambda _events: all(path.is_file() and path.read_text().strip() for path in pids)
+    )
+    assert len(ask.asked) == 1
+    assert [type(event) for event in events] == [ToolCall, TurnEnd], "a call is reported before it runs"
+    for path in pids:
+        await gone(path)
+    await driver.stop()
+
+    resumed, _ask = await started(fake_api, tmp_path, [response("carrying on")], resume=driver.session_id)
+    assert (await events_of(resumed, "and now?"))[0] == Text("carrying on")
+    sent = fake_api.requests[-1]["body"]["messages"]
+    assert open_calls(sent) == set()
+    assert [item["role"] for item in sent] == ["system", "user", "assistant", "tool", "tool", "user"]
+    assert sent[3]["content"] == opencode.UNFINISHED
+
+
+async def test_interrupt_ends_a_model_call(fake_api, tmp_path, monkeypatch):
+    driver, _ask = await started(fake_api, tmp_path, [])
+    asked = asyncio.Event()
+
+    async def never(*_args):
+        asked.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(driver, "_request", never)
+    events = await interrupted_after(driver, "go", lambda _events: asked.is_set())
+    assert [type(event) for event in events] == [TurnEnd] and not events[0].provider_failed
+
+
+async def test_interrupt_between_steps_starts_no_more(fake_api, tmp_path):
+    ran = tmp_path / "ran"
+    calls = [call("bash", {"command": f"touch {ran}", "description": "leave a mark on disk"})]
+    driver, _ask = await started(fake_api, tmp_path, [response("thinking", calls)])
+    events = []
+    async for event in driver.turn("go"):
+        events.append(event)
+        if isinstance(event, ToolCall):
+            await driver.interrupt()
+    assert [type(event) for event in events] == [Text, ToolCall, TurnEnd] and not ran.exists()
+
+
+async def test_a_cancelled_turn_ends_its_command_too(fake_api, tmp_path):
+    pid = tmp_path / "pid"
+    calls = [call("bash", {"command": f"echo $$ > {pid}; sleep 60", "description": "a long command"})]
+    driver, _ask = await started(fake_api, tmp_path, [response("", calls)])
+    turn = asyncio.create_task(events_of(driver, "go"))
+    async with asyncio.timeout(5):
+        while not (pid.is_file() and pid.read_text().strip()):
+            await asyncio.sleep(0.01)
+        turn.cancel()
+        await asyncio.gather(turn, return_exceptions=True)
+    await gone(pid)
+
+
+async def test_only_a_commands_own_group_is_signalled(monkeypatch):
+    sent = []
+    monkeypatch.setattr(direct_tools.os, "killpg", lambda group, number: sent.append((group, number)))
+    for group in (os.getpgrp(), 0, 1, -1):
+        await direct_tools._end_group(group)  # pylint: disable=protected-access
+    assert sent == []
+
+
+def run(command, cwd):
+    return direct_tools._bash({"command": command}, cwd, dict(os.environ))  # pylint: disable=protected-access
+
+
+async def test_a_command_runs_in_a_group_of_its_own(tmp_path):
+    output, _error = await run("echo $$; ps -o pgid= -p $$", tmp_path)
+    pid, group = output.split()
+    assert pid == group and int(group) != os.getpgrp()
+
+
+async def test_a_command_that_times_out_leaves_no_children(tmp_path, monkeypatch):
+    monkeypatch.setattr(direct_tools, "BASH_TIMEOUT", 0.3)
+    child = tmp_path / "child"
+    command = f"sleep 60 & echo $! > {child}; wait"
+    output, is_error = await run(command, tmp_path)
+    assert is_error and "timed out" in output
+    await gone(child)

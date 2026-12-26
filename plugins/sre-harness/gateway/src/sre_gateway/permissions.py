@@ -2,6 +2,7 @@
 
 The order is the policy, so all of it is here, first match wins:
 
+0. while a responder is stopping the turn, every request is refused, and so is one just approved;
 1. a harness script that has moved is refused, with where it is now;
 2. a command that only reads runs at once, recorded and shown (ADR 0040);
 3. an unattended triage is refused, with the refusal on the record;
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from sre_gateway.agent import PermissionAnswer
-from sre_gateway.approvals import ApprovalBroker, Decision, Recorder
+from sre_gateway.approvals import WITHDRAWN_REFUSAL, ApprovalBroker, Decision, Recorder
 from sre_gateway.carry_on import link_to, noted
 from sre_gateway.notices import QUESTION_REFUSAL, TRIAGE_REFUSAL
 from sre_gateway.session import TRIAGE
@@ -46,8 +47,10 @@ class Permissions:
     ) -> PermissionAnswer:
         """The answer to one permission request. A refused call never runs, so it cannot have moved the shell."""
         answer = self.moved_scripts.refusal(session, tool, tool_input, tool_use_id)
-        if answer is None:
+        if answer is None and session.stopping is None:
             answer = await self._decide(session, tool, tool_input, tool_use_id)
+        if answer is None or (answer.allow and session.stopping is not None):
+            answer = PermissionAnswer(False, WITHDRAWN_REFUSAL)
         if not answer.allow and tool_use_id:
             session.refused_calls.add(tool_use_id)
             session.shell_moves.discard(tool_use_id)
@@ -71,6 +74,8 @@ class Permissions:
         if indicator is not None:
             await indicator.waiting()
         try:
+            if session.stopping is not None:  # stopped during the waits above, when there was nothing to withdraw
+                return PermissionAnswer(False, WITHDRAWN_REFUSAL)
             return await self.broker.ask(
                 incident=session.conv.incident,
                 place=session.place,

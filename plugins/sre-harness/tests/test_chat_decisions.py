@@ -7,6 +7,7 @@ import json
 
 import audit
 import audit_hook
+import gateway_audit
 import pytest
 from sre_common import SiteError
 
@@ -149,3 +150,46 @@ def test_chain_stays_intact_with_gateway_records():
     result = audit.verify(entries())
     assert result["chain_intact"]
     assert result["approvals"] == 1
+
+
+# --- a responder stops the agent (homelabia#721) -----------------------------------------------
+
+
+def stop(*calls: gateway_audit.StoppedCall, by: str = APPROVER, forced: bool = False) -> None:
+    gateway_audit.record_stop(gateway_audit.StopRecord(INCIDENT, "s1", by, "running a command", forced, calls))
+
+
+def test_a_stop_is_recorded_with_what_became_of_each_call_redacted():
+    hook("PreToolUse", f"deploy --token {TOKEN}", "toolu_1")
+    stop(gateway_audit.StoppedCall("toolu_1", "Bash", {"command": f"deploy --token {TOKEN}"}, "interrupted"))
+    record = entries()[-1][1]
+    assert (record["event"], record["by"], record["forced"]) == ("stop", APPROVER, False)
+    assert record["calls"][0]["outcome"] == "interrupted" and TOKEN not in json.dumps(record)
+    report = audit.verify(entries())
+    assert report["chain_intact"] and report["attempts_without_completion"][0]["stopped"] == "interrupted"
+
+
+def test_an_unfinished_call_no_stop_explains_is_not_marked():
+    hook("PreToolUse", "uptime", "toolu_1")
+    stop()
+    assert "stopped" not in audit.verify(entries())["attempts_without_completion"][0]
+
+
+def test_a_withdrawn_request_names_no_approver_and_credits_nothing():
+    hook("PreToolUse", "kubectl delete pod x", "toolu_1")
+    with pytest.raises(ValueError):
+        decide("kubectl delete pod x", "toolu_1", "withdrawn")
+    record = decide("kubectl delete pod x", "toolu_1", "withdrawn", approver=None, reason="U1 stopped the agent")
+    assert (record["event"], record["outcome"]) == ("denial", "withdrawn")
+    assert audit.verify(entries())["unauthorised_mutations"]
+
+
+def test_a_stop_needs_a_responder_a_known_outcome_and_an_open_log(state):
+    with pytest.raises(ValueError):
+        stop(by="")
+    with pytest.raises(ValueError):
+        stop(gateway_audit.StoppedCall("t", "Bash", {}, "vanished"))
+    stop()
+    (state / "audit" / f"{INCIDENT}.closed").touch()
+    with pytest.raises(SiteError):
+        stop()

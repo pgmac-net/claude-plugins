@@ -84,6 +84,7 @@ def make(state, script, log, **overrides):
         models=overrides.pop("models", None),
         record_model=overrides.pop("record_model", None),
         backup=overrides.pop("backup", None),
+        record_stop=overrides.pop("record_stop", None),
     )
     return gateway, chat, tracker, records
 

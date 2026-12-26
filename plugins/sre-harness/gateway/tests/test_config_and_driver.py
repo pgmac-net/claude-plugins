@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -351,3 +352,42 @@ async def test_permission_callback_binds_to_the_call_and_never_changes_input():
     unbound = await driver._can_use_tool("Bash", {"command": "touch ok"}, ToolPermissionContext())
     assert isinstance(unbound, PermissionResultDeny)
     assert len(seen) == 2
+
+
+class FakeClient:
+    """The SDK's client: each query is answered with the next list of messages."""
+
+    def __init__(self, *messages):
+        self.messages, self.interrupts = list(messages), 0
+
+    async def query(self, _message):
+        return None
+
+    async def receive_response(self):
+        while self.messages:
+            item = self.messages.pop(0)
+            yield item
+            if hasattr(item, "num_turns"):
+                return
+
+    async def interrupt(self):
+        self.interrupts += 1
+
+
+def sdk_result(num_turns, **extra):
+    values = {"subtype": "success", "is_error": False, "session_id": "s", "total_cost_usd": None, "origin": None}
+    return SimpleNamespace(**{**values, "num_turns": num_turns, **extra})
+
+
+async def test_an_empty_result_about_a_background_task_does_not_end_the_turn(monkeypatch):
+    """What Claude Code sends first when it resumes after a stop ended a command it had in the background."""
+    driver = SdkDriver(lambda resume, can_use: None, None)
+    task = sdk_result(0, origin={"kind": "task-notification"})
+    client = driver._client = FakeClient(task, "answer", sdk_result(1))
+    ends = {"answer": [Text("Here it is.")]}
+    monkeypatch.setattr(
+        driver, "_events", lambda item: ends[item] if isinstance(item, str) else [TurnEnd("s", str(item.num_turns))]
+    )
+    assert [event async for event in driver.turn("hello")] == [Text("Here it is."), TurnEnd("s", "1")]
+    await driver.interrupt()
+    assert client.interrupts == 1

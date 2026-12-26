@@ -19,6 +19,7 @@ from sre_gateway.agent_backup import Agents, Takeover, agent_name
 from sre_gateway.carry_on import logged, noted
 from sre_gateway.chat import Choice, Command, Menu, Pick, Place
 from sre_gateway.models import DEFAULT_WORD, MAX_OPTIONS, ModelChoice, ModelInfo, add_usage
+from sre_gateway.session import channel_session, session_by_id
 from sre_gateway.status import code
 
 if TYPE_CHECKING:
@@ -219,7 +220,7 @@ class ModelCommands:  # pylint: disable=too-many-instance-attributes
         if command.name != "incident" or not words or words[0].lower() not in ("model", "usage"):
             return False
         verb, rest = words[0].lower(), words[1:]
-        here = self._channel_session(command.channel)
+        here = channel_session(self.sessions, command.channel)
         session, wanted, problem = self._target(verb, rest, here)
         if session is None and problem is None:
             return False  # more words than the command takes: it is an incident's description
@@ -247,7 +248,7 @@ class ModelCommands:  # pylint: disable=too-many-instance-attributes
         """(session, the model named, a problem to answer). No session and no problem: not this command."""
         if not rest:
             return (here, None, None) if here else (None, None, NOT_HERE)
-        by_id = self._session_by_id(rest[0])
+        by_id = session_by_id(self.sessions, rest[0])
         if verb == "usage":
             if len(rest) > 1:
                 return None, None, None
@@ -259,22 +260,6 @@ class ModelCommands:  # pylint: disable=too-many-instance-attributes
         if len(rest) == 2 and by_id is not None:
             return by_id, rest[1], None
         return None, None, None
-
-    def _channel_session(self, channel: str) -> Session | None:
-        for session in self.sessions.values():
-            conv = session.conv
-            if not conv.archived and conv.channel == channel and conv.thread is None and not session.question:
-                return session
-        return None
-
-    def _session_by_id(self, wanted: str) -> Session | None:
-        wanted = wanted.lower()
-        for session in self.sessions.values():
-            if session.conv.archived:
-                continue
-            if wanted in (session.sid.lower(), (session.conv.incident or "").lower()):
-                return session
-        return None
 
     async def _offer(self, command: Command, session: Session, refused: str | None) -> None:
         menu = await self._menu(session, refused)
