@@ -191,6 +191,15 @@ async def test_a_copy_and_a_closed_request_mention_nobody_and_have_no_buttons():
         assert "<@" not in sent["text"] + sent["blocks"][0]["text"]["text"]
 
 
+async def test_neither_a_request_nor_its_copy_has_a_link_preview():
+    """A preview of the request keeps its first state, buttons included, under a copy that says it was answered."""
+    chat = adapter()
+    await chat.post_approval(Place("C1"), request())
+    await chat.post_approval_copy(Place("C1", "1.0"), request(), "https://chat.example.com/p1")
+    for sent in chat._client.calls:  # pylint: disable=protected-access
+        assert sent["unfurl_links"] is False and sent["unfurl_media"] is False
+
+
 class ThreadClient(RecordingClient):
     def __init__(self, error):
         super().__init__()
