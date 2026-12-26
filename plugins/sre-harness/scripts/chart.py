@@ -99,16 +99,19 @@ def allowed_roots(doc: dict[str, Any]) -> list[Path]:
     return roots
 
 
-def output_path(raw: str, doc: dict[str, Any]) -> Path:
-    """The checked output path. Its parent directories are made if they sit under an allowed root."""
+def output_path(raw: str, doc: dict[str, Any], suffix: str = ".png") -> Path:
+    """The checked output path. Its parent directories are made if they sit under an allowed root.
+
+    timeline.py export uses it too, for a markdown file.
+    """
     path = Path(raw).expanduser()
-    if path.suffix.lower() != ".png":
-        raise SiteError("the output must be a .png file")
+    if path.suffix.lower() != suffix:
+        raise SiteError(f"the output must be a {suffix} file")
     resolved = path.resolve()
     roots = allowed_roots(doc)
     if not any(root in resolved.parents for root in roots):
         shown = ", ".join(str(root) for root in roots)
-        raise SiteError(f"charts are written only under {shown}; {resolved} is not")
+        raise SiteError(f"output is written only under {shown}; {resolved} is not")
     if share.denied(path):
         raise SiteError(f"{path} is in a location the chat policy denies")
     if resolved.exists() and (resolved.is_symlink() or not resolved.is_file()):

@@ -238,10 +238,20 @@ def cmd_due(_args, state, doc) -> int:
     return 0
 
 
+def export_path(raw: str, doc: dict[str, Any]) -> Path:
+    """Where export writes. Under the chat gateway it runs without approval, so only where a chart may go."""
+    if not sre_common.from_chat():
+        return Path(raw).expanduser()
+    import chart  # noqa: PLC0415  pylint: disable=import-outside-toplevel
+
+    return chart.output_path(raw, doc, ".md")
+
+
 def cmd_export(args, state, doc) -> int:
+    out = export_path(args.out, doc) if args.out else None
     text = export(state, fetch(state, doc["incident"].get("responders")), doc["incident"]["timezone"])
-    if args.out:
-        Path(args.out).expanduser().write_text(text, encoding="utf-8")
+    if out:
+        out.write_text(text, encoding="utf-8")
         print(f"wrote {args.out}")
     else:
         print(text, end="")
@@ -270,7 +280,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("due", help="is a status update due?").set_defaults(run=cmd_due)
 
     exporter = sub.add_parser("export", help="render the timeline as markdown")
-    exporter.add_argument("--out", help="write to this file instead of stdout")
+    exporter.add_argument(
+        "--out", help="write to this file instead of stdout; from chat, a .md under the evidence or temp directory"
+    )
     exporter.set_defaults(run=cmd_export)
     sre_common.incident_after_subcommand(sub)
     return parser

@@ -507,7 +507,7 @@
               ],
               "value": true,
               "choices": null,
-              "help": "write to this file instead of stdout"
+              "help": "write to this file instead of stdout; from chat, a .md under the evidence or temp directory"
             },
             {
               "flags": [

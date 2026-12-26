@@ -68,7 +68,7 @@ All five fields are required. Write them for someone arriving with no context.
 uv run <plugin root>/scripts/timeline.py export [--out <file>]
 ```
 
-Markdown, grouped by date in the site's time zone, with a count by type. This is the review's primary source.
+Markdown, grouped by date in the site's time zone, with a count by type. This is the review's primary source. From chat, `--out` takes only a `.md` file under the evidence or temp directory.
 
 ## Follow-up work found mid-incident
 

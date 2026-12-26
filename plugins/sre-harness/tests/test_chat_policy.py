@@ -64,7 +64,7 @@ def test_no_mutation_and_no_remote_shell_in_the_default_allow_list():
     for rule in chat_policy.default_allow(Path("/p")):
         if rule.startswith("Bash(") and "/p/" not in rule:
             prefix = rule[5:-1].removesuffix(" *")
-            assert not chat_policy.audit.is_mutation(prefix), rule
+            assert not chat_policy.shell_mutations.is_mutation(prefix), rule
             assert not prefix.startswith(("ssh", "sudo")), rule
 
 
