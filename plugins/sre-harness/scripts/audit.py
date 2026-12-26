@@ -212,7 +212,7 @@ def cmd_record(args: argparse.Namespace, state: dict[str, Any], _doc: dict[str, 
     for key in ("command", "approver"):
         if getattr(args, key):
             record[key] = redact.redact_text(getattr(args, key), env_values)
-    record.update(audit_hook.cut_verdict(args.command))
+    record.update(audit_hook.cut_verdict(args.command, record.get("command"), env_values))
     if args.agent or args.model:
         # A self-reporting agent names itself; the same shape rules as the hook apply.
         record["agent"], model = audit_hook.agent_of({"agent": args.agent or "unknown", "model": args.model})

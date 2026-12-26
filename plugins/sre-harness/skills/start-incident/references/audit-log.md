@@ -58,7 +58,7 @@ uv run <plugin root>/scripts/audit.py verify --check-anchors
 
 `unauthorised_mutations` lists each Bash call with an unpaired mutation, and under `segments` the simple commands in it that no approval covers. A simple command is judged by its program, after `sudo`, `timeout`, `env` and similar wrappers. A carrier's payload is judged the same way: ssh's remote command, `sh -c`, `watch`, `xargs`, `find -exec`, `docker exec`, `kubectl exec`. So is a command substitution, and a heredoc fed to a shell. Prose in an argument (`--text`, `--body`, a commit message) is not a command, and changes made on your own machine (`git push`, `sed -i`, `mv`) are listed like any other. A command line that cannot be parsed, often one shortened by redaction, is judged by its whole text.
 
-A command over 2,000 characters is cut short in the log. Its record has `mutations`: how many changes the whole command makes, counted before the cut, or `null` if that could not be told. `verify` uses it, so a long note is not listed for its prose, and a change in the missing part is listed as `(a change in the part of this command that the log cut off)`. A record written before 0.55.21 has no such field and is judged by the part that is left.
+A command over 2,000 characters is cut short in the log. Its record has `mutations`, worked out before the cut: `total`, how many changes the whole command makes, and `unseen`, how many of them the log does not show word for word. It is `null` if that could not be told. `verify` uses it, so a long note is not listed for its prose, and a change in the missing part is listed as `(a change in the part of this command that the log cut off)`. A record written before 0.55.21 has no such field and is judged by the part that is left.
 
 ## Closing
 

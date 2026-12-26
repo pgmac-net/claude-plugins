@@ -11,10 +11,14 @@ The audit log keeps the first 2,000 characters of a command. `verify` judged wha
 
 ## The change
 
-The hook counts the changes in the whole command before the cut and stores the number on the record as `mutations`. `verify` clears a command whose number is zero, and reports one whose number does not match what it can see. A command that could not be judged has `null` and is reported.
+The hook judges the whole command before the cut and stores `mutations` on the record:
 
-Only the number is stored. It is covered by the hash chain like the rest of the record.
+- `total`: how many changes the command makes. `verify` clears a command with none.
+- `unseen`: how many of them the log does not show word for word. `verify` reports a command with any, even if what it does show was approved.
+- `null` instead of both if the command could not be judged within one second. `verify` reports it.
 
-Records written before this version have no number and are judged as they were, so the alarm on an old log stays.
+Only numbers are stored. They are covered by the hash chain like the rest of the record.
+
+Records written before this version have no such field and are judged as they were, so the alarm on an old log stays.
 
 The code that pairs changes with approvals moved from `audit.py` to `unauthorised.py`, as `audit.py` was at its size limit.

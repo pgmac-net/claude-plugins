@@ -159,6 +159,11 @@ def mutations(entries: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]
     return found
 
 
+def _is_zero(number: Any) -> bool:
+    """Whether a stored count is a plain zero. False and 0.0 equal 0 too, and the hook writes neither."""
+    return number == 0 and isinstance(number, int) and not isinstance(number, bool)
+
+
 def _unpaired(
     command: str,
     credit: _Credit,
@@ -167,16 +172,17 @@ def _unpaired(
 ) -> list[str]:
     """The mutating simple commands of one call that no approval covers, spending the approvals that cover the rest.
 
-    The record of a command the log cut short says how many changes the whole of it makes, or None if that could
-    not be told (audit_hook.cut_verdict, homelabia#731). An older record says nothing: what is left is judged.
+    The record of a command the log cut short says how many changes the whole of it makes and how many of those are
+    not in sight, or None if that could not be told (audit_hook.cut_verdict, homelabia#731). An older record says
+    nothing: what is left is judged.
     """
     entries, window, claimed = call
     if not command.strip() or credit.spend_whole(command):
         return []
     cut = CUT_VERDICT in record
-    whole = record.get(CUT_VERDICT)
-    # Only a plain zero clears it: False and 0.0 equal 0 too, and the hook writes neither.
-    if whole == 0 and isinstance(whole, int) and not isinstance(whole, bool):
+    verdict = record.get(CUT_VERDICT)
+    total, unseen = (verdict.get("total"), verdict.get("unseen")) if isinstance(verdict, dict) else (None, None)
+    if _is_zero(total):
         return []
     found = None if len(command) > shell_mutations.MAX_CLASSIFY else shell_mutations.units(command)
     if found is None:
@@ -197,7 +203,7 @@ def _unpaired(
             candidates = {hit, unit.argv}
             if not (local.spend(candidates) or credit.spend(candidates)):
                 unpaired.append(shlex.join(hit))
-    if cut and whole != sum(len(unit.hits) for unit in found):
+    if cut and not _is_zero(unseen):
         unpaired.append(CUT_OFF)
     # An approval recorded in this call and not used by it stands for a later call, like any other.
     credit.approvals.extend(approval for approval in local.approvals if not approval.used)

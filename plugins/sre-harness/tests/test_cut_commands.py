@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import audit
@@ -56,7 +58,7 @@ def test_a_long_harmless_note_is_not_reported():
     logged = records()[0]
     assert "[truncated;" in logged["input"]["command"], "the test needs a command the log cuts"
     assert shell_mutations.is_mutation(logged["input"]["command"]), "and one that looks like a change once cut"
-    assert logged["mutations"] == 0
+    assert logged["mutations"] == {"total": 0, "unseen": 0}
     assert reported() == []
 
 
@@ -93,8 +95,66 @@ def test_an_approved_change_in_sight_does_not_cover_one_cut_off():
 def test_a_cut_command_whose_changes_are_all_in_sight_and_approved_is_not_reported():
     approved(CHANGE)
     ran(f"{CHANGE}; {FILLER}")
-    assert records()[1]["mutations"] == 1
+    assert records()[1]["mutations"] == {"total": 1, "unseen": 0}
     assert reported() == []
+
+
+@pytest.mark.parametrize(
+    ("allowed", "command"),
+    [
+        # A redirect to a long path: its end, and the words after it, are cut off.
+        (CHANGE, f"echo {'a' * 1900}; {CHANGE} > /tmp/{'b' * 200} --all"),
+        (CHANGE, f"echo {'a' * 1900}; {CHANGE} > /tmp/{'b' * 200} --all; kubectl delete ns shop"),
+        # The change inside is the same, and the command that holds it is not.
+        (f"sh -c '{CHANGE}'", f"echo {'a' * 1900}; sh -c '{CHANGE}' > /tmp/{'b' * 200} extra"),
+        ("sudo kubectl delete ns shop", f"echo {'a' * 1900}; sudo {CHANGE} > /tmp/{'b' * 200} --all"),
+    ],
+)
+def test_an_approval_of_what_is_left_does_not_cover_a_longer_command(allowed, command):
+    approved(allowed)
+    ran(command)
+    assert records()[1]["mutations"]["unseen"] >= 1
+    assert unauthorised.CUT_OFF in reported()[0]
+
+
+def test_a_redacted_change_in_sight_still_matches():
+    change = "kubectl annotate ns shop password=hunter2hunter2"
+    approved(change)
+    ran(f"{change}; {FILLER}")
+    assert "hunter2" not in audit_hook.spool_path(INCIDENT).read_text(encoding="utf-8")
+    assert records()[1]["mutations"] == {"total": 1, "unseen": 0}
+    assert reported() == []
+
+
+@pytest.mark.parametrize(
+    "command", ["a='" + "b $(c) " * 400 + "'; " + "$a; " * 1500, "a='" + "x y " * 1600 + "'; " + "$a " * 2500]
+)
+def test_a_line_built_to_be_slow_still_leaves_a_record_in_time(command):
+    assert len(command) < shell_mutations.MAX_CLASSIFY
+    started = time.monotonic()
+    ran(command, "PreToolUse")
+    assert time.monotonic() - started < 2.5
+    assert records()[0]["mutations"] is None
+    assert len(reported()) == 1
+
+
+def test_a_change_past_what_redaction_scans_is_unseen():
+    ran(f"echo {'a' * redact.MAX_SCAN}; {CHANGE}")
+    assert records()[0]["mutations"] == {"total": 1, "unseen": 1}
+    assert reported() == [[unauthorised.CUT_OFF]]
+
+
+def test_the_deadline_leaves_the_callers_alarm_as_it_was():
+    def mine(_signal, _frame):
+        raise AssertionError
+
+    before = signal.signal(signal.SIGALRM, mine)
+    try:
+        ran(NOTE)
+        assert signal.getsignal(signal.SIGALRM) is mine
+    finally:
+        signal.signal(signal.SIGALRM, before)
+    assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
 
 
 def test_a_change_in_sight_without_approval_is_named():
@@ -128,16 +188,20 @@ def test_a_self_reported_command_carries_the_verdict_too():
         args = audit.build_parser().parse_args(["record", "--kind", "command", "--text", "ran", "--command", command])
         args.command = args.command_text
         audit.cmd_record(args, {"id": INCIDENT}, {}, Path("/"))
-    assert [record["mutations"] for record in records()] == [0, 1]
+    assert [record["mutations"] for record in records()] == [
+        {"total": 0, "unseen": 0},
+        {"total": 1, "unseen": 1},
+    ]
     assert reported() == [[unauthorised.CUT_OFF]]
 
 
-@pytest.mark.parametrize("verdict", [None, "0", False, -1, 0.0, [], {}])
-def test_only_a_plain_zero_clears_a_command(verdict):
+@pytest.mark.parametrize("total", [None, "0", False, -1, 0.0, []])
+@pytest.mark.parametrize("whole", [True, False])
+def test_only_a_plain_zero_clears_a_command(total, whole):
     """False and 0.0 equal 0 in Python; the hook writes neither."""
     ran(f"{CHANGE}; {FILLER}")
     entries = audit.read_log(INCIDENT)
-    entries[0][1]["mutations"] = verdict
+    entries[0][1]["mutations"] = total if whole else {"total": total, "unseen": 0}
     assert len(unauthorised.mutations(entries)) == 1
 
 
@@ -155,14 +219,14 @@ def test_the_verdict_is_under_the_hash_chain():
     ran("ls")
     path = audit_hook.spool_path(INCIDENT)
     text = path.read_text(encoding="utf-8")
-    assert '"mutations": 1' in text
-    path.write_text(text.replace('"mutations": 1', '"mutations": 0'), encoding="utf-8")
+    assert '"total": 1' in text
+    path.write_text(text.replace('"total": 1', '"total": 0'), encoding="utf-8")
     assert audit.verify(audit.read_log(INCIDENT))["chain_intact"] is False
 
 
 @pytest.mark.parametrize("command", ["ls", CHANGE, "x" * redact.MAX_STRING, None, 7, ["ls"]])
 def test_a_command_kept_whole_has_no_verdict(command):
-    assert audit_hook.cut_verdict(command) == {}
+    assert audit_hook.cut_verdict(command, command) == {}
 
 
 def test_another_tools_command_field_has_no_verdict():
@@ -175,7 +239,7 @@ def test_a_failure_to_judge_still_leaves_a_record(monkeypatch):
     def fail(_command):
         raise RecursionError
 
-    monkeypatch.setattr(shell_mutations, "count", fail)
+    monkeypatch.setattr(shell_mutations, "changes", fail)
     ran(NOTE)
     assert [record["event"] for record in records()] == ["attempt", "complete"]
     assert records()[0]["mutations"] is None
@@ -193,4 +257,4 @@ def test_the_hook_as_a_program_stores_it_from_any_directory(tmp_path):
     call = [sys.executable, "-S", str(HOOK)]
     done = subprocess.run(call, input=text, text=True, capture_output=True, cwd=tmp_path, check=False)
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
-    assert records()[0]["mutations"] == 0
+    assert records()[0]["mutations"] == {"total": 0, "unseen": 0}

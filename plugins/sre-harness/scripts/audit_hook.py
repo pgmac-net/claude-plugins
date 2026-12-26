@@ -30,6 +30,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -44,8 +45,10 @@ INCIDENT_ID = re.compile(r"^[a-z][a-z0-9_-]*-\d+$")
 TAIL_CHUNK = 65536
 GENESIS = "0" * 64
 LOG_ID_LENGTH = 12
-# The field that says how many changes a command made, on the record of one the log cut short.
+# The field that says what changes a command made, on the record of one the log cut short.
 CUT_VERDICT = "mutations"
+# How long judging one may take. The hook itself has 5 seconds.
+JUDGING_SECONDS = 1.0
 
 
 def state_dir() -> Path:
@@ -126,20 +129,44 @@ def agent_of(payload: dict[str, Any]) -> tuple[str, str | None]:
     return agent, model
 
 
-def cut_verdict(command: Any) -> dict[str, int | None]:
-    """For a command the log will cut short: how many changes the whole of it makes, judged before the cut.
+def _too_slow(_signal: int, _frame: Any) -> None:
+    raise TimeoutError
 
-    The part that is kept may not parse, or may leave out the change (homelabia#731). None means it could not be
-    judged, which audit.py verify reports as a change. Only a number is stored, so nothing the cut removed comes back.
+
+def cut_verdict(command: Any, stored: Any, env_values: dict[str, str] | None = None) -> dict[str, Any]:
+    """For a command the log cuts short: the changes the whole of it makes, judged before the cut.
+
+    The part that is kept may not parse, may leave a change out, or may show one without its last words
+    (homelabia#731). 'total' is how many changes there are, and 'unseen' how many of them the stored text does not
+    show word for word. None means it could not be judged, which audit.py verify reports as a change. Only numbers
+    are stored, so nothing the cut removed comes back.
+
+    Judging has a deadline: a line built to be slow would otherwise outlast the hook, and leave no record at all.
     """
     if not isinstance(command, str) or len(command) <= redact.MAX_STRING:
         return {}
+    before = None
     try:
+        before = signal.signal(signal.SIGALRM, _too_slow)
+        signal.setitimer(signal.ITIMER_REAL, JUDGING_SECONDS)
         import shell_mutations  # noqa: PLC0415  pylint: disable=import-outside-toplevel
 
-        return {CUT_VERDICT: shell_mutations.count(command)}
+        changes = shell_mutations.changes(command)
+        if changes is None:
+            return {CUT_VERDICT: None}
+        # As the log would show them, had it kept the whole line. Any that redaction or its own limit hides is unseen.
+        whole = shell_mutations.changes(redact.redact_text(command, env_values, limit=None)) or []
+        hidden = max(0, len(changes) - len(whole))
+        for change in shell_mutations.changes(str(stored)) or []:
+            if change in whole:
+                whole.remove(change)
+        return {CUT_VERDICT: {"total": len(changes), "unseen": len(whole) + hidden}}
     except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
         return {CUT_VERDICT: None}  # the record itself must still be written
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        if before is not None:
+            signal.signal(signal.SIGALRM, before)
 
 
 def build_record(payload: dict[str, Any], incident_id: str, capture: str = "hook") -> dict[str, Any]:
@@ -156,7 +183,7 @@ def build_record(payload: dict[str, Any], incident_id: str, capture: str = "hook
         "input": redact.redact(payload.get("tool_input") or {}, env_values),
     }
     if record["tool"] == "Bash" and isinstance(payload.get("tool_input"), dict):
-        record.update(cut_verdict(payload["tool_input"].get("command")))
+        record.update(cut_verdict(payload["tool_input"].get("command"), record["input"].get("command"), env_values))
     record["agent"], model = agent_of(payload)
     if model:
         record["model"] = model
