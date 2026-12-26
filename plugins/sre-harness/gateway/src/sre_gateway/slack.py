@@ -911,9 +911,20 @@ class SlackAdapter:  # pylint: disable=too-many-public-methods,too-many-instance
         )
 
     async def tell(self, place: Place, user: str, text: str) -> None:
-        await self._client.chat_postEphemeral(
-            channel=place.channel, user=user, text=escape(text), thread_ts=place.thread
-        )
+        args = {
+            "channel": place.channel,
+            "user": user,
+            "text": escape(to_mrkdwn(text)),
+            "thread_ts": place.thread,
+        }
+        blocks = self._markdown_blocks(text)
+        try:
+            await self._client.chat_postEphemeral(**args, **({"blocks": blocks} if blocks else {}))
+        except SlackApiError as exc:
+            if not blocks:
+                raise
+            self._note_refused(exc)
+            await self._client.chat_postEphemeral(**args)
 
     async def create_private_channel(self, name: str) -> str:
         try:

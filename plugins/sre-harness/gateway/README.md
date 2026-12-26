@@ -14,7 +14,7 @@ Design: [ADR 0008](../docs/adr/0008-chat-ops-with-identity-bound-approvals.md) a
 
 ## How it works
 
-1. **Start.** A responder runs `/incident <what is broken>` (or `/incident drill <text>`), or mentions the bot in the hub channel. The gateway posts a line in the hub and starts an agent session in that message's thread.
+1. **Start.** A responder runs `/incident <what is broken>` (or `/incident drill <text>`), or mentions the bot in the hub channel with what is broken. The gateway posts a line in the hub and starts an agent session in that message's thread.
 2. **Open.** The agent opens the tracking issue (`incident.py open`). The gateway confirms the result against the harness's local state, creates a private channel `inc-<number>-<slug>` (`drill-…` for drills) and invites the responders. It continues there and announces the incident in the hub.
 3. **Converse.** Each message from a responder is copied to the tracking issue as a comment, then sent to the agent. Anyone else's messages are ignored. Each agent turn finishes before the next message is sent; messages that arrive meanwhile are queued. `status` is answered by the gateway itself and never reaches the agent.
 
@@ -70,6 +70,8 @@ The gateway answers these itself. No agent is started or asked, so they work whe
 | `/incident model [<model>\|default]` | In an incident's channel: shows its model and the choices, or switches. Elsewhere: `/incident model <id> [<model>]` | Responders |
 | `/incident usage [<id>]` | Tokens and cost the incident has used, by model, and what the provider says remains | Responders |
 | `/sre help`, `/incident help`, or either command alone | Shows the usage to you only. It holds no site data | Anyone |
+
+**By mention** (homelabia#726). Mentioning the bot in the hub reads the same commands as `/incident`, from responders only, and opens no incident for one. `status?` and `help!` count too. The answer is shown to the asker only, except for `status share`. `model <id>` lists the models as text, with no menu. A longer message, such as `status page is down`, starts an incident, and so does a command word with a file attached.
 
 **What status shows**
 - **Alerts**, read from the alert source at that moment: unhandled HARD problems by state and the 10 oldest, with their age. Handled ones (acknowledged, in downtime, notifications off) are counted only. Then how triage stands: already triaged, next, cooling down, too recent, or not on a triaged service. SOFT problems and check output are left out.

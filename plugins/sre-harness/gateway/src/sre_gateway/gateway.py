@@ -410,12 +410,25 @@ class Gateway:  # pylint: disable=too-many-instance-attributes
         elif self.security is not None and f"{message.channel}:{message.thread}" in self.security.threads:
             await self.chat.tell(Place(message.channel, message.thread), message.user, NO_CONVERSATION)
         elif message.channel == self.settings.hub and message.thread is None and message.mentions_bot:
+            if await self._commanded(message):
+                return
             text, drill = self._drill(message.text)
             if text or message.files:
                 place = Place(self.settings.hub, message.ts)
                 reads = await self._read_files(message, place)
                 name = await self._name(message.user)
                 await self._start(message.user, name, self._with_files(text, reads), place, drill)
+
+    async def _commanded(self, message: Incoming) -> bool:
+        """Whether a mention in the hub is only a command, and if so, answer it (homelabia#726).
+
+        It is read as '/incident <text>' is, but people punctuate in chat: 'status?' must not open an incident.
+        With a file it is a description: there is something to look at.
+        """
+        if message.files or not message.text:
+            return False
+        text = message.text.rstrip(" ?!.")
+        return await self.commands.own(Command("incident", message.user, message.channel, text))
 
     async def _read_files(self, message: Incoming, place: Place) -> list[attachments.Read]:
         """Read a message's text attachments (ADR 0023); say to its sender, and only them, what was not read."""
