@@ -139,7 +139,8 @@ class ChatAdapter(Protocol):  # pylint: disable=too-many-public-methods
 
     async def post(self, place: Place, text: str, raw: bool = False) -> Posted:
         """Post text. It is escaped so it cannot mention, link or format; raw is for text the gateway composed
-        itself, with every part that came from elsewhere passed through escape() first."""
+        itself, with every part that came from elsewhere passed through escape() first.
+        Raises ThreadGone when the place's thread takes no replies."""
 
     async def update(self, posted: Posted, text: str) -> None:
         """Replace a posted message's text, escaped as post() escapes it."""
@@ -154,7 +155,15 @@ class ChatAdapter(Protocol):  # pylint: disable=too-many-public-methods
 
     async def permalink(self, posted: Posted) -> str | None: ...
 
-    async def post_approval(self, place: Place, view: ApprovalView) -> Posted: ...
+    async def post_approval(self, place: Place, view: ApprovalView, mention: tuple[str, ...] = ()) -> Posted:
+        """Post a request with its buttons, @-mentioning these users: ids from the site's settings, never from text."""
+
+    async def post_approval_copy(self, place: Place, view: ApprovalView, link: str | None) -> Posted:
+        """Post a request with no buttons and no mention, and a link to the one that can be answered.
+        close_approval shows its outcome too. Raises ThreadGone as post does."""
+
+    async def members(self, channel: str) -> frozenset[str]:
+        """The user ids in a channel."""
 
     async def post_offer(self, place: Place, menu: Menu) -> Posted:
         """Post a menu for everyone in a conversation; 'update' with plain text closes it."""
@@ -253,6 +262,10 @@ class UploadRefused(Exception):
 
 class AnswerRefused(Exception):
     """The platform would not take an answer to a command."""
+
+
+class ThreadGone(Exception):
+    """The thread takes no more replies: its first message is gone, or it was locked."""
 
 
 class NameTaken(Exception):

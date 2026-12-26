@@ -266,13 +266,13 @@ class IndicatedChat:
         finally:
             await indicator.after_post()
 
-    async def post_approval(self, place: Place, view: ApprovalView) -> Posted:
+    async def post_approval(self, place: Place, view: ApprovalView, mention: tuple[str, ...] = ()) -> Posted:
         indicator = self._at(place)
         if indicator is None:
-            return await self._chat.post_approval(place, view)
+            return await self._chat.post_approval(place, view, mention)
         await indicator.before_post()
         try:
-            return await self._chat.post_approval(place, view)
+            return await self._chat.post_approval(place, view, mention)
         finally:
             await indicator.after_post()
 

@@ -187,7 +187,7 @@ A shell command line that `read_only.judge` finds only reads (ADR 0040): every s
 _Avoid_: Safe command, Tier 0 command (Tier 0 is a kind of work, not a judged line)
 
 **Auto-approval**:
-The gateway running a read-only call without asking an approver, in an incident, an unattended triage or a question, never a security triage (ADR 0040). It is recorded first (an `auto_approval` audit record, or an `auto_approved` question-log line) and shown as one `Ran without asking` line. It never credits a mutation: `audit.py verify` still reports one that ran this way. Off with `chat.auto_approve_reads: false`.
+The gateway running a read-only call without asking an approver, in an incident, an unattended triage or a question, never a security triage (ADR 0040). It is recorded first (an `auto_approval` audit record, or an `auto_approved` question-log line) and shown as one `Ran without asking` line, in the command thread where there is one. It never credits a mutation: `audit.py verify` still reports one that ran this way. Off with `chat.auto_approve_reads: false`.
 _Avoid_: Pre-approval (that is Tier 2), Allow-listing
 
 **Audit log**:
@@ -325,6 +325,10 @@ _Avoid_: Reclaim (the gateway's own choice), kill, close (that ends an incident)
 **Stop**:
 A responder's decision to end the turn of a working agent, its command and its pending approval requests (`stop` as a whole message, or `/incident stop [<id>]`). Nothing already done is undone. The agent stays stopped until a responder writes to it, or goes on with the messages that were waiting.
 _Avoid_: Release (an idle agent, for its slot), cancel, abort, close (that ends an incident)
+
+**Command thread**:
+The one thread in an incident's channel that lists the commands its agent runs: each auto-approval, and a copy of each approval request, without buttons. The request itself is in the channel. A hub thread or a question has none.
+_Avoid_: Log (that is the audit log), activity feed
 
 **Withdrawn**:
 Said of an approval request that a stop ended. Nobody decided it, and it cannot be approved after.

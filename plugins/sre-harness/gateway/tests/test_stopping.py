@@ -196,10 +196,10 @@ class SlowChat(FakeChat):
             await self.gate.wait()
         await super().close_approval(posted, view, outcome)
 
-    async def post_approval(self, place, view):
+    async def post_approval(self, place, view, mention=()):
         if self.slow == "post":
             await self.gate.wait()
-        return await super().post_approval(place, view)
+        return await super().post_approval(place, view, mention)
 
 
 @pytest.mark.parametrize("slow, outcomes", [("name", ["withdrawn"]), ("card", ["approved", "withdrawn"])])
