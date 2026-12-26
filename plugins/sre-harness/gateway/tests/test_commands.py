@@ -83,7 +83,7 @@ async def test_anything_longer_is_still_a_question(state, text):
     await gateway.shutdown()
 
 
-@pytest.mark.parametrize("text", ["status page is down", "help desk is down", "release catalog-1"])
+@pytest.mark.parametrize("text", ["status page is down", "help desk is down", "release pipeline is failing"])
 async def test_anything_longer_still_starts_an_incident(state, text):
     gateway, _c, _t, log, ask = await started(state, [[]])
     await ask("incident", text)
@@ -97,7 +97,8 @@ async def test_only_a_responder_sees_status_or_releases(state):
     for text in ("status", "status share", "release incidents-7"):
         said = await ask("sre", text)
         assert "Only listed responders" in said and "agents in use" not in said
-    assert "Only listed responders" in await ask("incident", "status")
+    for text in ("status", "release", "release incidents-7"):
+        assert "Only listed responders" in await ask("incident", text)
     assert chat.posts == []
     await gateway.shutdown()
 
@@ -150,7 +151,13 @@ async def test_help_is_for_anyone_and_starts_nothing(state, text):
         assert usage in sre
     assert "10 turns" in sre and "10 minutes" in sre
     inc = await ask("incident", text)
-    for usage in ("`/incident <what is broken>`", "`/incident drill <text>`", "`/incident status`", "`/sre help`"):
+    for usage in (
+        "`/incident <what is broken>`",
+        "`/incident drill <text>`",
+        "`/incident status`",
+        "`/incident release <id>`",
+        "`/sre help`",
+    ):
         assert usage in inc
     assert log == {} and gateway.sessions == {} and chat.posts == []
     await gateway.shutdown()
@@ -419,6 +426,108 @@ async def test_release_of_an_unknown_id_lists_the_known_ones_and_asks_no_questio
     said = await ask("sre", "release nonsense")
     assert "nonsense" in said and f"`{session.sid}`" in said
     assert len(log["messages"]) == 1
+    await gateway.shutdown()
+
+
+# --- a release typed under /incident opens no incident (homelabia#722) ------------------------
+
+
+@pytest.mark.parametrize("text", ["release incidents-7", "  RELEASE   Incidents-7 "])
+async def test_incident_release_frees_the_agent_and_opens_nothing(state, text):
+    record = write_incident(state)
+    gateway, _c, _t, log, ask = await started(state, [open_events(record)], "Web down")
+    session = next(iter(gateway.sessions.values()))
+    said = await ask("incident", text)
+    assert "incidents-7` released" in said and "No incident was started" not in said
+    assert session.driver is None and len(gateway.sessions) == 1 and len(log["messages"]) == 1
+    # The same id again: the conversation is still there, its agent is not.
+    assert "no agent" in await ask("incident", text)
+    assert len(gateway.sessions) == 1 and len(log["messages"]) == 1
+    await gateway.shutdown()
+
+
+async def test_incident_release_of_a_question_ends_it(state):
+    gateway, _c, _t, _log, ask = await started(state, [[Text("99%")]])
+    await ask("sre", "how is ingress?")
+    said = await ask("incident", f"release {next(iter(gateway.sessions.values())).sid}")
+    assert "released" in said and "No incident was started" not in said and gateway.sessions == {}
+    await gateway.shutdown()
+
+
+@pytest.mark.parametrize("text", ["release", " Release ", "release pipeline", "release incidents-99", "release `a1`"])
+async def test_an_incident_release_with_no_known_id_opens_nothing_and_says_how_to_start_one(state, text):
+    gateway, chat, _t, log, ask = await started(state, [])
+    said = await ask("incident", text)
+    assert "No incident was started" in said and "more words" in said
+    assert log == {} and gateway.sessions == {} and chat.posts == []
+    await gateway.shutdown()
+
+
+async def test_a_bare_sre_release_answers_its_usage_and_asks_no_question(state):
+    gateway, _c, _t, log, ask = await started(state, [])
+    said = await ask("sre", "release")
+    assert "`/sre release <id>`" in said and "incident was started" not in said
+    assert log == {} and gateway.sessions == {}
+    await gateway.shutdown()
+
+
+@pytest.mark.parametrize("text", ["release {} please", "relase {}", "CLOSE  {}"])
+async def test_a_mistyped_command_on_a_live_id_releases_nothing_and_opens_nothing(state, text):
+    record = write_incident(state)
+    gateway, _c, _t, log, ask = await started(state, [open_events(record)], "Web down")
+    session = next(iter(gateway.sessions.values()))
+    for known in (session.sid, "Incidents-7"):
+        said = await ask("incident", text.format(known))
+        assert "`/incident release <id>`" in said and "No incident was started" in said
+    assert session.driver is not None and len(gateway.sessions) == 1 and len(log["messages"]) == 1
+    await gateway.shutdown()
+
+
+@pytest.mark.parametrize("text", ["ingress down", "restart of incidents-7 failed", "failed incidents-7 host is down"])
+async def test_a_description_beside_a_live_id_still_starts_an_incident(state, text):
+    record = write_incident(state)
+    gateway, _c, _t, log, ask = await started(state, [open_events(record), []], "Web down")
+    await ask("incident", text)
+    assert f"started an incident: {text}" in log["messages"][-1] and len(gateway.sessions) == 2
+    await gateway.shutdown()
+
+
+async def test_a_drill_named_after_a_live_id_is_still_a_drill(state):
+    record = write_incident(state)
+    gateway, _c, _t, _log, ask = await started(state, [open_events(record), []], "Web down")
+    await ask("incident", "drill incidents-7")
+    assert [s.conv.drill for s in gateway.sessions.values()] == [False, True]
+    await gateway.shutdown()
+
+
+@pytest.mark.parametrize("text", ["status share", "model incidents-7", "usage incidents-7", "help", "status"])
+async def test_the_other_incident_commands_are_read_before_the_id_is_looked_for(state, text):
+    record = write_incident(state)
+    gateway, _c, _t, log, ask = await started(state, [open_events(record)], "Web down")
+    session = next(iter(gateway.sessions.values()))
+    session.sid = "share"  # so that every two-word command here ends in a live id
+    said = await ask("incident", text)
+    assert said and "No incident was started" not in said and "To free an idle agent" not in said
+    assert session.driver is not None and len(gateway.sessions) == 1 and len(log["messages"]) == 1
+    await gateway.shutdown()
+
+
+async def test_a_stranger_is_not_told_which_ids_are_live(state):
+    record = write_incident(state)
+    gateway, chat, _t, log, _ask = await started(state, [open_events(record)], "Web down")
+    ask = Asker(gateway, STRANGER)
+    for text in ("relase incidents-7", "relase incidents-99", "release incidents-7 please"):
+        chat.told.clear()
+        assert await ask("incident", text) == ""
+        assert [text for _user, text in chat.told] == ["Only listed responders can start an incident."]
+    assert len(gateway.sessions) == 1 and len(log["messages"]) == 1
+    await gateway.shutdown()
+
+
+async def test_a_release_of_no_known_id_is_scrubbed(state):
+    gateway, _c, _t, _log, ask = await started(state, [])
+    said = await ask("incident", f"release {TOKEN}")
+    assert "No conversation has the id" in said and TOKEN not in said
     await gateway.shutdown()
 
 

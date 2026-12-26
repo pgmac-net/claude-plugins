@@ -43,7 +43,9 @@ log = logging.getLogger(__name__)
 T = TypeVar("T")
 READ_SECONDS = 10
 STATUS = re.compile(r"status( share)?", re.IGNORECASE)
-RELEASE = re.compile(r"release (\S+)", re.IGNORECASE)
+RELEASE = re.compile(r"release(?: (\S+))?", re.IGNORECASE)
+RELEASE_USAGE = "To free an idle agent: `/{name} release <id>`, with only the id that `/sre status` shows."
+NOT_AN_INCIDENT = "No incident was started. To start one, describe what is broken in more words."
 RESPONDERS_ONLY = "Only listed responders can see the status or release an agent."
 NO_ROOM = "no agent session would be left free for incident work"
 RELEASED = "The agent was released by {name}. Your next message here resumes it."
@@ -116,6 +118,7 @@ def incident_help(alerts: bool, security: bool) -> str:
         "Elsewhere, name it: `/incident model <id> [<model>]`.",
         "- `/incident usage [<id>]`: the tokens and cost an incident has used, by model.",
         "- `/incident status`: the same as `/sre status`.",
+        "- `/incident release <id>`: the same as `/sre release`.",
         "- `/incident help`: this.",
         "",
         "In a conversation, `status` on its own gives the gateway's view of that conversation.",
@@ -384,13 +387,14 @@ class Commands:
         if await self.model_commands.command(command, text):
             return True
         status = STATUS.fullmatch(text)
-        release = RELEASE.fullmatch(text) if command.name == "sre" else None
+        release = RELEASE.fullmatch(text)
         if not status and not release:
-            return False
+            # Last, so that every real command has been read first.
+            return await self._slip(command, text)
         if command.user not in self.settings.responders:
             await self.answer(command, RESPONDERS_ONLY)
         elif release:
-            await self.answer(command, await self._release_by_id(command.user, release.group(1)))
+            await self._release_command(command, release.group(1))
         else:
             await self._status_command(command, share=bool(status and status.group(1)))
         return True
@@ -409,13 +413,41 @@ class Commands:
         posted = await self.say(Place(self.settings.hub), f"{name} shared the status.\n\n{text}")
         await self.answer(command, "Shared in the hub." if posted else "The status could not be posted in the hub.")
 
+    async def _slip(self, command: Command, text: str) -> bool:
+        """Whether this '/incident' is a mistyped command and not a description; if so, say so (homelabia#722).
+
+        An incident's record may be public, so 'relase <id>' and 'release <id> please' must not open one.
+        """
+        if command.name != "incident" or command.user not in self.settings.responders:
+            return False  # who may not start an incident is refused later, and not told which ids exist
+        words = text.lower().split()
+        if len(words) < 2 or words[0] == "drill" or not self._with_id(words[1]):
+            return False
+        if len(words) > 2 and words[0] != "release":
+            return False
+        await self.answer(command, f"{RELEASE_USAGE.format(name=command.name)}\n{NOT_AN_INCIDENT}")
+        return True
+
+    async def _release_command(self, command: Command, wanted: str | None) -> None:
+        # Read before the release: a question that is released is gone after it.
+        known = wanted is not None and bool(self._with_id(wanted))
+        if wanted is None:
+            text = RELEASE_USAGE.format(name=command.name)
+        else:
+            text = await self._release_by_id(command.user, wanted)
+        if command.name == "incident" and not known:
+            text = f"{text}\n{NOT_AN_INCIDENT}"
+        await self.answer(command, text)
+
+    def _with_id(self, wanted: str) -> list[Session]:
+        wanted = wanted.lower()
+        return [s for s in self.sessions.values() if wanted in (s.sid.lower(), (s.conv.incident or "").lower())]
+
     async def _release_by_id(self, user: str, wanted: str) -> str:
         """Free one idle agent's slot. Its conversation keeps its session; a question ends."""
         name = await self.name(user)
         # No await from here until the release itself: what is checked is what is released.
-        matches = [
-            s for s in self.sessions.values() if wanted.lower() in (s.sid.lower(), (s.conv.incident or "").lower())
-        ]
+        matches = self._with_id(wanted)
         if not matches:
             live = [s.conv.incident or s.sid for s in self.sessions.values() if s.driver is not None]
             known = ", ".join(code(item) for item in live) if live else "none"

@@ -56,7 +56,7 @@ The gateway answers these itself. No agent is started or asked, so they work whe
 |---|---|---|
 | `/sre status`, `/incident status` | Shows the status to you only, in any channel | Responders |
 | `/sre status share`, `/incident status share` | Posts the same text in the hub | Responders |
-| `/sre release <id>` | Stops one idle agent to free its slot | Responders |
+| `/sre release <id>`, `/incident release <id>` | Stops one idle agent to free its slot | Responders |
 | `/incident model [<model>\|default]` | In an incident's channel: shows its model and the choices, or switches. Elsewhere: `/incident model <id> [<model>]` | Responders |
 | `/incident usage [<id>]` | Tokens and cost the incident has used, by model, and what the provider says remains | Responders |
 | `/sre help`, `/incident help`, or either command alone | Shows the usage to you only. It holds no site data | Anyone |
@@ -73,6 +73,8 @@ Sources are read at the same time, for at most 10 seconds each, and one that fai
 **A shared status shows incident titles**, including security incidents', to everyone in the hub. The hub is already told each title when an incident opens.
 
 **Release.** The id is the one status shows: the incident id, or a short one such as `a2` for a conversation with no record. A short id is never given to another conversation until the gateway restarts. Only an idle agent is released: one that is working, starting, waiting for an approval or has a message queued is refused, because stopping a turn part way can leave a command's outcome unknown. An incident's conversation is told who released its agent, and its next message resumes the same session. A question ends. Nothing about the incident changes.
+
+**A mistyped command opens no incident**, because its record may be public. Under `/incident`, these are answered to the asker only: `release` alone, `release` and one word that is no id, more words after `release <id>`, and any two words that end in the id of a current conversation, such as `relase <id>`. Only the exact `release <id>` releases. A longer description that starts with the word, such as `/incident release pipeline is failing`, still starts an incident, and `drill` is always a drill.
 
 ## Model choice and usage
 
