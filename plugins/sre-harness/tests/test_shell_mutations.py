@@ -132,6 +132,9 @@ CARRIED_STDIN_SHELLS = [
     "ssh host-a 'sudo bash -euo pipefail -s'",
     "bash -euo pipefail",
     "docker exec -i --detach-keys ctrl-x app-x sh",
+    "docker exec -iu root app-x sh",
+    "docker compose exec -Tu root app-x sh",
+    "ssh -To BatchMode=yes host-a",
     "docker-compose -H tcp://host-a exec -T app-x sh",
     "docker compose exec -T app-x sh",
     "docker compose -f /srv/app.yml --profile web exec -T -u app app-x bash -s",
@@ -174,6 +177,56 @@ class TestHeredocToACarriedShell:
     def test_the_script_given_to_c_is_judged_whatever_options_surround_it(self, options):
         assert audit.is_mutation(f"bash {options} 'umount /mnt/x'")
         assert not audit.is_mutation(f"bash {options} 'df -h' umount")
+
+    @pytest.mark.parametrize("options", ["-coerrexit", "-oerrexit -c", "-onoclobber -c", "-euo pipefail -c"])
+    def test_an_option_name_attached_to_o_is_its_value_in_zsh(self, options):
+        assert audit.is_mutation(f"zsh {options} 'umount /mnt/x'")
+
+
+class TestGroupedOptions:
+    """A value-taking option may end a group (-itu root) or hold its value (-uroot) (homelabia#738)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "docker exec -itu root app-x rm -f /data/lock",
+            "docker exec -uroot app-x rm -f /data/lock",
+            "docker exec -it app-x rm -f /data/lock",
+            "ssh host-a docker exec -itu root app-x rm -f /data/lock",
+            "sudo -nu app rm -f /data/lock",
+            "sudo -nuapp rm -f /data/lock",
+            "ls | xargs -0I {} rm {}",
+            # These take a value only when it is attached, so the next word is the command.
+            "ls | xargs -i rm {}",
+            "ls | xargs -ri rm {}",
+            "watch -d kubectl delete pod app-x-0",
+            "nsenter -t 1 -r umount /mnt/x",
+        ],
+    )
+    def test_the_command_after_them_is_judged(self, command):
+        assert audit.is_mutation(command)
+
+    @pytest.mark.parametrize(
+        "command", ["docker exec -itu root app-x ls rm", "sudo -nu app ls rm", "ssh -To BatchMode=yes host-a df -h"]
+    )
+    def test_a_command_that_only_reads_is_not_a_change(self, command):
+        assert not audit.is_mutation(command)
+
+
+class TestContainerVerbs:
+    @pytest.mark.parametrize("verb", sorted(shell_mutations.DOCKER_VERBS))
+    def test_docker(self, verb):
+        assert audit.is_mutation(f"docker {verb} app-x")
+        assert audit.is_mutation(f"docker {verb} 'app-x"), "a line that does not parse"
+
+    @pytest.mark.parametrize("verb", sorted(shell_mutations.COMPOSE_VERBS))
+    @pytest.mark.parametrize("compose", ["docker compose", "docker-compose"])
+    def test_compose(self, compose, verb):
+        assert audit.is_mutation(f"{compose} {verb} app-x")
+        assert audit.is_mutation(f"{compose} {verb} 'app-x"), "a line that does not parse"
+
+    def test_pausing_and_creating_are_changes(self):
+        assert {"pause", "unpause", "create"} <= shell_mutations.DOCKER_VERBS
 
 
 class TestCompose:

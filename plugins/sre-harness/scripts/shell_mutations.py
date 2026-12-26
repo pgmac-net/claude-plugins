@@ -43,8 +43,9 @@ MUTATING = tuple(
         r"\bhelm\b.{0,400}\b(install|upgrade|uninstall|rollback|delete)\b",
         r"\bsystemctl\b.{0,200}\b(start|stop|restart|reload|enable|disable|kill|mask|unmask)\b",
         r"\bservice\s+\S{1,100}\s+(start|stop|restart|reload)\b",
-        r"\bdocker\b.{0,200}\b(restart|stop|start|kill|rm|rmi|prune|run|exec)\b",
+        r"\bdocker\b.{0,200}\b(restart|stop|start|kill|rm|rmi|prune|run|exec|create|pause|unpause)\b",
         r"\b(docker\s+compose|docker-compose)\b.{0,200}\b(up|down|restart|stop|start|rm|pull)\b",
+        r"\b(docker\s+compose|docker-compose)\b.{0,200}\b(run|kill|create|pause|unpause|scale)\b",
         r"\b(crictl|ctr)\b.{0,200}\b(rm|rmp|rmi|stop|stopp|kill)\b",
         r"\bterraform\b.{0,200}\b(apply|destroy|import|taint|untaint)\b|\bterraform\s+state\s+(rm|mv)\b",
         r"\bansible(-playbook)?\b",
@@ -79,6 +80,7 @@ ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 LEADING_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "!", "{", "}", "time"})
 DATA_KEYWORDS = frozenset({"for", "case", "select", "in", "done", "fi", "esac", "function", "[[", "]]"})
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fish"})
+ATTACHED_OPTION_NAME = frozenset({"zsh", "ksh", "mksh"})  # shells that read '-oerrexit' as '-o errexit'
 STDIN_FILES = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
 SIMPLE_WORD = re.compile(r"[A-Za-z0-9-]+")
 VARIABLE_WORD = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
@@ -316,7 +318,11 @@ def heredoc_substitutions(body: str) -> list[str]:
 
 
 def _after_options(words: list[str], takes_value: frozenset[str], skip: int = 0) -> list[str]:
-    """The words after a program's options and its first `skip` operands."""
+    """The words after a program's options and its first `skip` operands.
+
+    In a group of short options, the first that takes a value ends it: the value is the rest of
+    the word (-uroot), or the next word when nothing is left (-itu root).
+    """
     i = 1
     while i < len(words):
         word = words[i]
@@ -324,10 +330,12 @@ def _after_options(words: list[str], takes_value: frozenset[str], skip: int = 0)
             i += 1
             break
         if word.startswith("-") and len(word) > 1:
-            name = word.split("=", 1)[0]
-            if name in takes_value and "=" not in word and (len(word) == 2 or word.startswith("--")):
-                i += 1
-            i += 1
+            if word.startswith("--"):
+                takes_next = word in takes_value
+            else:
+                valued = next((at for at, letter in enumerate(word[1:], start=1) if f"-{letter}" in takes_value), 0)
+                takes_next = valued == len(word) - 1
+            i += 2 if takes_next else 1
             continue
         break
     return words[i + skip :]
@@ -335,6 +343,7 @@ def _after_options(words: list[str], takes_value: frozenset[str], skip: int = 0)
 
 def _shell_payload(words: list[str]) -> tuple[str, object] | None:
     """What a shell runs: ('shell', script) for -c, ('stdin',) when it reads commands from stdin."""
+    attached = words[0].rsplit("/", 1)[-1] in ATTACHED_OPTION_NAME
     script = from_stdin = False
     i = 1
     while i < len(words) and words[i].startswith(("-", "+")):
@@ -345,6 +354,8 @@ def _shell_payload(words: list[str]) -> tuple[str, object] | None:
         if word.startswith("--"):
             i += word in ("--rcfile", "--init-file")
             continue
+        if attached and "o" in word[1:-1]:
+            word = word[: word.index("o")]  # -oerrexit: what follows the o is its value, not more options
         script = script or (word[0] == "-" and "c" in word)
         from_stdin = from_stdin or (word[0] == "-" and "s" in word)
         for _option in re.findall("[oO]", word):
@@ -385,7 +396,7 @@ def _su_payload(words: list[str]) -> tuple[str, object]:
 
 
 def _watch_payload(words: list[str]) -> tuple[str, object]:
-    rest = _after_options(words, frozenset("-n --interval -d --differences -q --equexit".split()))
+    rest = _after_options(words, frozenset("-n --interval -q --equexit".split()))
     return ("argv", rest) if "-x" in words or "--exec" in words else ("shell", " ".join(rest))
 
 
@@ -428,8 +439,8 @@ WRAPPERS: dict[str, Callable[[list[str]], tuple[str, object] | None]] = {
     "unbuffer": _argv(),
     "chroot": _argv("--userspec --groups", skip=1),
     "flock": _argv("-w -E --timeout --conflict-exit-code", skip=1),
-    "nsenter": _argv("-t --target -S --setuid -G --setgid -w --wd -r --root"),
-    "xargs": _argv("-I -i -n -P -L -l -d -E -e -s -a --arg-file --max-args --max-procs --delimiter --replace"),
+    "nsenter": _argv("-t --target -S --setuid -G --setgid"),
+    "xargs": _argv("-I -n -P -L -d -E -s -a --arg-file --max-args --max-procs --max-chars --delimiter"),
     "watch": _watch_payload,
     "ssh": _ssh_payload,
     "su": _su_payload,
@@ -516,7 +527,7 @@ RULES: dict[str, Callable[[list[str]], bool]] = {
 KUBECTL_VERBS = frozenset(
     "delete apply create patch replace edit scale cordon uncordon drain taint label annotate set".split()
 )
-DOCKER_VERBS = frozenset("restart stop start kill rm rmi prune run".split())
+DOCKER_VERBS = frozenset("restart stop start kill rm rmi prune run create pause unpause".split())
 COMPOSE_VERBS = frozenset("up down restart stop start rm pull run kill create pause unpause scale".split())
 DOCKER_OPTIONS = frozenset("-c --context -H --host --config -l --log-level --tlscacert --tlscert --tlskey".split())
 DOCKER_EXEC_OPTIONS = frozenset("-e --env -u --user -w --workdir --env-file --detach-keys --index".split())
