@@ -21,7 +21,7 @@ ssh host < fix.sh
 - **Input reaches a shell in other ways too:** `exec < file`, `> >(bash)`, `x=$(bash)` and a function defined on the line (`r() { ssh host bash -s; }; r < fix.sh`).
 - `source /dev/stdin`, `sudo -iu root`, `doas -s`, `csh`, `ssh host -p 22` and `kubectl exec pod sh` without `--` count as shells that read commands.
 - **A variable keeps every value it may hold.** `A=stop; test -f x && A=status; systemctl $A web` is listed, because the condition may not have been met.
-- `bash 3< file` does not: only a redirect of stdin counts.
+- `bash 3< file` is not listed: only a redirect of stdin feeds the shell.
 
 An approval covers a listed pipeline when it names the pipeline or the whole line. The pipeline includes the files its stages read, so an approval of `cat < a.sh | bash` does not cover `b.sh`. An approval of `bash` alone covers neither.
 
@@ -49,3 +49,5 @@ The code that splits a line into commands moved from `shell_mutations.py` to `sh
 ## Deviations from the plan
 
 - The plan left out a shell inside a loop fed by a pipe (`… | while read x; do bash; done`). It is covered, because `if` and loops had to be read as groups anyway.
+- The security review led to changes outside pipes and redirects: variables that keep every value they may hold, options after the host for `ssh` and after the pod for `kubectl exec`, and `sudo -iu root`.
+- `shell_split.py` was not planned. The module had passed pylint's size limit.
