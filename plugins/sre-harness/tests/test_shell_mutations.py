@@ -519,6 +519,11 @@ class TestFedShells:
             ('C=umount; (C=ls); echo "$C /mnt/x" | bash', 1),
             ('C=umount; if x; then C=ls; fi; echo "$C /mnt/x" | bash', 1),
             ("curl x | ! ( bash )", 1),
+            ("A=stop; bash <<EOF\nsystemctl $A nginx\nEOF", 1),
+            ("A=stop; cat <<EOF | ssh h\nsystemctl ${A} nginx\nEOF", 1),
+            ("A=status; test -f x && A=stop; bash <<EOF\nsystemctl $A nginx\nEOF", 1),
+            ("exec < fix.sh; (exec </dev/null; ls); bash", 1),
+            ("exec < fix.sh; test -t 0 && exec <<< ls; bash", 1),
             ("ACTION=status; [ -f /tmp/fix ] && ACTION=restart; systemctl $ACTION nginx", 1),
             ('A=stop; [ -n "$1" ] && A=start; sudo systemctl $A nginx', 1),
             ("A=status; if a; then\nA=stop\nfi; systemctl $A nginx", 1),
@@ -555,6 +560,19 @@ class TestFedShells:
         assert not changes("A=stop; A=status; systemctl $A web")
         assert changes("if a; then A=ls; fi; $A /x") == [("$A", "/x")]
         assert changes("A=status; test -f x && A=stop; systemctl $A web") == [("systemctl", "stop", "web")]
+
+    def test_an_approval_of_one_value_does_not_cover_another(self):
+        assert changes("T=/data; test -f x && T=/; rm -rf $T") == [("rm", "-rf", "$T")]
+
+    def test_the_values_of_a_variable_do_not_multiply_without_end(self):
+        line = "X=a; " + "".join(f"test -f x && X+={at}; " for at in range(200))
+        start = time.monotonic()
+        assert changes(line + "rm $X")
+        assert time.monotonic() - start < 1
+
+    def test_a_heredoc_keeps_what_the_line_does_not_set(self):
+        assert not changes("bash <<EOF\nls $HOME\nEOF")
+        assert not changes("A=stop; bash <<'EOF'\nsystemctl $A nginx\nEOF")
 
     def test_a_reported_redirect_reads_as_it_was_written(self):
         assert changes("bash < $F") == [("bash", "<", "$F")]

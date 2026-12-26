@@ -186,12 +186,13 @@ class Feeds:
 
     def replaced(self, index: int) -> Feed | None:
         """What an earlier 'exec < file' may have made the line's own stdin: it can sit in a subshell or a condition."""
-        for earlier in range(index - 1, -1, -1):
+        found = []
+        for earlier in range(index):
             segment = self._segments[earlier]
             if segment.stdin is not None and _program(segment.argv) == ["exec"] and earlier in self._leaves:
-                found = self._redirected(self._leaves[earlier])
-                return None if found is NOTHING else found
-        return None
+                found.append(self._redirected(self._leaves[earlier]))
+        feeds = [feed for feed in found if feed is not None and feed is not NOTHING]
+        return UNSEEN if len(feeds) > 1 else feeds[0] if feeds else None
 
     def _input(self, node: _Node) -> Feed | None:
         # Each node is worked out once, from the left, so a long pipeline does not recurse along its length.
@@ -218,12 +219,21 @@ class Feeds:
         if HEREDOC_MARK.search(target):
             return UNSEEN  # the caller puts the body in place of the mark; what is left could not be found
         if operator in ("<<", "<<<"):
-            text = target if operator == "<<" else self._shown([target])
+            text = self._body(target) if operator == "<<" else self._shown([target])
             text = text + "\n" if text else text
             return UNSEEN if text is None else Feed(text, frozenset({node.index}))
         if target in ("/dev/stdin", "/dev/fd/0", "/proc/self/fd/0") or (operator == "<&" and target == "0"):
             return None
         return NOTHING if target == "/dev/null" or (operator == "<&" and target == "-") else UNSEEN
+
+    def _body(self, body: str) -> str | None:
+        """A heredoc as the shell passes it on; None when a variable in it may hold more than one value.
+
+        A variable the line does not set stays as it is, as in a command written on the line itself.
+        """
+        text = LIVE_VARIABLE.sub(self._value, body)
+        left = (match.group(1) or match.group(2) for match in LIVE_VARIABLE.finditer(text))
+        return None if any(name in self._variables for name in left) else text.replace(LIVE, "")
 
     def _output(self, node: _Node) -> Feed | None:
         """What a command or group prints; None when that is what the line's own stdin holds."""

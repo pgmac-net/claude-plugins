@@ -38,6 +38,7 @@ from shell_feeds import (
     CLOSING,
     HEREDOC_MARK,
     LEADING_KEYWORDS,
+    LIVE,
     OPENING,
     SUB_MARK,
     UNSEEN,
@@ -529,8 +530,11 @@ def classify(
     if expansions is None:
         return [tuple(words)], False
     judged = [_classify(expansion, ctx, substituted) for expansion in expansions]
-    # A variable set under a condition may hold any of its values: the one that changes the most counts.
-    return max((hits for hits, _reads in judged), key=len), any(reads for _hits, reads in judged)
+    # A variable set under a condition may hold any of its values. When they make different changes, the command
+    # is reported as written: an approval of one of the changes does not cover the others.
+    changing = [hits for hits, _reads in judged if hits]
+    differ = any(hits != changing[0] for hits in changing)
+    return [tuple(words)] if differ else changing[0] if changing else [], any(reads for _hits, reads in judged)
 
 
 def _classify(words: list[str], ctx: _Context, substituted: bool) -> tuple[list[tuple[str, ...]], bool]:
@@ -665,7 +669,7 @@ class _Line:  # pylint: disable=too-few-public-methods,too-many-instance-attribu
             self._fed(index, feed)
         for operator, text in segment.overridden:
             if operator == "<<":  # zsh reads every heredoc, bash only the last
-                self.result.extend(nested_units(text, self.ctx.fresh()))
+                self.result.extend(nested_units(text.replace(LIVE, ""), self.ctx.fresh()))
 
     def _substitutions(self, marks: list[int]) -> list[Unit]:
         """The commands substituted into a segment, which run before it."""
@@ -705,8 +709,9 @@ def _substituted(segment: Segment, heredocs: list[Heredoc], reads_stdin: bool) -
     """The commands substituted into a segment's heredocs: the body is data, but what an unquoted one holds is run."""
     numbers = [int(n) for token in segment.redirects for n in HEREDOC_MARK.findall(token)]
     bodies = [heredocs[number] for number in numbers if number < len(heredocs) and not heredocs[number].quoted]
+    fed = tuple(word.replace(LIVE, "") for word in segment.stdin or ())
     # The one a shell reads is judged whole, as its commands.
-    data = [body for body in bodies if not (reads_stdin and segment.stdin == ("<<", body.body))]
+    data = [body for body in bodies if not (reads_stdin and fed == ("<<", body.body))]
     return [text for body in data for text in heredoc_substitutions(body.body)]
 
 
@@ -715,7 +720,10 @@ def _put_heredoc_in_place(segment: Segment, heredocs: list[Heredoc]) -> None:
 
     def body(redirect: tuple[str, str]) -> tuple[str, str]:
         mark = HEREDOC_MARK.fullmatch(redirect[1])
-        return ("<<", heredocs[int(mark.group(1))].body) if mark and int(mark.group(1)) < len(heredocs) else redirect
+        if mark is None or int(mark.group(1)) >= len(heredocs):
+            return redirect
+        heredoc = heredocs[int(mark.group(1))]
+        return ("<<", heredoc.body if heredoc.quoted else re.sub(r"(?<!\\)\$", rf"{LIVE}$", heredoc.body))
 
     segment.stdin = body(segment.stdin) if segment.stdin else None
     segment.overridden = [body(redirect) for redirect in segment.overridden]
@@ -770,7 +778,9 @@ def _remember_assignments(argv: list[str], variables: dict[str, tuple[str, ...]]
         values = tuple(old + value for old in before) or (value,) if target.endswith("+") else (value,)
         keeps = may_not_run or "[" in target
         # Not set before, it may still hold what the shell started with.
-        variables[name] = tuple(dict.fromkeys((*(before or "$"), *values))) if keeps else values
+        known = tuple(dict.fromkeys((*(before or "$"), *values))) if keeps else values
+        # One more than can be tried is enough: a command that uses it is then a change, whatever the values.
+        variables[name] = known[: MAX_EXPANSIONS + 1]
 
 
 def nested_units(text: str, ctx: _Context) -> list[Unit]:

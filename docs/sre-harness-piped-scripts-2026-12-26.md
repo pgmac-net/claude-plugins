@@ -32,6 +32,7 @@ The code that splits a line into commands moved from `shell_mutations.py` to `sh
 - No verdict changed from 0.55.24 on 2,649 past commands.
 - Random shell lines were run in real `bash`, where the only change available was a harmless stand-in for `umount`. The classifier flagged every line that ran it.
 - A security review of the change ran twice before the pull request was opened. It found nine ways that an earlier draft could hide a change that 0.55.24 listed, such as `{ cat <<EOF … EOF; echo 'umount /data'; } | ssh host`. All are fixed, with tests.
+- An automated review of the pushed commit found four more problems, also fixed with tests: values of a variable that multiplied without end, an approval of one value that covered another, a variable set on the line but not filled in inside a heredoc, and an `exec < file` that a later `exec` could hide.
 
 ## Decisions
 
