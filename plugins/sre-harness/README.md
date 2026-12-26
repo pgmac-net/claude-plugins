@@ -89,7 +89,7 @@ uv run scripts/audit.py commit     # to the site's private audit location, on a 
 
 `incident.py close` prints the close-out steps still to do. `audit.py commit` refuses an incident that is not resolved, because committing ends capture and the chat gateway then refuses every approval for it; close it first, or pass `--unresolved` (a person's call, refused from chat). It is safe to run again: it reports `preserved` or `pending`, and refuses a log that changed since it was pushed unless `--amend`. From chat, scripts need `--incident <id>` (`SRE_HARNESS_NO_CURRENT`), because every session shares one current-incident pointer.
 
-The log is spooled under `~/.local/state/sre-harness/` during the incident and committed at the end. A session is bound to an incident by a single-use token that `incident.py` issues. Every timeline entry pins the log's head hash and record count in its marker on the code host, so a later rewrite of the log shows up in `verify --check-anchors`. `commit` refuses a broken chain, a log that disagrees with its pinned hashes, or one with a secret left in it.
+The log is spooled under `~/.local/state/sre-harness/` during the incident and committed at the end. A session is bound to an incident by a single-use token that `incident.py` issues. Every timeline entry pins the log's id, head hash and record count in its marker on the code host, so a later rewrite of the log shows up in `verify --check-anchors`. `commit` refuses a broken chain, a log that disagrees with its pinned hashes, or one with a secret left in it.
 
 What it is not: tamper-proof. The log and the files that switch capture on belong to the same user as the agent, so a process set on defeating them can. The checks make accidents and later edits visible. Off-host shipping of records is the control for a hostile process and is not built yet. Also: the hook fails open, and redaction is pattern-based.
 
@@ -130,7 +130,7 @@ An incident is cleared only when all of these hold:
 
 An incident whose log was never committed is the only copy of its record: it is reported and never deleted. Deletion is never recursive, never follows a symlink, and only touches files whose names are incident ids inside the state directory. Unused bind tokens older than a week are removed too.
 
-A cleared incident leaves a tombstone, `retired/<id>.json`, so it stays committed: nothing records into it again until `incident.py attach <id> --reopen`, which restores the committed log from the audit repository and continues it. `audit.py commit` only ever extends a log already on the default branch, `--offline` included. A spool started after commit by an earlier version is dropped by a person, after a dry run that lists every record it would drop:
+A cleared incident leaves a tombstone, `retired/<id>.json`, so it stays committed: nothing records into it again until `incident.py attach <id> --reopen`, which restores the committed log from the audit repository and continues it. `audit.py commit` only ever extends a log already on the default branch, `--offline` included. An incident worked from two machines has a log from each: the second is committed as `<id>.<log id>.jsonl` (ADR 0045). A spool started after commit by an earlier version is dropped by a person, after a dry run that lists every record it would drop:
 
 ```bash
 uv run scripts/incident.py gc --incident <id> --discard-spool [--apply]

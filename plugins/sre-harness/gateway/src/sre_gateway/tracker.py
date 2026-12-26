@@ -83,7 +83,7 @@ class GhTracker:
         if entry_type not in harness.timeline.TYPES:
             raise ValueError(f"no timeline entry has the type {entry_type!r}")
         now = harness.sre_common.utc_now()
-        body = harness.timeline.render(entry_type, text, now, timezone, harness.audit_hook.head(incident))
+        body = harness.timeline.render(entry_type, text, now, timezone, harness.audit_hook.pin(incident))
         repo, number = harness.sre_common.split_incident_id(incident, self._doc)
         await asyncio.to_thread(
             harness.sre_common.run_gh,

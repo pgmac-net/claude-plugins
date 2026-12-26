@@ -191,8 +191,16 @@ The gateway running a read-only call without asking an approver, in an incident,
 _Avoid_: Pre-approval (that is Tier 2), Allow-listing
 
 **Audit log**:
-The machine-captured, append-only record of every command, tool call, approval and denial in an incident.
+The machine-captured, append-only record of every command, tool call, approval and denial in an incident, on one machine. An incident worked from two machines has two, each committed as its own file (ADR 0045).
 _Avoid_: History, transcript, command log
+
+**Log id**:
+What tells an incident's audit logs apart: the first 12 hex digits of the hash of a log's first record. A timeline pin carries it, and so does the file name of every log committed after the first.
+_Avoid_: Machine name, session id
+
+**Pin**:
+The log id, record count and head hash of an audit log, written in a timeline entry's marker, so a later change to the records before it shows.
+_Avoid_: Anchor (the code's older word), checkpoint
 
 **Capture**:
 How an audit record came to exist: by the hook, or self-reported by an agent that has none.

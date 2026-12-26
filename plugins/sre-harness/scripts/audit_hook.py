@@ -43,6 +43,7 @@ BIND_TOKEN = re.compile(r'"bind":\s*"([0-9a-f]{32})"')
 INCIDENT_ID = re.compile(r"^[a-z][a-z0-9_-]*-\d+$")
 TAIL_CHUNK = 65536
 GENESIS = "0" * 64
+LOG_ID_LENGTH = 12
 
 
 def state_dir() -> Path:
@@ -236,6 +237,21 @@ def head(incident_id: str) -> tuple[int, str] | None:
     if not lines:
         return None
     return len(lines), hashlib.sha256(lines[-1].encode()).hexdigest()
+
+
+def id_of_line(first_line: bytes) -> str:
+    """A log's id: the start of its first record's hash. Machines working one incident each keep a log (ADR 0045)."""
+    return hashlib.sha256(first_line).hexdigest()[:LOG_ID_LENGTH]
+
+
+def pin(incident_id: str) -> tuple[int, str, str] | None:
+    """(record count, hash of the last line, log id) of this machine's log, or None if it has none."""
+    current = head(incident_id)
+    if current is None:
+        return None
+    with spool_path(incident_id).open("rb") as handle:
+        first = handle.readline().rstrip(b"\n")
+    return (*current, id_of_line(first))
 
 
 def retired_path(incident_id: str) -> Path:

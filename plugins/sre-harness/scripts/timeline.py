@@ -45,7 +45,8 @@ STATUS_TYPES = ("update", "handover", "summary")
 # been defused can be read as a marker, whatever its case, spacing or place in the comment.
 MARKER_OPEN = "<!--"
 MARKER = re.compile(
-    rf"^{MARKER_OPEN} sre-harness:timeline v1 type=([a-z]+) at=(\S+)(?: audit=([0-9a-f]{{64}}) n=(\d{{1,9}}))? -->\s*$"
+    rf"^{MARKER_OPEN} sre-harness:timeline v1 type=([a-z]+) at=(\S+)(?: audit=([0-9a-f]{{64}}) n=(\d{{1,9}})"
+    r"(?: log=([0-9a-f]{12}))?)? -->\s*$"
 )
 VISIBLE = re.compile(r"^\*\*[^*]+\*\* — ?")
 HANDOVER_FIELDS = (
@@ -64,14 +65,18 @@ def phase_text(phase: str, severity: str | None) -> str:
     return f"Phase → {phase}" + (f" (severity {severity})" if severity else "")
 
 
-def render(entry_type: str, text: str, moment, timezone: str, anchor: tuple[int, str] | None = None) -> str:
+def render(entry_type: str, text: str, moment, timezone: str, anchor: tuple | None = None) -> str:
     """The comment body for one entry.
 
     When the incident has an audit log, the marker also carries the log's
-    record count and head hash at this moment. The comment lives on the code
-    host, so the log cannot later be rewritten below that point unnoticed.
+    record count and head hash at this moment, and the id of the log they are
+    from: 'anchor' is (count, head[, log id]), as audit_hook.pin() gives it. The
+    comment lives on the code host, so the log cannot later be rewritten below
+    that point unnoticed.
     """
     pin = f" audit={anchor[1]} n={anchor[0]}" if anchor else ""
+    if anchor and len(anchor) > 2:
+        pin += f" log={anchor[2]}"
     marker = f"{MARKER_OPEN} sre-harness:timeline v1 type={entry_type} at={iso_utc(moment)}{pin} -->"
     return f"{marker}\n**{local_clock(moment, timezone)} · {entry_type.capitalize()}** — {text.strip()}\n"
 
@@ -128,6 +133,8 @@ def parse(body: str, created_at: str, author: str, trusted: bool = True) -> dict
     entry = {"type": match.group(1), "at": iso_utc(min(claimed, posted)), "text": text, "author": author}
     if match.group(3):
         entry["audit_anchor"] = {"records": int(match.group(4)), "head": match.group(3)}
+        if match.group(5):
+            entry["audit_anchor"]["log"] = match.group(5)
     return entry
 
 
@@ -164,7 +171,7 @@ def post(state: dict[str, Any], entry_type: str, text: str, timezone: str, at: s
         raise SiteError("an entry needs text")
     sre_common.check_triage_write(state)
     moment = parse_utc(at) if at else utc_now()
-    body = render(entry_type, text, moment, timezone, audit_hook.head(state["id"]))
+    body = render(entry_type, text, moment, timezone, audit_hook.pin(state["id"]))
     return sre_common.run_gh(
         ["issue", "comment", str(state["number"]), "--repo", state["repo"], "--body-file", "-"], stdin=body
     ).strip()
