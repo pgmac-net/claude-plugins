@@ -14,7 +14,7 @@ Since ADR 0036 the gateway has had no SSH key, so its agent handed every step on
 
 **The key is a secret file like the others.** It is made on the gateway's host and never leaves it. The agent runs as the gateway's user, so a command could read it, as with every other credential in the container. The chat policy denies the path to the file tools and the read-only judge, and the gateway redacts private keys and the file's own value from what it posts.
 
-**The hosts are read-only configuration.** The client configuration and the pinned host keys are mounted read-only, outside the writable home. A host the site does not list has no pinned key, and one whose key changed no longer matches: both are refused, never accepted on first use. An approved command could override this with `-o` or `-F`, and the approver sees that in the command.
+**The hosts are read-only configuration.** The client configuration and the pinned host keys are mounted read-only, outside the writable home. A host the site does not list has no pinned key, and one whose key changed no longer matches: both are refused, never accepted on first use. ssh reads `~/.ssh/config` before either file, so an empty read-only mount covers `~/.ssh`: the agent cannot weaken a later command where the approver would not see it. An approved command could still override this with `-o` or `-F`, and the approver sees that in the command.
 
 **Consequences:**
 

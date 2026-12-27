@@ -78,6 +78,10 @@ services:
     tmpfs:
       - /tmp
       - "/opt/sre-harness/uv-cache:uid=${SRE_UID:-950},gid=${SRE_GID:-950},mode=0700,size=128m"
+      # Always empty and read-only. ssh reads ~/.ssh/config before the site's configuration, so in a
+      # writable home the agent could turn off host key checking for later commands, unseen by the
+      # approver (ADR 0046).
+      - "/var/lib/sre-harness/gateway/.ssh:ro,mode=0555,size=4k"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     networks: [gateway]

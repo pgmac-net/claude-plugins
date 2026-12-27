@@ -256,6 +256,9 @@ def test_the_agent_cannot_change_which_hosts_ssh_trusts():
     ):
         assert f"${{SRE_GATEWAY_CONFIG_DIR:?}}/{name}:{target}:ro" in volumes
     assert "ssh-key" not in compose()["services"]["token-minter"]["secrets"]
+    # ssh reads ~/.ssh/config first, so the writable home must not have one.
+    mounts = [entry.split(":", 1) for entry in compose()["services"]["gateway"]["tmpfs"] if ":" in entry]
+    assert "ro" in dict(mounts)["/var/lib/sre-harness/gateway/.ssh"].split(",")
 
 
 def test_the_ssh_example_pins_host_keys_and_never_prompts(tmp_path):
