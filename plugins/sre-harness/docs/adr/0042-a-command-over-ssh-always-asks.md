@@ -11,7 +11,7 @@ To pass more of them, the judge would have to rule on root commands and on comma
 
 **The path checks do not carry over.** They are what makes a local read safe: a path is resolved through symlinks, a glob is expanded and every match checked, and a directory tree is scanned for denied files. All of that reads the gateway's own disk. For another host the judge could only compare text with the deny rules, so a link with an innocent name that points at a secret would pass. The deny rules are also written for the gateway's home and secrets, not for what is secret elsewhere.
 
-**The gateway has no SSH identity.** Since ADR 0036 it runs in a container with no SSH key mounted, so the rule would have nothing to act on.
+**The gateway has no SSH identity.** Since ADR 0036 it runs in a container with no SSH key mounted, so the rule would have nothing to act on. *It has one since ADR 0046, which keeps this decision: a command over ssh still always asks.*
 
 **What would reopen this.** The gateway being given an SSH identity again. Then the host enforces the limit, not a parser on the gateway: a dedicated user, whose key is forced to run one program that offers a small, fixed set of read verbs (a unit's journal, a day's `sar`, a controller's status). ADR 0037 made the same choice for the cluster, where the ClusterRole is the limit and the harness's own rules are only a second layer, and the VM write probe already uses a forced command. The gateway could then allow that key's calls because the worst case is known on the far side.
 

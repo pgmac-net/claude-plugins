@@ -127,7 +127,11 @@ def test_every_secret_has_a_reader():
     assert by_kubeconfig == {"kube-token"}
     # Read by the token minter only, by path (homelabia#623, ADR 0038).
     by_minter = {"github-app-key"}
-    assert secrets == loaded | by_file | token_files | by_kubeconfig | by_minter
+    # Read by ssh, through the client configuration's IdentityFile (homelabia#743, ADR 0046).
+    ssh_config = (CONTAINER / "ssh_config.example").read_text(encoding="utf-8")
+    by_ssh = {name for name in secrets if f"IdentityFile /run/secrets/{name}\n" in ssh_config}
+    assert by_ssh == {"ssh-key"}
+    assert secrets == loaded | by_file | token_files | by_kubeconfig | by_minter | by_ssh
     assert set(compose()["services"]["gateway"]["secrets"]) == secrets - by_minter
     assert compose()["services"]["token-minter"]["secrets"] == ["github-app-key"]
 
@@ -241,6 +245,36 @@ def test_the_minter_alone_holds_the_app_key_and_the_gateway_reads_its_token_read
     # Started, not healthy: GitHub down at boot must not keep the gateway down.
     assert services["gateway"]["depends_on"]["token-minter"]["condition"] == "service_started"
     assert minter["healthcheck"]["test"] == ["CMD", "sre-github-minter", "--healthcheck"]
+
+
+def test_the_agent_cannot_change_which_hosts_ssh_trusts():
+    """The hosts and their pinned keys are read-only mounts outside the writable home (homelabia#743, ADR 0046)."""
+    volumes = compose()["services"]["gateway"]["volumes"]
+    for name, target in (
+        ("ssh_config", "/etc/ssh/ssh_config.d/sre-gateway.conf"),
+        ("ssh_known_hosts", "/etc/ssh/ssh_known_hosts"),
+    ):
+        assert f"${{SRE_GATEWAY_CONFIG_DIR:?}}/{name}:{target}:ro" in volumes
+    assert "ssh-key" not in compose()["services"]["token-minter"]["secrets"]
+    # ssh reads ~/.ssh/config first, so the writable home must not have one.
+    mounts = [entry.split(":", 1) for entry in compose()["services"]["gateway"]["tmpfs"] if ":" in entry]
+    assert "ro" in dict(mounts)["/var/lib/sre-harness/gateway/.ssh"].split(",")
+
+
+def test_the_ssh_example_pins_host_keys_and_never_prompts(tmp_path):
+    """What ssh itself makes of the example, for a listed host."""
+    config = CONTAINER / "ssh_config.example"
+    done = subprocess.run(
+        ["ssh", "-F", str(config), "-G", "web01"], capture_output=True, text=True, check=True, cwd=tmp_path
+    )
+    options = dict(line.split(" ", 1) for line in done.stdout.splitlines() if " " in line)
+    assert options["user"] == "sre-ops"
+    assert options["hostkeyalias"] == "web01.example"
+    assert options["identityfile"] == "/run/secrets/ssh-key"
+    assert options["stricthostkeychecking"] in ("true", "yes")
+    assert options["userknownhostsfile"] == "/dev/null"
+    assert options["batchmode"] == "yes"
+    assert options["forwardagent"] == "no"
 
 
 def test_no_long_lived_github_token_reaches_the_gateway():

@@ -1,0 +1,24 @@
+# The gateway's SSH client configuration (homelabia#743, ADR 0046), mounted read-only at
+# /etc/ssh/ssh_config.d/sre-gateway.conf. No secret in it: IdentityFile names the ssh-key secret.
+# Write it empty, with an empty ssh_known_hosts and ssh-key, when the gateway has no SSH access.
+#
+# ssh refuses this file unless root owns it and nobody else can write it: root, mode 0640, group
+# the service identity.
+#
+# One Host block per reachable host. HostKeyAlias is the name its key is pinned under in
+# ssh_known_hosts, so an alias and an address share one pin.
+Host web01 web01.example
+    HostName 192.0.2.10
+    HostKeyAlias web01.example
+    User sre-ops
+
+Host *
+    IdentityFile /run/secrets/ssh-key
+    IdentitiesOnly yes
+    BatchMode yes
+    ConnectTimeout 10
+    StrictHostKeyChecking yes
+    GlobalKnownHostsFile /etc/ssh/ssh_known_hosts
+    UserKnownHostsFile /dev/null
+    UpdateHostKeys no
+    ForwardAgent no

@@ -542,6 +542,10 @@ _Avoid_: Prober (that is the host), exporters
 The system user and group (`sre-harness`, UID/GID 950 by default) that owns the harness's files on a host and that its containers run as. Never a person's account.
 _Avoid_: Service account (that is the cluster's word), bot user
 
+**Host access identity**:
+The user the gateway logs in to other hosts as over SSH, with a key only the gateway holds (ADR 0046). Named and limited per host by the site, and it may be an account the host already has. Every command it runs is approved first. Distinct from the service identity, which owns the harness's files and cannot log in.
+_Avoid_: SSH service account, ansible user
+
 **Gateway container**:
 The chat gateway run as one compose service from the `sre-gateway` image, which carries the whole plugin, under the service identity (ADR 0036). Runs `claude-code` or `opencode-go`, never Pi.
 _Avoid_: Gateway pod, bot container
