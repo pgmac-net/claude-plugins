@@ -7,7 +7,8 @@
 # In the image:
 #   the gateway (uv-locked venv)   /opt/sre-harness/venv
 #   the plugin                     /opt/sre-harness/plugin
-#   git, openssh-client            audit commits and pushes (gh is the credential helper)
+#   git, openssh-client            audit commits and pushes (gh is the credential helper); ssh to the
+#                                  hosts the site lists, each command approved (ADR 0046)
 #   gh, kubectl                    pinned release binaries, checked against their SHA-256
 #   uv                             the agent runs every harness script with `uv run`
 #   mcp-grafana                    read-only Grafana MCP, started by the grafana-mcp launcher

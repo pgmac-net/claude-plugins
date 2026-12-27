@@ -8,6 +8,9 @@
 #   ${SRE_GATEWAY_CONFIG_DIR}/kubeconfig the cluster, with no secret in it: its user reads the token
 #                                        from /run/secrets/kube-token (kubeconfig.example). Empty
 #                                        when the site has no cluster: status says not configured
+#   ${SRE_GATEWAY_CONFIG_DIR}/ssh_config       the hosts the gateway may reach over SSH, no secret in it
+#                                        (ssh_config.example, ADR 0046). Empty: no SSH access
+#   ${SRE_GATEWAY_CONFIG_DIR}/ssh_known_hosts  those hosts' pinned host keys. Empty: no host is trusted
 #   ${SRE_GATEWAY_SECRETS_DIR}           one file per gateway secret below, owned by the service
 #                                        identity, mode 0400; an unused one is an empty file
 #   ${SRE_MINTER_SECRETS_DIR}/github-app-key  the writer App's private key, owned by the
@@ -109,6 +112,10 @@ services:
       - github-token:/run/sre-github:ro
       - ${SRE_GATEWAY_CONFIG_DIR:?}/mcp.json:/etc/sre-gateway/mcp.json:ro
       - ${SRE_GATEWAY_CONFIG_DIR:?}/kubeconfig:/etc/sre-gateway/kubeconfig:ro
+      # The host access identity (homelabia#743, ADR 0046). Read-only and outside the home, so the
+      # agent cannot repin a host or add one. Both must exist: Docker makes a missing one a directory.
+      - ${SRE_GATEWAY_CONFIG_DIR:?}/ssh_config:/etc/ssh/ssh_config.d/sre-gateway.conf:ro
+      - ${SRE_GATEWAY_CONFIG_DIR:?}/ssh_known_hosts:/etc/ssh/ssh_known_hosts:ro
     secrets:
       - slack-bot-token
       - slack-app-token
@@ -120,6 +127,7 @@ services:
       - grafana-mcp-token
       - nagiosgraph-key
       - kube-token
+      - ssh-key
     # Healthy means connected to Slack: the gateway writes a heartbeat while Socket Mode is up.
     healthcheck:
       test: ["CMD", "sre-gateway", "--healthcheck"]
@@ -166,5 +174,7 @@ secrets:
     file: ${SRE_GATEWAY_SECRETS_DIR:?}/nagiosgraph-key
   kube-token:
     file: ${SRE_GATEWAY_SECRETS_DIR:?}/kube-token
+  ssh-key:
+    file: ${SRE_GATEWAY_SECRETS_DIR:?}/ssh-key
   github-app-key:
     file: ${SRE_MINTER_SECRETS_DIR:?}/github-app-key

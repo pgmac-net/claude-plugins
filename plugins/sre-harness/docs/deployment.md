@@ -38,7 +38,8 @@ Two compose services from the `sre-gateway` image: `gateway` (ADR 0036) and `tok
 | Metrics reads (`slo.py`, charts) | A metrics:read token, read from `SRE_HARNESS_SECRETS_DIR` | `grafana-read-token` (the site's `slo.token_file`) | Unchanged |
 | Monitoring graphs | The graph proxy's signing key | `nagiosgraph-key` (the site's `key_file`) | Unchanged |
 | Site and context repositories | Clones in the gateway home, cloned and fast-forwarded by the deployment; the site's is writable (audit worktrees) | none | Unchanged |
-| Hosts over SSH, Ansible | Nothing: no SSH key is mounted | none | Per-purpose keys, or steps left to a person (child issue). Until a host can limit such a key itself, a command over ssh always asks (ADR 0042) |
+| Hosts over SSH | The host access identity (ADR 0046): the gateway's own user on each host, with its own key. The hosts, their users and their pinned host keys are read-only mounts (`ssh_config`, `ssh_known_hosts` in the config directory), so an unlisted host or a changed host key is refused. A command over ssh always asks (ADR 0042) | `ssh-key` | A key each host limits to a fixed set of commands |
+| Ansible | Nothing: the gateway runs no plays | none | Steps left to a person |
 
 Every secret file is mounted, so a site that does not use one (the other agent's key, a runner login) writes it empty. The secrets directory is on the chat policy's deny list, and the gateway scrubs the values of its files from everything it posts.
 
@@ -52,7 +53,7 @@ A system user and group, `sre-harness`, UID and GID 950 by default (the image's 
 | `/etc/sre-harness/secrets` | 0700 | one file per secret, each 0400 |
 | `/var/lib/sre-harness/probes` | 0750 | `alloy/` (Alloy's WAL), `security/security-seen.json` |
 | `/opt/sre-harness/probes` | 0755 | `compose.yaml`, `compose.site.yaml`, `.env` |
-| `/etc/sre-harness/gateway` | 0750 | `mcp.json` (the agent's MCP servers, no tokens) |
+| `/etc/sre-harness/gateway` | 0750 | `mcp.json` (the agent's MCP servers, no tokens), `kubeconfig`, `ssh_config`, `ssh_known_hosts` (empty when unused; root owns `ssh_config`, 0640, or ssh refuses it) |
 | `/etc/sre-harness/secrets/gateway` | 0700 | the gateway's secret files, each 0400 |
 | `/var/lib/sre-harness/gateway` | 0700 | the gateway home: `pgmac/<repo>` checkouts, `.local/state/sre-harness`, `.claude`, `incident-evidence` |
 | `/opt/sre-harness/gateway` | 0755 | `compose.yaml`, `compose.site.yaml`, `.env` |
@@ -67,6 +68,7 @@ Whatever stores them, a site delivers these files to `SRE_SECRETS_DIR` (the prob
 | `vm-probe-key` | Private SSH key (ed25519) of the probe-only guest user | Forced command on each guest; no shell | New key pair; install the public half on the guests first |
 | `dtrack-key` | Dependency tracker API key of a read-only team | view portfolio, view vulnerabilities | Replace the file, restart `security-probe` |
 | `github-app-key` | Private key (PEM) of the read-only GitHub App | Issues read, Metadata read, on the owner's repositories | Generate a new key in the App, replace the file, then revoke the old key |
+| `ssh-key` | Private SSH key (ed25519) of the gateway's host access identity | Whatever its user may do on each host, which may be root through `sudo`. Restrict each `authorized_keys` line with `restrict` and `from=` | Delete the file, let the deployment make a new pair, then replace the public half on every host |
 
 ## Deploying to a second environment
 
